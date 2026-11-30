@@ -7,6 +7,14 @@
     "end_page": 16,
     "justificacion": "El documento contiene íntegramente la modificación del VI Acuerdo Laboral Estatal de Hostelería (ALEH). Comienza en la página 1 con el título del acuerdo tras la resolución de la Dirección General de Trabajo y finaliza en la página 16 al término del Protocolo de actuación frente a catástrofes y fenómenos meteorológicos adversos."
   },
+  "aleh_vi_base_2023.pdf": {
+    "doc_type": "aleh_estatal",
+    "doc_role": "aleh",
+    "territorio": "estatal",
+    "start_page": 1,
+    "end_page": 66,
+    "justificacion": "Texto completo del VI Acuerdo Laboral Estatal de Hostelería (ALEH VI, BOE-A-2023-6344, 10/03/2023), desde la Resolución inicial en la página 1 hasta el final de los Anexos en la página 66."
+  },
   "convenio_catalunya_bcn.pdf": {
     "doc_type": "convenio_hosteleria",
     "doc_role": "completo",

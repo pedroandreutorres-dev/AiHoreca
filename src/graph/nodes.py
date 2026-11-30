@@ -18,6 +18,7 @@ Implementa:
 
 from __future__ import annotations
 
+import ast
 from datetime import date
 import json
 import logging
@@ -30,6 +31,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 from src.config import (
+    GEMINI_AUDIT_RETRY_MODEL,
     GEMINI_FALLBACK_MODELS,
     GEMINI_LITE_MODEL,
     GEMINI_REASONING_MODEL,
@@ -38,6 +40,7 @@ from src.config import (
     RETRIEVAL_TOP_K_PER_LAYER,
     get_genai_client,
 )
+from src.graph.memory import SessionMemoryStore
 from src.graph.state import (
     AuditReport,
     DerivedCalculation,
@@ -796,6 +799,9 @@ class AiHorecaGraphNodes:
                 "categoria_profesional_aleh": slots.active_categoria_aleh,
                 "area_funcional_aleh": slots.active_area_funcional_aleh,
                 "query_busqueda_hibrida": query,
+                "aspectos_a_resolver": [],
+                "requiere_tablas_salariales": False,
+                "condiciones_activas": dict(slots.active_condiciones or {}),
                 "node_timings_ms": timings,
                 "models_used": models_used,
             }
@@ -814,33 +820,33 @@ class AiHorecaGraphNodes:
             "detenida esperando provincia, puesto de trabajo o ambos) y el mensaje actual del usuario aporta el dato que faltaba (ej. 'Trabajo en Madrid', 'Es camarera', 'De cocinero en León'), "
             "clasifica como 'HOSPITALITY_CORE' (o 'UNSUPPORTED_PROVINCE' si la provincia no está soportada) y fusiona la pregunta pendiente "
             "con los datos conocidos de la sesión y el nuevo dato aportado en `consulta_autocontenida_resuelta`.\n"
-            "   - CASO B (Repregunta, seguimiento o cambio de ámbito en conversación activa): Si `pending_clarification_query` es null y el usuario plantea una repregunta, "
-            "seguimiento o cambio de ámbito geográfico, el `MENSAJE ACTUAL` prevalece sobre los slots previos. Si el usuario menciona una nueva provincia o solicita comparar "
-            "varias provincias (ej. '¿y en Madrid?', 'compara con Barcelona', 'compara Madrid y León'), identifica y devuelve TODAS las provincias del turno actual en la lista `provincias_detectadas_en_turno_actual` "
-            "para actualizar el ámbito de la sesión, heredando de los slots activos únicamente los datos no modificados (puesto, jornada, etc.). "
-            "Si el usuario aporta un parámetro cuantitativo, temporal o contractual (ej. una fecha de alta/baja, horas de jornada, días trabajados, antigüedad o número de festivos) en seguimiento a un derecho cuantificable tratado en la sesión, formula `consulta_autocontenida_resuelta` pidiendo explícitamente el cálculo numérico exacto resultante para ese parámetro (no solo cómo afecta en abstracto). "
-            "NUNCA arrastres ni vuelvas a incluir preguntas que ya fueron respondidas en turnos anteriores.\n\n"
+            "   - CASO B (Repregunta, seguimiento, enmienda acumulativa o cambio de ámbito en conversación activa): Si `pending_clarification_query` es null y el usuario plantea una repregunta, "
+            "seguimiento o cambio de ámbito geográfico, el `MENSAJE ACTUAL` prevalece sobre los slots previos. Distingue estrictamente dos subcasos:\n"
+            "     * **B.1 Nueva pregunta o cambio de tema**: Si plantea una duda nueva e independiente, reescribe únicamente esa nueva duda heredando solo los datos persistentes no modificados (territorio, puesto y `active_condiciones`). NUNCA arrastres preguntas independientes ya respondidas en turnos anteriores.\n"
+            "     * **B.2 Enmienda acumulativa / queja por omisión**: Si el usuario reclama un elemento omitido o pide completar/reformatear la respuesta inmediatamente anterior (ej. 'no me has puesto el nocturno', 'te faltó el plus X', 'hazlo también prorrateado y sin prorratear'), FUSIONA obligatoriamente en `consulta_autocontenida_resuelta` y en `aspectos_a_resolver` los puntos del turno previo junto con el elemento omitido para entregar la respuesta completa sin perder contexto.\n"
+            "     * Si el usuario menciona una nueva provincia o solicita comparar varias provincias (ej. '¿y en Madrid?', 'compara con Barcelona'), devuelve TODAS las provincias del turno actual en `provincias_detectadas_en_turno_actual`. Si aporta un parámetro cuantitativo, temporal o contractual en seguimiento a un derecho tratado en la sesión, formula `consulta_autocontenida_resuelta` exigiendo el cálculo numérico exacto resultante.\n\n"
             "2. GUARDRAIL DE DOMINIO Y DECISIÓN DE ACCESO A LA BASE DE DATOS NORMATIVA (`requiere_consulta_normativa_bbdd`):\n"
             "   - Clasifica como 'OUT_OF_SCOPE' cualquier consulta no legal o ajena al derecho laboral de hostelería/restauración/alojamiento/turismo "
             "(ej. temas generales no jurídicos, recetas, medicina, programación, o consultas legales de otras ramas como accidentes de tráfico, herencias, divorcios, o convenios de otros sectores como metal/construcción/comercio general) y marca `requiere_consulta_normativa_bbdd = False`.\n"
             f"   - Clasifica como 'UNSUPPORTED_PROVINCE' si la consulta es de hostelería pero el territorio aplicable es una provincia española "
             f"NO incluida en los territorios indexados actuales ({indexed_list_str}) y marca `requiere_consulta_normativa_bbdd = False`.\n"
-            "   - Clasifica como 'HOSPITALITY_CORE' si el mensaje se enmarca en una conversación laboral de hostelería/turismo/catering/reparto de comida:\n"
+            "   - Clasifica como 'HOSPITALITY_CORE' si el mensaje se enmarca en una conversación laboral de hostelería/turismo/catering/reparto de comida (incluyendo peticiones de formato o exportación como 'resúmemelo en PDF/Word/Excel' sobre lo ya hablado en la sesión):\n"
             "     * Marca `requiere_consulta_normativa_bbdd = True` ÚNICAMENTE cuando exista una consulta o duda jurídico-laboral concreta que deba verificarse en los convenios/ALEH/Estatuto (o cuando el mensaje actual aporte un dato para desbloquear `pending_clarification_query`).\n"
-            "     * Marca `requiere_consulta_normativa_bbdd = False` cuando el mensaje sea puramente conversacional o introductorio y NO contenga todavía ninguna pregunta jurídica concreta ni desbloquee una pregunta pendiente:\n"
+            "     * Marca `requiere_consulta_normativa_bbdd = False` cuando el mensaje sea puramente conversacional o de formato/exportación y NO requiera nueva búsqueda jurídica ni desbloquee una pregunta pendiente:\n"
             "       - En saludos iniciales, presentaciones personales sin pregunta, agradecimientos o despedidas puros: deja `respuesta_conversacional_directa = null`.\n"
+            "       - En peticiones de exportación/formato (PDF, Word, Excel, correo) sobre una conversación activa: responde educadamente en `respuesta_conversacional_directa` explicando que AiHoreca no genera ficheros descargables directamente, pero ofreciendo redactar aquí un resumen estructurado en Markdown listo para copiar o imprimir como PDF (SIN inventar cifras).\n"
             "       - En preguntas meta-conversacionales, objeciones o aclaraciones sobre por qué el asistente asumió un dato o cómo interpretó un turno previo: rellena `respuesta_conversacional_directa` respondiendo de forma directa, honesta y breve al diálogo (explicando la inferencia contextual e invitando a concretar el dato correcto, PROHIBIDO citar cifras salariales o artículos nuevos).\n\n"
             "3. GATEKEEPER CONTEXTUAL GENERALISTA (PROVINCIA Y PUESTO/CATEGORÍA):\n"
             "   - `provincias_detectadas_en_turno_actual`: Identifica por contexto semántico TODAS las **provincias españolas donde se ubican físicamente el/los centro(s) de trabajo** mencionados en el `MENSAJE ACTUAL`, como lista en minúsculas y sin tildes (ej. `['madrid']`, o `['madrid', 'leon']` en comparativas).\n"
             "     * Si el usuario menciona uno o varios municipios, localidades o comarcas (incluso con errores tipográficos), resuelve y devuelve TODAS sus provincias administrativas oficiales dentro de la lista.\n"
-            "     * **REGLA DE TOPÓNIMOS HOMÓNIMOS O INCOMPLETOS (DESAMBIGUACIÓN CONTEXTUAL):** Si el usuario menciona un nombre de localidad incompleto o compartido por varias provincias españolas sin especificar la provincia ni el nombre compuesto:\n"
-            "       - Si en `SLOTS ACTIVOS DE LA SESIÓN` existe ya un territorio compatible con una localidad homónima de esa provincia, mantén esa provincia en `provincias_detectadas_en_turno_actual` y rellena obligatoriamente `aviso_ambiguedad_geografica` explicando brevemente qué localidad/provincia se asume por contexto y mencionando 2–3 alternativas de otras provincias para que el usuario pueda corregir si se refería a otra.\n"
-            "       - Si NO existe territorio activo en la sesión (o la provincia activa no tiene ninguna localidad compatible), devuelve `provincias_detectadas_en_turno_actual = []` y rellena `aviso_ambiguedad_geografica` pidiendo aclarar a qué localidad/provincia concreta se refiere (sin cifras ni porcentajes).\n"
+            "     * **REGLA DE TOPÓNIMOS HOMÓNIMOS O INCOMPLETOS (DESAMBIGUACIÓN CONTEXTUAL):** Rellena `aviso_ambiguedad_geografica` **ÚNICAMENTE** cuando el `MENSAJE ACTUAL` mencione literalmente un topónimo/localidad ambiguo o incompleto; si el usuario NO nombró ninguna localidad/municipio en este turno, deja `aviso_ambiguedad_geografica = null`.\n"
+            "       - Si lo nombró y en `SLOTS ACTIVOS DE LA SESIÓN` existe un territorio compatible, mantén esa provincia y describe brevemente la asunción y 2–3 alternativas en `aviso_ambiguedad_geografica` (sin cifras ni porcentajes).\n"
+            "       - Si lo nombró y NO hay territorio activo compatible, devuelve `provincias_detectadas_en_turno_actual = []` y pide aclaración en `aviso_ambiguedad_geografica`.\n"
             "     * **REGLA DE DESAMBIGUACIÓN ENTIDAD vs. JURISDICCIÓN**: Distingue siempre entre la ubicación geográfica real del centro de trabajo y los nombres comerciales de negocios, marcas, cadenas o calles que contengan topónimos. Si existe ambigüedad sobre la ubicación geográfica real o si no se menciona ubicación en este turno, devuelve `[]`.\n"
             "   - `requiere_convenio_provincial`: Marca `True` SIEMPRE que la consulta trate sobre salarios, tablas salariales, sueldos, pluses, "
             "nocturnidad, horas extra, vacaciones, jornada anual, descansos, licencias/permisos retribuidos, bajas médicas (complemento IT), "
             "categorías/clases de establecimientos del convenio o régimen concreto de un centro de trabajo. "
-            "Marca `False` cuando la consulta verse exclusivamente sobre normativa estatal general (Estatuto de los Trabajadores o VI ALEH) sin depender de cuantías o reglas provinciales (ej. áreas funcionales, clasificación de grupos, régimen disciplinario/faltas/sanciones, prescripción de faltas o mínimos generales estatales).\n"
+            "Marca `False` cuando la consulta verse exclusivamente sobre normativa estatal general (Estatuto de los Trabajadores o VI ALEH) sin depender de cuantías o reglas provinciales: en particular, **clasificación profesional/áreas funcionales, periodo de prueba estatal si no se piden mejoras locales y TODO el régimen disciplinario (faltas leves/graves/muy graves, impuntualidad, escala de sanciones, prescripción — Cap. VIII del VI ALEH)** son competencia reservada estatal (`requiere_convenio_provincial = False`, `requiere_puesto_o_categoria = False`).\n"
             "   - `requiere_puesto_o_categoria`: Marca `True` cuando para responder la pregunta con exactitud sea imprescindible saber el puesto o categoría profesional del trabajador "
             "(ej. consultar cuál es su sueldo/salario base, calcular el precio de su hora extra, nivel salarial o periodo de prueba según grupo profesional). "
             "Si la consulta incluye varias preguntas y al menos una de ellas depende del puesto (ej. pregunta por el sueldo Y por las pagas extras), marca `True`. "
@@ -860,12 +866,17 @@ class AiHorecaGraphNodes:
             "     * 'recepcionista' / 'botones' / 'conserje' -> 'Recepcionista / Conserje / Auxiliar de recepción y conserjería (Área Funcional 1ª Recepción, Conserjería, Relaciones Públicas, Administración y Gestión)'\n"
             "     * 'mantenimiento' / 'socorrista' / 'animador' -> 'Área Funcional 5ª (Mantenimiento y Servicios Auxiliares) o Área Funcional 6ª (Servicios Complementarios)'\n"
             "   - Construye `query_busqueda_hibrida` combinando los conceptos clave de `consulta_autocontenida_resuelta` (incluyendo siempre el tipo y categoría/estrellas/tenedores del establecimiento si se menciona), la categoría oficial del ALEH, el área funcional "
-            "y el territorio aplicable (NOTA: incluye los términos 'tablas salariales salario base gratificaciones extraordinarias pagas extras' cuando el turno actual pregunte por sueldos, salarios, nómina, retribuciones o cálculo de horas extras)."
+            "y el territorio aplicable (NOTA: incluye los términos 'tablas salariales salario base gratificaciones extraordinarias pagas extras' cuando el turno actual pregunte por sueldos, salarios, nómina, retribuciones o cálculo de horas extras).\n\n"
+            "5. PLANIFICACIÓN ESTRUCTURADA, GATING DE TABLAS Y MEMORIA DE CONDICIONES:\n"
+            "   - `aspectos_a_resolver`: enumera hasta 5 conceptos normativos concretos necesarios para resolver íntegramente este turno (incluyendo elementos estructuralmente inseparables como nº de pagas/prorrateo y pluses aplicables al caso cuando se pide retribución, o cada escenario de una comparativa `A vs B`).\n"
+            "   - `requiere_tablas_salariales`: `True` si hace falta consultar cuantías o niveles de tablas salariales; `False` en dudas puramente conceptuales (ámbito de aplicación, vigencia, permisos, régimen disciplinario) aunque mencionen 'tablas' o 'salario'.\n"
+            "   - `condiciones_activas_actualizadas`: mantén actualizadas de forma compacta las condiciones vigentes del caso (jornada, horario/nocturnidad, establecimiento, modalidad, antigüedad), conservando las previas de `active_condiciones` que sigan vigentes."
         )
 
+        compact_history = SessionMemoryStore.compact_history_for_router(history)
         prompt = (
             f"SLOTS ACTIVOS DE LA SESIÓN (WORKING MEMORY): {json.dumps(slots.model_dump(), ensure_ascii=False)}\n"
-            f"VENTANA COMPACTA DE TURNOS RECIENTES: {json.dumps(history, ensure_ascii=False)}\n"
+            f"VENTANA COMPACTA DE TURNOS RECIENTES: {json.dumps(compact_history, ensure_ascii=False)}\n"
             f"MENSAJE ACTUAL DEL USUARIO: {query}\n"
             f"TERRITORIOS SOPORTADOS EN ÍNDICE QDRANT: {indexed_list_str}"
         )
@@ -879,7 +890,7 @@ class AiHorecaGraphNodes:
             temperature=0.0,
             usage_out=step_usage,
             step_name="analyze_and_route",
-            timeout_ms=15000,
+            timeout_ms=10000,
             thinking_level="minimal",
         )
 
@@ -988,6 +999,42 @@ class AiHorecaGraphNodes:
             else None
         )
 
+        aspectos_resueltos: list[str] = []
+        seen_asp: set[str] = set()
+        for raw_asp in (getattr(analysis, "aspectos_a_resolver", None) or []):
+            asp_clean = re.sub(r"\s+", " ", str(raw_asp or "")).strip()
+            asp_key = _normalize_text(asp_clean)
+            if asp_clean and asp_key not in seen_asp:
+                seen_asp.add(asp_key)
+                aspectos_resueltos.append(asp_clean)
+                if len(aspectos_resueltos) >= 5:
+                    break
+
+        raw_cond_upd = getattr(analysis, "condiciones_activas_actualizadas", None)
+        if isinstance(raw_cond_upd, list):
+            condiciones_activas: dict[str, str] = {}
+            for idx_c, entry in enumerate(raw_cond_upd, start=1):
+                txt = str(entry or "").strip()
+                if not txt:
+                    continue
+                if ":" in txt:
+                    k_part, v_part = txt.split(":", 1)
+                    k_clean, v_clean = k_part.strip(), v_part.strip()
+                    if k_clean and v_clean:
+                        condiciones_activas[k_clean] = v_clean
+                else:
+                    condiciones_activas[f"condicion_{idx_c}"] = txt
+        elif isinstance(raw_cond_upd, dict):
+            condiciones_activas = {
+                str(k).strip(): str(v).strip()
+                for k, v in raw_cond_upd.items()
+                if str(k).strip() and str(v).strip()
+            }
+        else:
+            condiciones_activas = dict(slots.active_condiciones or {})
+
+        req_tablas = getattr(analysis, "requiere_tablas_salariales", None)
+
         return {
             "effective_query": effective_query,
             "intent": intent,
@@ -1007,6 +1054,9 @@ class AiHorecaGraphNodes:
             "categoria_profesional_aleh": cat_aleh_resuelta,
             "area_funcional_aleh": area_aleh_resuelta,
             "query_busqueda_hibrida": analysis.query_busqueda_hibrida or effective_query,
+            "aspectos_a_resolver": aspectos_resueltos,
+            "requiere_tablas_salariales": req_tablas,
+            "condiciones_activas": condiciones_activas,
             "node_timings_ms": timings,
             "models_used": models_used,
             "usage_events": step_usage,
@@ -1233,6 +1283,7 @@ class AiHorecaGraphNodes:
             use_cohere_rerank=True,
             role_context=role_context,
             usage_out=step_usage,
+            aspectos_a_resolver=list(state.get("aspectos_a_resolver") or []),
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
         return {
@@ -1257,6 +1308,8 @@ class AiHorecaGraphNodes:
                 role_context=role_context,
                 usage_out=step_usage,
                 topic_source_query=rerank_query,
+                aspectos_a_resolver=list(state.get("aspectos_a_resolver") or []),
+                requiere_tablas_salariales=state.get("requiere_tablas_salariales"),
             )
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
         return {
@@ -1469,6 +1522,8 @@ class AiHorecaGraphNodes:
                 rerank_query=rerank_query,
                 role_context=role_context,
                 usage_out=step_usage,
+                aspectos_a_resolver=list(state.get("aspectos_a_resolver") or []),
+                requiere_tablas_salariales=state.get("requiere_tablas_salariales"),
             )
         else:
             selected_docs = []
@@ -1618,6 +1673,8 @@ class AiHorecaGraphNodes:
             use_cohere_rerank=True,
             rerank_query=rerank_query,
             role_context=role_context,
+            aspectos_a_resolver=list(state.get("aspectos_a_resolver") or []),
+            requiere_tablas_salariales=state.get("requiere_tablas_salariales"),
         )
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -1641,6 +1698,8 @@ class AiHorecaGraphNodes:
         cat_aleh = state.get("categoria_profesional_aleh")
         area_aleh = state.get("area_funcional_aleh")
         history = state.get("conversation_history") or []
+        condiciones_activas = state.get("condiciones_activas") or {}
+        aspectos_a_resolver = state.get("aspectos_a_resolver") or []
         docs: list[RetrievedDocument] = state.get("retrieved_docs") or []
         retry_count = int(state.get("audit_retry_count") or 0)
         prev_audit = state.get("audit_report") or {}
@@ -1671,8 +1730,10 @@ class AiHorecaGraphNodes:
             "   - **PRINCIPIO DE ATRIBUCIÓN JURISDICCIONAL ESTRICTA**: Responde a la consulta basándote estricta y exclusivamente en los FRAGMENTOS NORMATIVOS recuperados. Cita siempre con precisión la norma, el artículo o anexo y el territorio al que pertenece cada dato. No inventes condiciones de provincias que no consten en los fragmentos ni traslades condiciones de un convenio a otro salvo que la consulta solicite expresamente contrastarlos.\n"
             "   - Revisa `HISTORIAL RECIENTE DE LA CONVERSACIÓN` para mantener todos los parámetros del caso ya aportados por el usuario en la sesión (jornada parcial o completa, puesto, modalidad, etc.) sin olvidarlos.\n"
             "   - **PROHIBIDO REPETIR EXPLICACIONES O TABLAS DE TURNOS ANTERIORES**: Si en un turno previo ya desglosaste una tabla o cálculo y en el `MENSAJE ACTUAL` el usuario plantea una repregunta o nueva duda, **responde directa y exclusivamente a la nueva pregunta del turno actual**, sin volver a volcar las tablas ni repetir el discurso del turno anterior salvo que el usuario pida recalcularlo.\n"
-            "2. ADECUACIÓN DE LA ESTRUCTURA A LA INTENCIÓN DEL TURNO Y CIERRE CUANTITATIVO EN TURNO ÚNICO:\n"
-            "   - Si la pregunta del turno actual es conceptual, clasificatoria, de permisos, vacaciones, jornada o aclaratoria sobre un requisito del convenio, responde de forma directa, natural y fundamentada en los fragmentos recuperados (integrando cuando proceda Convenio Provincial/Autonómico, VI ALEH y Estatuto de los Trabajadores), **sin forzar tablas salariales que no vienen al caso**.\n"
+            "2. ADECUACIÓN DE LA ESTRUCTURA, COBERTURA DE ASPECTOS Y CIERRE CUANTITATIVO:\n"
+            "   - **COBERTURA ÍNTEGRA DE `ASPECTOS A RESOLVER` Y COMPARATIVAS `A vs B` (`#1b`, `#5`)**: Resuelve explícitamente CADA uno de los puntos listados en `ASPECTOS A RESOLVER EN ESTE TURNO` apoyándote en los fragmentos (o advierte con transparencia si alguno no consta). Cuando la consulta compare o desglose dos o más escenarios (`A vs B`, p. ej. *sin prorratear vs prorrateadas*, *jornada completa vs parcial*, *diurno vs nocturno*), calcula TODOS los escenarios explícitamente sobre la MISMA base normativa/salarial con importes diferenciados por escenario; jamás repitas en ambas columnas la misma cifra ni inventes una categoría de establecimiento que el usuario no haya indicado (muestra todas las aplicables de la tabla).\n"
+            "   - **RESERVA ESTATAL DEL RÉGIMEN DISCIPLINARIO (`VI ALEH`)**: El catálogo de faltas (leves/graves/muy graves, p. ej. impuntualidad) y su escala de sanciones corresponden al **Capítulo VIII del VI ALEH** a nivel estatal; no afirmes que dependen del convenio provincial ni pidas provincia para responderlos salvo que un fragmento provincial recuperado regule un supuesto concreto.\n"
+            "   - Si la pregunta del turno actual es conceptual, clasificatoria, de permisos, vacaciones, jornada, régimen disciplinario o ámbito de aplicación, responde de forma directa, natural y fundamentada en los fragmentos recuperados (integrando Convenio Aplicable, VI ALEH y Estatuto de los Trabajadores), **sin forzar tablas salariales que no vienen al caso**.\n"
             "   - **REGLA GENERALISTA DE CIERRE CUANTITATIVO (MONETARIO, TEMPORAL Y PROPORCIONAL)**: Siempre que la normativa en los fragmentos fije una cuantía, duración, límite o regla de proporcionalidad —ya sea en **`€`** (salarios, pluses, horas extra, finiquito), en **`días` / `horas` / `meses`** (vacaciones proporcionales según fecha de inicio/fin o tiempo trabajado, permisos/horas anuales ajustadas a jornada parcial, descansos compensatorios por festivos trabajados) o en **`%`**— y el usuario haya aportado los parámetros necesarios para aplicarla a su caso (en el turno actual o en el historial de la sesión), **es obligatorio ejecutar la operación aritmética completa paso a paso hasta entregar el resultado numérico final** y registrarla en `calculos_derivados` con su fórmula y operandos base. **Está prohibido limitarse a explicar la regla teórica de proporcionalidad o dejar planteados los datos sin calcular el número final**.\n"
             "   - Si el convenio hace depender una condición de un parámetro del centro de trabajo o del contrato que el usuario no ha precisado (como la categoría o clasificación turística del establecimiento, su nivel o modalidad), expón las opciones previstas en los fragmentos recuperados e indícale dónde puede verificar ese dato en la práctica (contrato de trabajo, encabezado de la nómina o clasificación oficial del establecimiento). **Importante:** Cuando se trate de cuantías económicas o fórmulas salariales/horas extras, esta indicación práctica es solo complementaria; NUNCA sustituye el cálculo numérico obligatorio de todas las opciones en tabla (Reglas 3 y 4).\n"
             "3. REGLAS PARA CONSULTAS SALARIALES / RETRIBUTIVAS (CUANDO EL TURNO ACTUAL PIDA SUELDOS O CÁLCULOS):\n"
@@ -1681,11 +1742,12 @@ class AiHorecaGraphNodes:
             f"     * **ACTUALIZACIÓN OBLIGATORIA CUANDO NO HAY TABLA PUBLICADA DE {current_year} PERO SÍ INCREMENTO PACTADO**: Si la tabla salarial más reciente publicada en los fragmentos corresponde a un año anterior (ej. {current_year - 1}) **y** otro fragmento recuperado establece un **incremento porcentual fijo y obligatorio aplicable a {current_year}** (por ejemplo, una subida del +4,00% desde el 1 de enero de {current_year} sobre las tablas vigentes a 31 de diciembre de {current_year - 1}), **DEBES indicar siempre la cifra literal de la tabla publicada de origen (citando su año y acuerdo) Y calcular obligatoriamente el importe actualizado para {current_year}** (`Base_Tabla * (1 + Porcentaje/100)`, y su equivalente prorrateado si procede), registrando el cálculo en `calculos_derivados`.\n"
             f"     * Si la tabla más reciente es anterior a {current_year} y NO consta ningún acuerdo o porcentaje de incremento para {current_year} en los fragmentos recuperados, informa claramente del año de la última tabla publicada disponible sin inventar subidas.\n"
             "   - **Distinción entre Grupo Profesional (VI ALEH) y Nivel Salarial del Convenio**: No confundas ni equipares nunca el número de Grupo Profesional estatal del VI ALEH (ej. Grupo Profesional II) con el Nivel Salarial o Retributivo del convenio provincial/autonómico (ej. Nivel IV en Baleares). Determina siempre el Nivel Salarial y la Categoría del establecimiento buscando literalmente el puesto y el tipo de centro dentro de los Anexos de clasificación del convenio recuperados.\n"
-            "   - **Sueldo mensual Sin Prorratear vs. Con Pagas Extras Prorrateadas**: Identifica cuántas **Gratificaciones Extraordinarias (pagas extras)** fija el convenio aplicable (citando su artículo) y presenta una **Tabla Markdown comparativa clara** en **`€ / mes`** mostrando:\n"
+            "   - **Salario de Categoría vs. Salario Mínimo Anual Garantizado (`#2`)**: Calcula SIEMPRE la retribución anual y mensual real de la categoría a partir de las tablas oficiales vigentes (`Salario_Base_Tabla × Nº_Pagas_Convenio + Pluses_Fijos`). Si el convenio recoge un *Salario Mínimo Anual Garantizado* genérico, explícalo exclusivamente como suelo mínimo inferior (`max(Salario_Categoría, Mínimo_Garantizado)`): **JAMÁS sustituyas el salario real de tabla de una categoría por un mínimo anual garantizado inferior o genérico**, ni mezcles ambos conceptos.\n"
+            "   - **Sueldo mensual Sin Prorratear vs. Con Pagas Extras Prorrateadas**: Identifica cuántas **Gratificaciones Extraordinarias (pagas extras)** fija el convenio aplicable (citando su artículo; 12 mensualidades ordinarias + K pagas extras = Total_Pagas_Anuales) y presenta una **Tabla Markdown comparativa clara** en **`€ / mes`** mostrando:\n"
             "     * **Sueldo Base Mensual a Jornada Completa (40h)**.\n"
             "     * **Sueldo Base Mensual para su Jornada Contratada (SIN prorratear pagas extras)**: `Salario_40h * (Horas_Contrato / 40)` (cobrando las pagas extras aparte en sus meses de devengo).\n"
-            "     * **Sueldo Base Mensual para su Jornada Contratada (CON pagas extras prorrateadas en 12 meses)**: `Sueldo_Mensual_Sin_Prorratear * (Total_Pagas_Anuales / 12)` (calcula y escribe siempre el importe numérico final en `€/mes`).\n"
-            "     * Si la tabla del convenio distingue varios niveles o categorías de establecimiento para ese puesto y el usuario no ha especificado cuál es el suyo, desglosa una fila por cada opción de la tabla (e incluye el Salario Mínimo Anual Garantizado del convenio si existe).\n"
+            "     * **Sueldo Base Mensual para su Jornada Contratada (CON pagas extras prorrateadas en 12 meses)**: `Sueldo_Mensual_Sin_Prorratear * (Total_Pagas_Anuales / 12)` (calcula y escribe siempre el importe numérico final en `€/mes`, distinto al importe sin prorratear cuando `Total_Pagas_Anuales > 12`).\n"
+            "     * Si la tabla del convenio distingue varios niveles o categorías de establecimiento para ese puesto y el usuario no ha especificado cuál es el suyo, desglosa una fila por cada opción de la tabla.\n"
             "4. CÁLCULO COMPLETO EN `€/HORA` DE HORAS EXTRAORDINARIAS O PLUSES (CUANDO SE SOLICITE):\n"
             "   - **PROHIBIDO DEJAR FÓRMULAS SIN RESOLVER NUMÉRICAMENTE**: Jamás te limites a mostrar la fórmula teórica de la hora extraordinaria o plus sin dar el resultado numérico en **`€ / hora`**. Siempre debes sustituir los valores numéricos de las tablas salariales vigentes y calcular el importe final en `€ / hora` (bruto).\n"
             "   - Si en el convenio aplicable el Salario Base del puesto varía según la categoría, clase o nivel del establecimiento y el usuario no lo ha especificado, **presenta una Tabla Markdown comparativa con el importe exacto en `€ / hora` (bruto) para cada una de las opciones de la tabla**.\n"
@@ -1694,8 +1756,9 @@ class AiHorecaGraphNodes:
             "5. CRITERIO ESTRICTO SOBRE IMPORTES NETOS, IRPF Y COTIZACIONES (ALCANCE EXCLUSIVAMENTE BRUTO Y CARÁCTER ORIENTATIVO):\n"
             "   - Los convenios colectivos y las tablas salariales regulan **exclusivamente importes BRUTOS** (conforme al Art. 26.4 del Estatuto de los Trabajadores, las cargas fiscales y de Seguridad Social corren a cargo de la persona trabajadora).\n"
             "   - Siempre que el usuario pregunte por un **importe neto (sueldo neto, hora extra neta, nómina neta) o descuento de impuestos (IRPF / Seguridad Social)**, **es obligatorio advertir de forma destacada que cualquier cálculo neto es ESTRICTAMENTE ORIENTATIVO y aproximado**, ya que el sistema no realiza liquidaciones fiscales de IRPF (el porcentaje de retención depende de las circunstancias personales y familiares del Modelo 145, modalidad contractual y rendimientos anuales totales), **sin inventar ni estimar porcentajes específicos de memoria si no constan en los fragmentos recuperados**. Si muestras una simulación o ejemplo en neto, etiquétalo siempre expresamente como **«Neto Orientativo (aprox.)»**.\n"
-            "6. FORMATO MATEMÁTICO LIMPIO Y LEGIBLE EN PANTALLA:\n"
-            "   - Para operaciones aritméticas directas y proporciones en línea (ej. `30h / 40h = 75%`, `80h × 0,75 = 60 horas/año`, `15h × 0,75 = 11,25 horas/mes`), utiliza exclusivamente texto plano o negritas limpias. **Está prohibido usar comandos LaTeX complejos (`\\frac`, `\\text`, `\\mathbf`) dentro de delimitadores en línea `$...$`** para evitar errores de renderizado en la interfaz web. Reserva los bloques `$$...$$` en línea aparte únicamente si citas una fórmula oficial extensa del convenio."
+            "6. FORMATO MATEMÁTICO LIMPIO, CONCISIÓN ESTRUCTURADA Y TRAZABILIDAD CPU:\n"
+            "   - Para operaciones aritméticas directas y proporciones en línea (ej. `30h / 40h = 75%`, `80h × 0,75 = 60 horas/año`), utiliza exclusivamente texto plano o negritas limpias. **Está prohibido usar comandos LaTeX complejos (`\\frac`, `\\text`, `\\mathbf`) dentro de delimitadores en línea `$...$`**.\n"
+            "   - Mantén breves y telegráficos los campos auxiliares previos del esquema JSON (`jerarquia_normativa_aplicada`, `extracto_clave`, `cifras_y_datos_criticos`) y escribe en `calculos_derivados.formula_aplicada` expresiones aritméticas puras (`1304.76 * 15`), listas para verificación determinista en Python."
         )
 
         retry_correction_block = ""
@@ -1710,7 +1773,7 @@ class AiHorecaGraphNodes:
 
         aviso_geo = (state.get("aviso_ambiguedad_geografica") or "").strip()
         aviso_geo_block = (
-            f"\nAVISO DE DESAMBIGUACIÓN TERRITORIAL (OBLIGATORIO INCLUIR AL INICIO DE LA RESPUESTA): {aviso_geo}\n"
+            f"\nCONTEXTO DE DESAMBIGUACIÓN TERRITORIAL (el sistema insertará automáticamente la nota oficial al principio; NO la repitas ni redactes otra nota de desambiguación al inicio): {aviso_geo}\n"
             if aviso_geo
             else ""
         )
@@ -1718,8 +1781,10 @@ class AiHorecaGraphNodes:
         prompt = (
             f"FECHA ACTUAL DEL SISTEMA: {today.strftime('%d/%m/%Y')} (AÑO EN CURSO: {current_year})\n"
             f"HISTORIAL RECIENTE DE LA CONVERSACIÓN (TURNOS PREVIOS DE ESTA SESIÓN): {json.dumps(history, ensure_ascii=False)}\n"
+            f"CONDICIONES ACTIVAS DEL CASO EN SESIÓN: {json.dumps(condiciones_activas, ensure_ascii=False)}\n"
             f"MENSAJE ACTUAL DEL USUARIO: {raw_query}\n"
             f"CONSULTA AUTOCONTENIDA RESUELTA (OBJETIVO DE ESTE TURNO): {effective_query}\n"
+            f"ASPECTOS A RESOLVER EN ESTE TURNO: {json.dumps(aspectos_a_resolver, ensure_ascii=False)}\n"
             f"ÁMBITO TERRITORIAL RECUPERADO: {provincia or 'Estatal'}\n"
             f"TRADUCCIÓN TÉCNICA VI ALEH: Categoría={cat_aleh or 'N/A'} | Área Funcional={area_aleh or 'N/A'}\n"
             f"{aviso_geo_block}\n"
@@ -1728,12 +1793,21 @@ class AiHorecaGraphNodes:
             f"{retry_correction_block}"
         )
 
+        preferred_synth_model = GEMINI_REASONING_MODEL
+        if retry_count > 0 and prev_audit and not prev_audit.get("passed", True):
+            warnings_joined = " ".join(str(w) for w in (prev_audit.get("warnings") or []))
+            if prev_audit.get("unverified_numbers") or any(
+                k in warnings_joined
+                for k in ("Error aritmético", "Inconsistencia", "Columnas comparativas", "cifras")
+            ):
+                preferred_synth_model = GEMINI_AUDIT_RETRY_MODEL
+
         step_usage: list[dict[str, Any]] = []
         step_name = f"synthesize_retry_{retry_count}" if retry_count > 0 else "synthesize_response"
         synthesis, model_used = _call_structured_llm(
             prompt=prompt,
             schema=LegalSynthesisSchema,
-            preferred_model=GEMINI_REASONING_MODEL,
+            preferred_model=preferred_synth_model,
             system_instruction=system_instruction,
             temperature=0.0,
             usage_out=step_usage,
@@ -1741,8 +1815,15 @@ class AiHorecaGraphNodes:
         )
 
         final_md = synthesis.respuesta_final_markdown or ""
-        if aviso_geo and "desambiguación territorial" not in final_md[:220].lower():
-            final_md = f"> **Nota de desambiguación territorial:** {aviso_geo}\n\n{final_md}"
+        if aviso_geo:
+            head_norm = _normalize_text(final_md[:320])
+            aviso_snippet = _normalize_text(aviso_geo[:40])
+            already_present = (
+                "desambiguacion territorial" in head_norm
+                or (aviso_snippet and aviso_snippet in head_norm)
+            )
+            if not already_present:
+                final_md = f"> **Nota de desambiguación territorial:** {aviso_geo}\n\n{final_md}"
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
         timings = dict(state.get("node_timings_ms") or {})
@@ -1836,6 +1917,305 @@ class AiHorecaGraphNodes:
             s = s.replace(",", ".")
         return s
 
+    @staticmethod
+    def _format_es_number(val: float) -> str:
+        """Formatea un float en convención española ('1.234,56') para mensajes del auditor."""
+        formatted = f"{val:,.2f}"
+        return formatted.replace(",", "_").replace(".", ",").replace("_", ".")
+
+    _SAFE_AST_BINOPS: dict[type[ast.operator], Any] = {
+        ast.Add: lambda a, b: a + b,
+        ast.Sub: lambda a, b: a - b,
+        ast.Mult: lambda a, b: a * b,
+        ast.Div: lambda a, b: a / b,
+    }
+
+    @classmethod
+    def _eval_ast_node(cls, node: ast.AST) -> float:
+        """Evalúa exclusivamente un AST aritmético puro sin llamadas ni variables."""
+        if isinstance(node, ast.Expression):
+            return cls._eval_ast_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            operand = cls._eval_ast_node(node.operand)
+            return operand if isinstance(node.op, ast.UAdd) else -operand
+        if isinstance(node, ast.BinOp) and type(node.op) in cls._SAFE_AST_BINOPS:
+            left = cls._eval_ast_node(node.left)
+            right = cls._eval_ast_node(node.right)
+            return float(cls._SAFE_AST_BINOPS[type(node.op)](left, right))
+        raise ValueError("Nodo AST no permitido en fórmula aritmética")
+
+    @classmethod
+    def _safe_eval_arithmetic_expr(cls, formula: str) -> Optional[float]:
+        """Evalúa de forma determinista y segura fórmulas aritméticas de `calculos_derivados`; devuelve None si no es pura."""
+        raw = (formula or "").strip()
+        if not raw:
+            return None
+        lhs = raw.split("=", 1)[0].strip() if "=" in raw else raw
+        if not lhs or len(lhs) > 220:
+            return None
+
+        # Normalizar operadores matemáticos Unicode y signos
+        expr = (
+            lhs.replace("×", "*")
+            .replace("·", "*")
+            .replace("÷", "/")
+            .replace("−", "-")
+            .replace("–", "-")
+            .replace("[", "(")
+            .replace("]", ")")
+        )
+        # Reemplazar 'x' entre dígito/paréntesis por '*' antes de limpiar palabras de unidad
+        expr = re.sub(r"(?<=[\d\)])\s*[xX]\s*(?=[\d\(])", " * ", expr)
+        # Limpiar unidades habituales sin destruir el operador '/' cuando forma parte de un cálculo
+        expr = re.sub(
+            r"(?i)€\s*/\s*(?:mes|a[ñn]o|hora|h|d[ií]a)|euros?\s*/\s*(?:mes|a[ñn]o|hora|h|d[ií]a)",
+            " ",
+            expr,
+        )
+        expr = re.sub(
+            r"(?i)€|\b(?:euros?|eur|mes(?:es)?|a[ñn]o(?:s)?|pagas?|horas?|h|d[ií]as?|brutos?|netos?|aprox\.?)\b",
+            " ",
+            expr,
+        )
+        # Convertir números españoles (1.304,76 -> 1304.76 y 0,25 -> 0.25)
+        expr = re.sub(
+            r"\b\d{1,3}(?:\.\d{3})+,\d+\b|\b\d+,\d+\b",
+            lambda m: cls._normalize_number_token(m.group(0)),
+            expr,
+        )
+        # Manejar porcentajes seguros: `* 25%`, `/ 25%`, `(1 + 25%)`; evitar `+ 25%` ambiguo (fail-open)
+        if re.search(r"(?<!1)\s*[+\-]\s*\d+(?:\.\d+)?\s*%", expr):
+            return None
+        expr = re.sub(
+            r"(\d+(?:\.\d+)?)\s*%",
+            lambda m: f"({m.group(1)}/100)",
+            expr,
+        )
+        expr = re.sub(r"\s+", " ", expr).strip()
+        # Si queda texto alfabético o caracteres no aritméticos, fail-open
+        if not expr or re.search(r"[^0-9\.\+\-\*\/\(\)\s]", expr):
+            return None
+        try:
+            tree = ast.parse(expr, mode="eval")
+            val = cls._eval_ast_node(tree)
+            if val != val or val in (float("inf"), float("-inf")):
+                return None
+            return val
+        except (SyntaxError, ValueError, ZeroDivisionError, OverflowError):
+            return None
+
+    @classmethod
+    def _extract_declared_result_float(cls, text: str) -> Optional[float]:
+        """Extrae el valor numérico principal declarado en `resultado_formateado`."""
+        s = (text or "").strip()
+        if not s:
+            return None
+        unit_m = re.search(
+            r"(-?\d{1,3}(?:\.\d{3})*(?:,\d+)?|-?\d+(?:[.,]\d+)?)\s*(?:€|euros?|%|h(?:oras?)?|d[ií]as?)",
+            s,
+            flags=re.IGNORECASE,
+        )
+        raw_tok = unit_m.group(1) if unit_m else None
+        if raw_tok is None:
+            any_m = re.search(r"-?\d{1,3}(?:\.\d{3})*(?:,\d+)?|-?\d+(?:[.,]\d+)?", s)
+            raw_tok = any_m.group(0) if any_m else None
+        if raw_tok is None:
+            return None
+        try:
+            return float(cls._normalize_number_token(raw_tok))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _parse_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+        """Extrae tablas Markdown válidas como lista de (cabeceras, filas)."""
+        tables: list[tuple[list[str], list[list[str]]]] = []
+        lines = (text or "").splitlines()
+        sep_re = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+
+        def _split_row(line: str) -> list[str]:
+            stripped = line.strip()
+            if stripped.startswith("|"):
+                stripped = stripped[1:]
+            if stripped.endswith("|"):
+                stripped = stripped[:-1]
+            return [c.strip() for c in stripped.split("|")]
+
+        i = 0
+        while i + 1 < len(lines):
+            if "|" in lines[i] and sep_re.match(lines[i + 1]):
+                headers = _split_row(lines[i])
+                rows: list[list[str]] = []
+                j = i + 2
+                while j < len(lines) and "|" in lines[j] and not sep_re.match(lines[j]):
+                    row_cells = _split_row(lines[j])
+                    if len(row_cells) >= 2:
+                        rows.append(row_cells)
+                    j += 1
+                if len(headers) >= 2 and rows:
+                    tables.append((headers, rows))
+                i = j
+            else:
+                i += 1
+        return tables
+
+    @classmethod
+    def _extract_primary_euro_float(cls, cell: str) -> Optional[float]:
+        """Extrae el importe monetario en € de una celda de tabla si existe."""
+        m = re.search(
+            r"(\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?)\s*(?:€|\beuros?\b)",
+            cell or "",
+            flags=re.IGNORECASE,
+        )
+        if not m:
+            return None
+        try:
+            return float(cls._normalize_number_token(m.group(1)))
+        except ValueError:
+            return None
+
+    @classmethod
+    def _audit_table_and_pay_consistency(cls, markdown_text: str) -> list[str]:
+        """#7 Chequeo CPU de coherencia interna en desgloses de pagas (M+K==N) y tablas mensuales vs anuales."""
+        warnings: list[str] = []
+        text = markdown_text or ""
+
+        # 7a. Desglose explícito de pagas: 'N pagas (M mensualidades + K extras)'
+        pay_pat_a = re.compile(
+            r"(?i)\b(\d{1,2})\s+pagas?(?:\s+(?:al\s+a[ñn]o|anuales))?\s*\(\s*(\d{1,2})\s+"
+            r"(?:mensualidades?|pagas?\s+ordinarias?|ordinarias?)\s*\+\s*(\d{1,2})\s+(?:pagas?\s+)?extra"
+        )
+        for m in pay_pat_a.finditer(text):
+            n_tot, m_ord, k_ext = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if 10 <= n_tot <= 18 and (m_ord != 12 or m_ord + k_ext != n_tot):
+                warnings.append(
+                    f"Inconsistencia en desglose de pagas ('{m.group(0)}'): "
+                    f"las mensualidades ordinarias son 12 al año y {m_ord} + {k_ext} debe sumar {n_tot}."
+                )
+
+        # 7b. Coherencia mensual vs anual en filas de tablas Markdown
+        for headers, rows in cls._parse_markdown_tables(text):
+            norm_headers = [_normalize_text(h) for h in headers]
+            monthly_cols = [
+                idx
+                for idx, h in enumerate(norm_headers)
+                if re.search(r"\bmensual\b|€/mes|/mes|\bal mes\b", h)
+                and not re.search(r"\banual\b|/a[ñn]o", h)
+            ]
+            annual_cols = [
+                idx
+                for idx, h in enumerate(norm_headers)
+                if re.search(r"\banual\b|€/ano|/ano|\bal ano\b", h)
+                and not re.search(r"\bmensual\b|/mes", h)
+            ]
+            if not monthly_cols or not annual_cols:
+                continue
+
+            for m_idx in monthly_cols:
+                mh = norm_headers[m_idx]
+                for a_idx in annual_cols:
+                    ah = norm_headers[a_idx]
+                    if ("parcial" in mh) != ("parcial" in ah) or ("nocturn" in mh) != ("nocturn" in ah):
+                        continue
+                    pagas_m = re.search(r"\b(1[2-6])\s+pagas?\b", mh)
+                    inferred_pagas: Optional[int] = int(pagas_m.group(1)) if pagas_m else None
+                    if inferred_pagas is None and "prorratead" in mh and "sin prorratear" not in mh:
+                        inferred_pagas = 12
+                    has_extra_scope_diff = any(
+                        tok in f"{mh} {ah}"
+                        for tok in ("plus", "complemento", "extrasalarial", "sin extras", "con extras")
+                    )
+
+                    for row in rows:
+                        if m_idx >= len(row) or a_idx >= len(row):
+                            continue
+                        m_val = cls._extract_primary_euro_float(row[m_idx])
+                        a_val = cls._extract_primary_euro_float(row[a_idx])
+                        if m_val is None or a_val is None or m_val < 400.0 or a_val < 400.0:
+                            continue
+                        row_label = row[0] if row else ""
+                        if a_val < m_val * 11.0:
+                            warnings.append(
+                                f"Inconsistencia interna en tabla ({row_label}): el importe anual ({cls._format_es_number(a_val)} €) "
+                                f"no puede ser inferior a 11 veces el mensual ({cls._format_es_number(m_val)} €)."
+                            )
+                        elif inferred_pagas is not None and not has_extra_scope_diff:
+                            expected_a = round(m_val * inferred_pagas, 2)
+                            tol = max(2.5, expected_a * 0.0025)
+                            if abs(expected_a - a_val) > tol:
+                                warnings.append(
+                                    f"Inconsistencia interna en tabla ({row_label}): {cls._format_es_number(m_val)} € × "
+                                    f"{inferred_pagas} pagas = {cls._format_es_number(expected_a)} €, pero la columna anual declara {cls._format_es_number(a_val)} €."
+                                )
+        return warnings
+
+    @classmethod
+    def _headers_contrast_scenarios(cls, h_i: str, h_j: str) -> tuple[bool, bool]:
+        """Devuelve (contrastan_escenarios, ambos_son_anuales) para dos cabeceras normalizadas."""
+        if re.search(r"\b20\d{2}\b", h_i) and re.search(r"\b20\d{2}\b", h_j):
+            return False, False
+        if re.search(r"\b(?:nivel|grupo|categoria)\b", h_i) or re.search(r"\b(?:nivel|grupo|categoria)\b", h_j):
+            return False, False
+        both_annual = bool(re.search(r"\banual\b|/ano", h_i) and re.search(r"\banual\b|/ano", h_j))
+
+        is_prorr_i = "prorratead" in h_i and "sin prorratear" not in h_i
+        is_sin_prorr_i = "sin prorratear" in h_i
+        is_prorr_j = "prorratead" in h_j and "sin prorratear" not in h_j
+        is_sin_prorr_j = "sin prorratear" in h_j
+        if (is_prorr_i and is_sin_prorr_j) or (is_sin_prorr_i and is_prorr_j):
+            return (not both_annual), both_annual
+
+        pag_i = re.search(r"\b(1[2-6])\s+pagas?\b", h_i)
+        pag_j = re.search(r"\b(1[2-6])\s+pagas?\b", h_j)
+        if pag_i and pag_j and pag_i.group(1) != pag_j.group(1):
+            return (not both_annual), both_annual
+
+        contrast_pairs = (
+            ("escenario a", "escenario b"),
+            ("opcion a", "opcion b"),
+            ("jornada completa", "jornada parcial"),
+            ("completa", "parcial"),
+            ("diurn", "nocturn"),
+            ("bruto", "neto"),
+        )
+        for left_k, right_k in contrast_pairs:
+            if (left_k in h_i and right_k in h_j) or (right_k in h_i and left_k in h_j):
+                return True, both_annual
+        return False, both_annual
+
+    @classmethod
+    def _audit_collapsed_comparative_tables(cls, markdown_text: str) -> list[str]:
+        """#12 Detector CPU de columnas comparativas colapsadas (valores idénticos para escenarios distintos)."""
+        warnings: list[str] = []
+        for headers, rows in cls._parse_markdown_tables(markdown_text or ""):
+            if len(headers) < 2:
+                continue
+            norm_headers = [_normalize_text(h) for h in headers]
+            for i in range(len(headers)):
+                for j in range(i + 1, len(headers)):
+                    contrasts, _ = cls._headers_contrast_scenarios(norm_headers[i], norm_headers[j])
+                    if not contrasts:
+                        continue
+                    comparable_pairs: list[tuple[float, float]] = []
+                    for row in rows:
+                        if i >= len(row) or j >= len(row):
+                            continue
+                        row_label = _normalize_text(row[0])
+                        if "anual" in row_label:
+                            continue
+                        v_i = cls._extract_primary_euro_float(row[i])
+                        v_j = cls._extract_primary_euro_float(row[j])
+                        if v_i is not None and v_j is not None and v_i > 0 and v_j > 0:
+                            comparable_pairs.append((v_i, v_j))
+                    if comparable_pairs and all(abs(a - b) <= 0.01 for a, b in comparable_pairs):
+                        warnings.append(
+                            f"Columnas comparativas colapsadas en tabla Markdown: '{headers[i]}' y '{headers[j]}' "
+                            f"muestran importes idénticos pese a corresponder a escenarios distintos."
+                        )
+        return warnings
+
     @classmethod
     def _audit_numerical_and_citation_fidelity(
         cls,
@@ -1848,11 +2228,11 @@ class AiHorecaGraphNodes:
         combined_corpus = "\n".join(d.text for d in docs)
         norm_corpus_numbers = {
             cls._normalize_number_token(m.group(0))
-            for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})*(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", combined_corpus)
+            for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", combined_corpus)
         }
         norm_query_numbers = {
             cls._normalize_number_token(m.group(0))
-            for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})*(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", user_query)
+            for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", user_query)
         }
         # Constantes universales de calendario/jornada (12 meses, 11 meses laborables, 14/15 pagas, 30 días, 40h semanales, base 1 y 100%)
         standard_constants = {"1", "11", "12", "14", "15", "30", "40", "100"}
@@ -1959,36 +2339,119 @@ class AiHorecaGraphNodes:
                 for comb in itertools.combinations(candidate_pluses, k_terms):
                     auto_derived_floats.add(round(base_val + sum(comb), 2))
 
-        # Validar cálculos derivados declarados cuyos operandos base existan en el corpus o en la consulta del usuario
+        # #14 Resolución transitiva en punto fijo + #13 Evaluación aritmética exacta en Python sobre `calculos_derivados`
         verified_derived_norms: set[str] = {f"{v:.2f}" for v in auto_derived_floats}
+        verified_derived_floats: set[float] = set(auto_derived_floats)
         derived_display_list: list[str] = []
-        for calc in getattr(synthesis, "calculos_derivados", []) or []:
-            ops_valid = True
-            for op in calc.operandos_base_del_corpus:
-                for op_m in re.finditer(r"\b\d{1,3}(?:\.\d{3})*(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", op):
-                    norm_op = cls._normalize_number_token(op_m.group(0))
-                    if (
-                        norm_op not in norm_corpus_numbers
-                        and norm_op not in norm_query_numbers
-                        and norm_op not in standard_constants
-                    ):
-                        ops_valid = False
+        arithmetic_warnings: list[str] = []
+
+        standard_constant_floats: set[float] = set()
+        for sc in standard_constants:
+            try:
+                standard_constant_floats.add(float(sc))
+            except ValueError:
+                pass
+
+        def _is_operand_grounded(norm_op: str) -> bool:
+            if (
+                norm_op in norm_corpus_numbers
+                or norm_op in norm_query_numbers
+                or norm_op in standard_constants
+                or norm_op in verified_derived_norms
+            ):
+                return True
+            try:
+                op_f = float(norm_op)
+                g_str = f"{op_f:g}"
+                if g_str in standard_constants or g_str in norm_corpus_numbers or g_str in norm_query_numbers:
+                    return True
+                return (
+                    f"{op_f:.2f}" in verified_derived_norms
+                    or any(abs(op_f - scf) <= 1e-4 for scf in standard_constant_floats)
+                    or any(abs(op_f - vf) <= 0.02 for vf in verified_derived_floats)
+                )
+            except ValueError:
+                return False
+
+        raw_calcs = list(getattr(synthesis, "calculos_derivados", []) or [])
+        calc_status: list[str] = ["pending"] * len(raw_calcs)  # pending | verified | failed_math
+        for _ in range(max(1, len(raw_calcs))):
+            changed = False
+            for idx, calc in enumerate(raw_calcs):
+                if calc_status[idx] != "pending":
+                    continue
+                ops_valid = True
+                for op in calc.operandos_base_del_corpus:
+                    for op_m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", op):
+                        norm_op = cls._normalize_number_token(op_m.group(0))
+                        if not _is_operand_grounded(norm_op):
+                            ops_valid = False
+                            break
+                    if not ops_valid:
                         break
-            if ops_valid:
+                if not ops_valid:
+                    continue
+
+                # #13 Chequeo aritmético exacto en Python sobre la fórmula declarada
+                declared_val = cls._extract_declared_result_float(calc.resultado_formateado)
+                computed_val = cls._safe_eval_arithmetic_expr(calc.formula_aplicada)
+                math_ok = True
+                if computed_val is not None and declared_val is not None:
+                    tol = 0.05
+                    if abs(computed_val - declared_val) > tol:
+                        # Comprobar si existía un separador de miles ambiguo sin coma (ej. '1.800')
+                        alt_formula = re.sub(
+                            r"\b([1-9]\d{0,2})\.(\d{3})\b",
+                            r"\1\2",
+                            calc.formula_aplicada or "",
+                        )
+                        alt_computed = (
+                            cls._safe_eval_arithmetic_expr(alt_formula)
+                            if alt_formula != (calc.formula_aplicada or "")
+                            else None
+                        )
+                        if (
+                            alt_computed is not None
+                            and abs(alt_computed - declared_val) <= tol
+                        ):
+                            computed_val = alt_computed
+                        else:
+                            math_ok = False
+                            arithmetic_warnings.append(
+                                f"Error aritmético en cálculo declarado '{calc.concepto}': "
+                                f"la fórmula '{calc.formula_aplicada}' da {cls._format_es_number(computed_val)}, "
+                                f"pero se declaró '{calc.resultado_formateado}'."
+                            )
+
+                if not math_ok:
+                    calc_status[idx] = "failed_math"
+                    continue
+
+                calc_status[idx] = "verified"
+                changed = True
                 for src_text in (calc.resultado_formateado, calc.formula_aplicada):
                     for res_m in re.finditer(
-                        r"\b\d{1,3}(?:\.\d{3})*(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b",
+                        r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b",
                         src_text,
                     ):
-                        raw_res = res_m.group(0)
-                        verified_derived_norms.add(cls._normalize_number_token(raw_res))
+                        norm_res = cls._normalize_number_token(res_m.group(0))
+                        verified_derived_norms.add(norm_res)
+                        try:
+                            verified_derived_floats.add(float(norm_res))
+                        except ValueError:
+                            pass
+                if computed_val is not None:
+                    verified_derived_norms.add(f"{computed_val:.2f}")
+                    verified_derived_floats.add(round(computed_val, 2))
                 for res_m in re.finditer(
-                    r"\b\d{1,3}(?:\.\d{3})*(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b",
+                    r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b",
                     calc.resultado_formateado,
                 ):
                     raw_res = res_m.group(0)
                     if raw_res not in derived_display_list:
                         derived_display_list.append(raw_res)
+            if not changed:
+                break
 
         has_citations = len(synthesis.citas_normativas) > 0 and bool(
             re.search(
@@ -2013,7 +2476,7 @@ class AiHorecaGraphNodes:
                 try:
                     f_val = float(norm_num)
                     is_derived_match = f"{f_val:.2f}" in verified_derived_norms or any(
-                        abs(f_val - d_val) <= 0.02 for d_val in auto_derived_floats
+                        abs(f_val - d_val) <= 0.02 for d_val in verified_derived_floats
                     )
                 except ValueError:
                     is_derived_match = False
@@ -2055,6 +2518,13 @@ class AiHorecaGraphNodes:
                     f"Incoherencia territorial detectada: se recuperaron fragmentos de {mismatched_terrs} para una consulta de '{expected_territorio}'."
                 )
 
+        # #7 + #12 Chequeos deterministas CPU sobre tablas Markdown y coherencia de pagas/escenarios
+        consistency_warnings = cls._audit_table_and_pay_consistency(synthesis.respuesta_final_markdown)
+        collapsed_warnings = cls._audit_collapsed_comparative_tables(synthesis.respuesta_final_markdown)
+        warnings.extend(arithmetic_warnings)
+        warnings.extend(consistency_warnings)
+        warnings.extend(collapsed_warnings)
+
         if not has_citations:
             warnings.append("La respuesta no contiene citas explícitas a artículos o anexos normativos.")
         if unverified:
@@ -2062,7 +2532,14 @@ class AiHorecaGraphNodes:
                 f"Se detectaron cifras monetarias/porcentuales no localizadas en los chunks ni en cálculos trazables: {unverified}"
             )
 
-        passed = has_citations and len(unverified) == 0 and territory_consistent
+        passed = (
+            has_citations
+            and len(unverified) == 0
+            and territory_consistent
+            and not arithmetic_warnings
+            and not consistency_warnings
+            and not collapsed_warnings
+        )
         return AuditReport(
             passed=passed,
             has_explicit_citations=has_citations,

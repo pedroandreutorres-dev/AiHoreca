@@ -891,6 +891,457 @@ Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut 
             self.assertNotIn("99988877Z", html_txt)
             self.assertNotIn("<script src=\"http", html_txt)
 
+    def test_bloque_c_arithmetic_verification_and_transitive_fixed_point(self) -> None:
+        """Verifica #13 (evaluación Python segura + aviso exacto) y #14 (resolución transitiva en punto fijo)."""
+        from src.graph.state import DerivedCalculation, LegalCitation, LegalSynthesisSchema
+        from src.retrieval.schemas import RetrievedDocument
+
+        corpus_doc = RetrievedDocument(
+            chunk_id="c-leon-1",
+            source_file="convenio_leon_texto.md",
+            norma_titulo="Convenio León",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Salarios",
+            articulo="Art. 15",
+            tipo_contenido="articulo",
+            text="El salario base mensual es de 1.304,76 € en 15 pagas anuales, con un plus de nocturnidad del 20%.",
+            score=0.95,
+        )
+
+        # #14 Cadena encadenada válida de 4 pasos (A -> B -> C -> D)
+        valid_synth = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio León + ET.",
+            citas_normativas=[
+                LegalCitation(
+                    norma="Convenio León",
+                    capa_normativa="convenio_provincial",
+                    articulo_o_tabla="Art. 15",
+                    extracto_clave="1.304,76 € en 15 pagas + 20% nocturnidad.",
+                )
+            ],
+            cifras_y_datos_criticos=["1.304,76 €", "20%"],
+            calculos_derivados=[
+                DerivedCalculation(
+                    concepto="Salario anual base",
+                    formula_aplicada="1304.76 * 15",
+                    operandos_base_del_corpus=["1.304,76", "15"],
+                    resultado_formateado="19.571,40 €/año",
+                ),
+                DerivedCalculation(
+                    concepto="Plus nocturno anual 20%",
+                    formula_aplicada="19571.40 * 0.20",
+                    operandos_base_del_corpus=["19.571,40", "0.20"],
+                    resultado_formateado="3.914,28 €/año",
+                ),
+                DerivedCalculation(
+                    concepto="Total anual con nocturnidad",
+                    formula_aplicada="19571.40 + 3914.28",
+                    operandos_base_del_corpus=["19.571,40", "3.914,28"],
+                    resultado_formateado="23.485,68 €/año",
+                ),
+                DerivedCalculation(
+                    concepto="Mensual prorrateado con nocturnidad",
+                    formula_aplicada="23485.68 / 12",
+                    operandos_base_del_corpus=["23.485,68", "12"],
+                    resultado_formateado="1.957,14 €/mes",
+                ),
+            ],
+            respuesta_final_markdown=(
+                "Según el Art. 15 del Convenio de León, el salario anual es **19.571,40 €**, "
+                "el plus nocturno **3.914,28 €**, el total anual **23.485,68 €** y el mensual prorrateado **1.957,14 €**."
+            ),
+        )
+        ok_report = self.nodes._audit_numerical_and_citation_fidelity(
+            synthesis=valid_synth,
+            docs=[corpus_doc],
+            expected_territorio="leon",
+        )
+        self.assertTrue(ok_report.passed, msg=f"Warnings inesperados: {ok_report.warnings}")
+        self.assertEqual(ok_report.unverified_numbers, [])
+
+        # #13 Error aritmético real ('19.571,40 + 3.914,28' != '23.486,03 €')
+        bad_math_synth = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio León.",
+            citas_normativas=valid_synth.citas_normativas,
+            cifras_y_datos_criticos=["1.304,76 €"],
+            calculos_derivados=[
+                DerivedCalculation(
+                    concepto="Salario anual base",
+                    formula_aplicada="1304.76 * 15",
+                    operandos_base_del_corpus=["1.304,76", "15"],
+                    resultado_formateado="19.571,40 €/año",
+                ),
+                DerivedCalculation(
+                    concepto="Total anual erróneo",
+                    formula_aplicada="19571.40 + 3914.28",
+                    operandos_base_del_corpus=["19.571,40", "15"],
+                    resultado_formateado="23.486,03 €/año",
+                ),
+            ],
+            respuesta_final_markdown="Según el Art. 15 del Convenio de León, el total asciende a **23.486,03 €**.",
+        )
+        bad_report = self.nodes._audit_numerical_and_citation_fidelity(
+            synthesis=bad_math_synth,
+            docs=[corpus_doc],
+            expected_territorio="leon",
+        )
+        self.assertFalse(bad_report.passed)
+        self.assertTrue(any("23.485,68" in w for w in bad_report.warnings))
+        self.assertIsNone(self.nodes._safe_eval_arithmetic_expr("Según convenio proporcional a días"))
+
+    def test_bloque_c_pay_breakdown_and_collapsed_tables(self) -> None:
+        """Verifica #7 (coherencia de pagas M+K=N y mensual*N vs anual) y #12 (columnas comparativas colapsadas)."""
+        from src.graph.state import LegalCitation, LegalSynthesisSchema
+        from src.retrieval.schemas import RetrievedDocument
+
+        doc = RetrievedDocument(
+            chunk_id="c-t1",
+            source_file="convenio_leon_texto.md",
+            norma_titulo="Convenio León",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Salarios",
+            articulo="Anexo I",
+            tipo_contenido="tabla_salarial",
+            text="Base mensual 1.304,76 €. Prorrateado 1.630,95 €. Anual 19.571,40 €. Año 2026: 1.304,76 €.",
+            score=0.95,
+        )
+        cite = [
+            LegalCitation(
+                norma="Convenio León",
+                capa_normativa="convenio_provincial",
+                articulo_o_tabla="Anexo I",
+                extracto_clave="1.304,76 €",
+            )
+        ]
+
+        # #7 Desglose inválido de pagas (13 mensualidades + 2 extras)
+        bad_pay = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio León.",
+            citas_normativas=cite,
+            respuesta_final_markdown="Según el Anexo I se perciben 15 pagas (13 mensualidades + 2 pagas extraordinarias).",
+        )
+        rep_pay = self.nodes._audit_numerical_and_citation_fidelity(bad_pay, [doc], expected_territorio="leon")
+        self.assertFalse(rep_pay.passed)
+        self.assertTrue(any("desglose de pagas" in w for w in rep_pay.warnings))
+
+        # #12 Columnas comparativas colapsadas (Sin prorratear vs Con pagas prorrateadas idénticas)
+        collapsed_md = (
+            "Según el Anexo I:\n\n"
+            "| Nivel | Sin prorratear (€/mes) | Con pagas prorrateadas (€/mes) |\n"
+            "| --- | --- | --- |\n"
+            "| Camarero | 1.630,95 € | 1.630,95 € |\n"
+        )
+        bad_collapsed = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio León.",
+            citas_normativas=cite,
+            respuesta_final_markdown=collapsed_md,
+        )
+        rep_col = self.nodes._audit_numerical_and_citation_fidelity(bad_collapsed, [doc], expected_territorio="leon")
+        self.assertFalse(rep_col.passed)
+        self.assertTrue(any("colapsadas" in w for w in rep_col.warnings))
+
+        # No falso positivo en comparativa entre años (2025 vs 2026) o totales anuales sin vs con prorrateo
+        valid_years_md = (
+            "Según el Anexo I (15 pagas: 12 mensualidades + 3 pagas extraordinarias):\n\n"
+            "| Nivel | Salario 2025 (€/mes) | Salario 2026 (€/mes) | Total Anual (Sin prorratear) | Total Anual (Prorrateadas) |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Camarero | 1.304,76 € | 1.304,76 € | 19.571,40 € | 19.571,40 € |\n"
+        )
+        ok_years = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio León.",
+            citas_normativas=cite,
+            respuesta_final_markdown=valid_years_md,
+        )
+        rep_ok = self.nodes._audit_numerical_and_citation_fidelity(ok_years, [doc], expected_territorio="leon")
+        self.assertTrue(rep_ok.passed, msg=f"Falso positivo detectado: {rep_ok.warnings}")
+
+    def test_bloque_c_selective_a1_model_escalation(self) -> None:
+        """Verifica #8: A1 escala a GEMINI_AUDIT_RETRY_MODEL solo cuando el reintento proviene de fallo numérico."""
+        from src.config import GEMINI_AUDIT_RETRY_MODEL, GEMINI_REASONING_MODEL
+        from src.graph.state import AuditReport, LegalCitation, LegalSynthesisSchema
+        from src.retrieval.schemas import RetrievedDocument
+
+        mock_synth = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio León.",
+            citas_normativas=[
+                LegalCitation(
+                    norma="Convenio León",
+                    capa_normativa="convenio_provincial",
+                    articulo_o_tabla="Art. 15",
+                    extracto_clave="1.304,76 €",
+                )
+            ],
+            respuesta_final_markdown="Importe según Art. 15: **1.304,76 €**.",
+        )
+        doc = RetrievedDocument(
+            chunk_id="c1",
+            source_file="convenio_leon_texto.md",
+            norma_titulo="Convenio León",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Salarios",
+            articulo="Art. 15",
+            tipo_contenido="articulo",
+            text="1.304,76 €",
+            score=0.9,
+        )
+        base_state: LegalGraphState = {
+            "session_id": "ses-a1",
+            "query": "¿Cuánto cobro?",
+            "effective_query": "¿Cuánto cobra un camarero en León?",
+            "territorio_normalizado": "leon",
+            "retrieved_docs": [doc],
+        }
+        with patch("src.graph.nodes._call_structured_llm", return_value=(mock_synth, "mock")) as m_call:
+            self.nodes.synthesize_response_node({**base_state, "audit_retry_count": 0})
+            self.assertEqual(m_call.call_args.kwargs["preferred_model"], GEMINI_REASONING_MODEL)
+
+            failed_audit = AuditReport(
+                passed=False,
+                has_explicit_citations=True,
+                unverified_numbers=["23.486,03"],
+                warnings=["Error aritmético en cálculo declarado: da 23.485,83"],
+            ).model_dump()
+            self.nodes.synthesize_response_node(
+                {**base_state, "audit_retry_count": 1, "audit_report": failed_audit}
+            )
+            self.assertEqual(m_call.call_args.kwargs["preferred_model"], GEMINI_AUDIT_RETRY_MODEL)
+
+    def test_bloque_a_condiciones_migration_isolation_and_router_compaction(self) -> None:
+        """Verifica #4 (migración SQLite de active_condiciones sin state poisoning) y #11 (compactación CPU)."""
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from src.graph.state import AuditReport
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy_sessions.db"
+            # Crear esquema antiguo SIN active_condiciones_json
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript(
+                """
+                CREATE TABLE sessions (
+                    session_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    active_territorio TEXT,
+                    active_oficio_coloquial TEXT,
+                    active_categoria_aleh TEXT,
+                    active_area_funcional_aleh TEXT,
+                    pending_clarification_query TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            mem = SessionMemoryStore(db_path=db_path)
+            with mem._connect() as c:
+                cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}
+            self.assertIn("active_condiciones_json", cols)
+
+            mem.save_turn_and_update_slots(
+                session_id="ses-cond",
+                state={
+                    "query": "Trabajo en un bingo en Ponferrada horario nocturno 40h",
+                    "effective_query": "Salario camarero bingo Ponferrada nocturno 40h",
+                    "intent": "HOSPITALITY_CORE",
+                    "route_decision": "parallel_retrieve",
+                    "territorio_normalizado": "leon",
+                    "condiciones_activas": {"establecimiento": "bingo", "horario": "nocturno", "jornada": "40h"},
+                    "final_response": "Respuesta OK.",
+                    "audit_report": AuditReport(passed=True, has_explicit_citations=True).model_dump(),
+                },
+            )
+            self.assertEqual(
+                mem.get_slots("ses-cond").active_condiciones,
+                {"establecimiento": "bingo", "horario": "nocturno", "jornada": "40h"},
+            )
+
+            # Intento OUT_OF_SCOPE / UNSUPPORTED_PROVINCE no envenena active_condiciones
+            mem.save_turn_and_update_slots(
+                session_id="ses-cond",
+                state={
+                    "query": "¿Y en Valencia en un hotel?",
+                    "effective_query": "¿Y en Valencia?",
+                    "intent": "UNSUPPORTED_PROVINCE",
+                    "route_decision": "block_out_of_scope",
+                    "condiciones_activas": {"establecimiento": "hotel_5"},
+                    "final_response": "Bloqueado.",
+                    "audit_report": AuditReport(passed=True, has_explicit_citations=False).model_dump(),
+                },
+            )
+            self.assertEqual(
+                mem.get_slots("ses-cond").active_condiciones,
+                {"establecimiento": "bingo", "horario": "nocturno", "jornada": "40h"},
+            )
+
+        # #11 Compactación determinista del historial
+        old_table_resp = "Resumen inicial.\n| Col A | Col B |\n| --- | --- |\n| 1.200 € | 1.500 € |\n" + ("Texto adicional largo. " * 30)
+        history = [
+            {"role": "user", "content": "Turno 1 usuario"},
+            {"role": "assistant", "content": old_table_resp},
+            {"role": "user", "content": "Turno 2 usuario"},
+            {"role": "assistant", "content": "Última respuesta reciente con tabla breve."},
+        ]
+        compacted = SessionMemoryStore.compact_history_for_router(history, max_old_chars=120)
+        self.assertEqual(compacted[0]["content"], "Turno 1 usuario")
+        self.assertNotIn("| Col A |", compacted[1]["content"])
+        self.assertLessEqual(len(compacted[1]["content"]), 120)
+        self.assertEqual(compacted[3]["content"], "Última respuesta reciente con tabla breve.")
+
+        # Compatibilidad estricta Gemini response_schema (sin additionalProperties)
+        import json as _json
+        from src.graph.state import LegalSynthesisSchema
+        self.assertNotIn("additionalProperties", _json.dumps(QueryAnalysisSchema.model_json_schema()))
+        self.assertNotIn("additionalProperties", _json.dumps(LegalSynthesisSchema.model_json_schema()))
+
+    def test_bloque_e_geo_deduplication_and_pdf_export_conversational(self) -> None:
+        """Verifica E1 (aviso_geo sin duplicar) y E2 (petición PDF/exportación sin bloqueo OUT_OF_SCOPE)."""
+        from src.graph.state import LegalCitation, LegalSynthesisSchema
+        from src.retrieval.schemas import RetrievedDocument
+
+        # E1: Si el LLM repite el texto del aviso al principio, synthesize_response_node no debe duplicarlo
+        aviso_txt = "Se asume Ponferrada (León) por el contexto activo de la sesión; si te refieres a otra provincia indícamelo."
+        dup_synth = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio León.",
+            citas_normativas=[
+                LegalCitation(
+                    norma="Convenio León",
+                    capa_normativa="convenio_provincial",
+                    articulo_o_tabla="Art. 15",
+                    extracto_clave="1.304,76 €",
+                )
+            ],
+            respuesta_final_markdown=f"{aviso_txt}\n\nEl salario es **1.304,76 €** (Art. 15).",
+        )
+        doc = RetrievedDocument(
+            chunk_id="c-e1",
+            source_file="convenio_leon_texto.md",
+            norma_titulo="Convenio León",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Salarios",
+            articulo="Art. 15",
+            tipo_contenido="articulo",
+            text="1.304,76 €",
+            score=0.9,
+        )
+        with patch("src.graph.nodes._call_structured_llm", return_value=(dup_synth, "mock")):
+            out = self.nodes.synthesize_response_node(
+                {
+                    "session_id": "ses-e1",
+                    "query": "¿Y allí?",
+                    "effective_query": "¿Salario en Ponferrada?",
+                    "territorio_normalizado": "leon",
+                    "aviso_ambiguedad_geografica": aviso_txt,
+                    "retrieved_docs": [doc],
+                }
+            )
+        self.assertEqual(out["final_response"].lower().count("se asume ponferrada"), 1)
+
+        # E2: Petición de resumen en PDF en sesión activa -> respuesta conversacional sin OUT_OF_SCOPE
+        pdf_analysis = QueryAnalysisSchema(
+            intent="HOSPITALITY_CORE",
+            motivo_clasificacion="Solicitud de formato/exportación sobre la sesión activa.",
+            provincias_detectadas_en_turno_actual=[],
+            cambio_de_puesto_en_turno_actual=False,
+            requiere_consulta_normativa_bbdd=False,
+            requiere_convenio_provincial=False,
+            requiere_puesto_o_categoria=False,
+            respuesta_conversacional_directa=(
+                "No puedo generar archivos PDF descargables directamente, pero puedo redactarte aquí un resumen estructurado listo para copiar o imprimir como PDF."
+            ),
+            consulta_autocontenida_resuelta="Exportación a PDF de la respuesta anterior.",
+            query_busqueda_hibrida="resumen pdf",
+        )
+        st_pdf: LegalGraphState = {
+            "session_id": "ses-e2",
+            "query": "¿Me haces un resumen en pdf?",
+            "session_slots": SessionContextSlots(active_territorio="madrid").model_dump(),
+            "conversation_history": [{"role": "user", "content": "Consulta previa de faltas"}],
+        }
+        with patch("src.graph.nodes._call_structured_llm", return_value=(pdf_analysis, "mock")):
+            route_pdf = self.nodes.analyze_and_route_node(st_pdf)
+        self.assertEqual(route_pdf["intent"], "HOSPITALITY_CORE")
+        self.assertEqual(route_pdf["route_decision"], "ask_clarification")
+        clarif_pdf = self.nodes.ask_clarification_node({**st_pdf, **route_pdf})
+        self.assertIn("PDF", clarif_pdf["final_response"])
+        self.assertNotIn("Fuera del Dominio", clarif_pdf["final_response"])
+
+    def test_bloque_b_conditional_table_gating_and_dynamic_aspect_bm25(self) -> None:
+        """Verifica #10 (no cargar tablas si requiere_tablas_salariales=False) y #1c (BM25 dinámico)."""
+        from src.retrieval.schemas import RetrievedDocument
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        vs.cohere = None
+        candidates = [
+            RetrievedDocument(
+                chunk_id="art1",
+                source_file="convenio_leon_texto.md",
+                norma_titulo="Convenio León",
+                capa_normativa="convenio_provincial",
+                territorio="leon",
+                titulo_o_capitulo="Ámbito",
+                articulo="Art. 2",
+                tipo_contenido="articulo",
+                text="Ámbito funcional aplicable a establecimientos de hostelería, bares, cafeterías y bingos.",
+                score=0.95,
+                rerank_score=0.95,
+            ),
+            RetrievedDocument(
+                chunk_id="tbl1",
+                source_file="convenio_leon_texto.md",
+                norma_titulo="Convenio León",
+                capa_normativa="convenio_provincial",
+                territorio="leon",
+                titulo_o_capitulo="Tablas Salariales",
+                articulo="Anexo I",
+                tipo_contenido="tabla_salarial",
+                text="| Categoría | Mes |\n| --- | --- |\n| Camarero | 1.304,76 € |",
+                score=0.92,
+                rerank_score=0.92,
+            ),
+        ]
+        selected_no_tables = vs.rerank_and_select_by_territory(
+            candidates=candidates,
+            query="¿Esas tablas valen para un bingo?",
+            territorios=["leon"],
+            use_cohere_rerank=False,
+            requiere_tablas_salariales=False,
+        )
+        self.assertTrue(any(d.chunk_id == "art1" for d in selected_no_tables))
+        self.assertFalse(any(d.tipo_contenido == "tabla_salarial" for d in selected_no_tables))
+
+        dyn_bm25 = AiHorecaVectorStore._extract_dynamic_aspect_bm25_queries(
+            ["acumulación de faltas leves de puntualidad y sanciones"],
+            [],
+        )
+        self.assertEqual(len(dyn_bm25), 1)
+        self.assertIn("puntualidad", dyn_bm25[0])
+        self.assertIn("sanciones", dyn_bm25[0])
+
+    def test_bloque_e4_aleh_vi_base_2023_chunks_and_cap_viii(self) -> None:
+        """Verifica E4: el texto base BOE 10/03/2023 del VI ALEH aporta Cap. VIII (Arts. 38-42) sin alterar aleh_vi_estatal.md."""
+        from src.config import PROCESSED_DATA_DIR
+        from src.retrieval.chunker import chunk_all_processed_documents
+
+        all_chunks = chunk_all_processed_documents(PROCESSED_DATA_DIR)
+        base_chunks = [c for c in all_chunks if c.source_file == "aleh_vi_base_2023.md"]
+        mod_2026_chunks = [c for c in all_chunks if c.source_file == "aleh_vi_estatal.md"]
+
+        self.assertEqual(len(base_chunks), 156)
+        self.assertEqual(len(mod_2026_chunks), 34)
+        self.assertTrue(all(c.capa_normativa == "aleh_estatal" for c in base_chunks))
+        art_38 = [c for c in base_chunks if "Artículo 38" in c.articulo]
+        art_41 = [c for c in base_chunks if "Artículo 41" in c.articulo]
+        self.assertTrue(art_38 and any("puntualidad" in c.text.lower() for c in art_38))
+        self.assertTrue(art_41 and any("amonestación" in c.text.lower() or "suspensión" in c.text.lower() for c in art_41))
+
 
 if __name__ == "__main__":
     unittest.main()

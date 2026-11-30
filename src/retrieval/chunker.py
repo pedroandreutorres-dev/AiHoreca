@@ -497,8 +497,13 @@ def _infer_document_metadata(
             ["estatal"],
         )
     if doc_type == "aleh_estatal":
+        norma_aleh = (
+            "VI Acuerdo Laboral Estatal de Hostelería (ALEH VI — Texto Base BOE 10/03/2023)"
+            if "base_2023" in stem_lower
+            else "VI Acuerdo Laboral Estatal de Hostelería (ALEH VI)"
+        )
         return (
-            "VI Acuerdo Laboral Estatal de Hostelería (ALEH VI)",
+            norma_aleh,
             "aleh_estatal",
             "estatal",
             ["estatal"],

@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar
 
@@ -1016,6 +1017,26 @@ class AiHorecaVectorStore:
         return stems
 
     @classmethod
+    def _resolve_role_stems_for_docs(
+        cls,
+        role_context: Optional[str],
+        docs: list[RetrievedDocument],
+    ) -> list[str]:
+        """Devuelve raíces del oficio detectado, con respaldo automático al término ALEH si el coloquial no aparece en las tablas."""
+        primary = cls._build_role_stems(role_context)
+        if not role_context or "|" not in role_context:
+            return primary
+        if primary and any(cls._matches_role_stem(d, primary) for d in docs):
+            return primary
+        aleh_seg = role_context.split("|")[1].strip()
+        # Extraer el descriptor principal del puesto ALEH antes de '/', ',', '-' o paréntesis
+        aleh_head = re.split(r"[/,\-\(]", aleh_seg, maxsplit=1)[0].strip()
+        aleh_stems = cls._build_role_stems(aleh_head) if aleh_head else []
+        if aleh_stems and any(cls._matches_role_stem(d, aleh_stems) for d in docs):
+            return aleh_stems
+        return primary or aleh_stems
+
+    @classmethod
     def _line_matches_all_stems(cls, surface: str, role_stems: list[str]) -> bool:
         """Comprueba si cada raíz léxica (o su equivalente cooficial) aparece en la cadena."""
         return all(
@@ -1407,6 +1428,49 @@ class AiHorecaVectorStore:
                 return {key: fut.result() for key, fut in futures.items()}
         return {key: self.hybrid_search(**kw) for key, kw in query_specs}
 
+    _ASPECT_STOPWORDS: frozenset[str] = frozenset({
+        "para", "sobre", "como", "segun", "desde", "hasta", "entre", "este", "esta", "estos",
+        "estas", "caso", "turno", "actual", "trabajador", "trabajadora", "convenio", "hosteleria",
+        "provincia", "provincial", "estatal", "articulo", "calculo", "importe", "bruto", "neto",
+        "mensual", "anual", "salario", "sueldo", "base", "tabla", "tablas", "derecho", "aplicable",
+        "condiciones", "laboral", "empresa", "centro", "trabajo", "escenario", "comparativa",
+        "regulacion", "puesto", "cargo", "categoria", "plaza", "modalidad", "funcion", "funciones",
+        "normativa", "regimen", "sistema", "especial", "general",
+    })
+
+    @classmethod
+    def _extract_dynamic_aspect_bm25_queries(
+        cls,
+        aspectos: Optional[list[str]],
+        matched_specs: list[str],
+    ) -> list[str]:
+        """#1c Construye consultas BM25 dinámicas para aspectos del router no cubiertos ya por _TOPIC_BM25_SPECS."""
+        if not aspectos:
+            return []
+        already_matched_surface = " ".join(matched_specs).lower()
+        out: list[str] = []
+        for asp in aspectos:
+            clean = str(asp or "").strip()
+            if not clean:
+                continue
+            nfkd = unicodedata.normalize("NFKD", clean.lower())
+            plain = "".join(c for c in nfkd if not unicodedata.combining(c))
+            if any(re.search(pat, clean) for _, pat, _ in cls._TOPIC_BM25_SPECS):
+                continue
+            tokens = [
+                tok
+                for tok in re.findall(r"[a-z0-9]{4,}", plain)
+                if tok not in cls._ASPECT_STOPWORDS
+            ]
+            # Evitar lanzar consultas BM25 redundantes si todos los tokens ya están en las specs previas
+            novel_tokens = [t for t in tokens if t[:5] not in already_matched_surface]
+            if novel_tokens:
+                q_str = " ".join(dict.fromkeys(tokens))
+                if q_str not in out:
+                    out.append(q_str)
+                    already_matched_surface += f" {q_str}"
+        return out
+
     def retrieve_state_layer_candidates(
         self,
         query: str,
@@ -1414,6 +1478,7 @@ class AiHorecaVectorStore:
         use_cohere_rerank: bool = True,
         role_context: Optional[str] = None,
         usage_out: Optional[list[dict[str, Any]]] = None,
+        aspectos_a_resolver: Optional[list[str]] = None,
     ) -> list[RetrievedDocument]:
         """Rama paralela B1: recupera candidatos de Estatuto de los Trabajadores y VI ALEH."""
         search_query = self._build_search_query(query, role_context)
@@ -1422,7 +1487,12 @@ class AiHorecaVectorStore:
             usage_out=usage_out,
             step_name="embed_state_layers",
         )
-        s_vec = self._get_query_sparse_vec(search_query)
+        sparse_input = (
+            f"{search_query} {' '.join(aspectos_a_resolver)}"
+            if aspectos_a_resolver
+            else search_query
+        )
+        s_vec = self._get_query_sparse_vec(sparse_input)
         include_vectors = not self._will_use_cohere(use_cohere_rerank)
 
         query_specs: list[tuple[str, dict]] = [
@@ -1442,7 +1512,7 @@ class AiHorecaVectorStore:
                 {
                     "query": search_query,
                     "capa_normativa": "aleh_estatal",
-                    "top_k": top_k_per_layer,
+                    "top_k": max(top_k_per_layer + 4, 10),
                     "dense_query_vec": d_vec,
                     "sparse_query_vec": s_vec,
                     "include_vectors": include_vectors,
@@ -1534,6 +1604,8 @@ class AiHorecaVectorStore:
         role_context: Optional[str] = None,
         usage_out: Optional[list[dict[str, Any]]] = None,
         topic_source_query: Optional[str] = None,
+        aspectos_a_resolver: Optional[list[str]] = None,
+        requiere_tablas_salariales: Optional[bool] = None,
     ) -> list[RetrievedDocument]:
         """Rama paralela B1 por territorio: recupera articulado, tablas estratificadas y anexos de un único convenio."""
         norm_p = provincia.lower().strip()
@@ -1547,7 +1619,12 @@ class AiHorecaVectorStore:
         include_vectors = not self._will_use_cohere(use_cohere_rerank)
 
         explicit_years = [2000 + int(m.group(1)) for m in re.finditer(r"\b2\.?0(2[3-9])\b", query)]
-        is_remuneration_query = self._is_remuneration_query(query)
+        is_remuneration_query = (
+            self._is_remuneration_query(query)
+            if requiere_tablas_salariales is None
+            else bool(requiere_tablas_salariales)
+        )
+        fetch_tables = requiere_tablas_salariales is not False
         include_seniority_tables = bool(re.search(r"(?i)antig[üu]edad|trienio", query))
         role_stems = self._build_role_stems(role_context)
 
@@ -1561,24 +1638,26 @@ class AiHorecaVectorStore:
             else None
         )
 
+        aspect_surface = " ".join(str(a or "") for a in (aspectos_a_resolver or []))
+        boost_surface = f"{query} {aspect_surface}".strip()
         topic_boosts: list[str] = []
-        if re.search(r"(?i)pagas?\s+extra|gratificaci[óo][ns]", query):
+        if re.search(r"(?i)pagas?\s+extra|gratificaci[óo][ns]", boost_surface):
             topic_boosts.append("gratificaciones extraordinarias gratificacións extraordinarias pagas extraordinarias pagas extras")
-        if re.search(r"(?i)horas?\s+extra|divisor\s+anual", query):
+        if re.search(r"(?i)horas?\s+extra|divisor\s+anual", boost_surface):
             topic_boosts.append("horas extraordinarias horas extras valor hora normal divisor anual")
-        if re.search(r"(?i)nocturn", query):
+        if re.search(r"(?i)nocturn", boost_surface):
             topic_boosts.append("jornada nocturna xornada nocturna horas nocturnas nocturnidad nocturnidade")
-        if re.search(r"(?i)\bipc\b|revisi[óo]n\s+salarial|paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte", query):
+        if re.search(r"(?i)\bipc\b|revisi[óo]n\s+salarial|paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte", boost_surface):
             topic_boosts.append("revisión salarial ipc comisión paritaria cláusula garantía paga única plus transporte")
-        if re.search(r"(?i)jornada|xornada|vacaci[óo]n|descanso", query):
+        if re.search(r"(?i)jornada|xornada|vacaci[óo]n|descanso", boost_surface):
             topic_boosts.append("jornada anual xornada laboral vacaciones vacacións descanso semanal")
-        if re.search(r"(?i)economato", query):
+        if re.search(r"(?i)economato", boost_surface):
             topic_boosts.append("cooperativas de consumo ayuda de economato extrasalarial")
-        if re.search(r"(?i)\bmanutenci[óo]n\b", query):
+        if re.search(r"(?i)\bmanutenci[óo]n\b", boost_surface):
             topic_boosts.append("complemento por manutención comidas cenas especie alojamiento")
-        if re.search(r"(?i)(?:plus|complemento)(?:\s+\w+){0,2}\s+formaci[óo]n", query):
+        if re.search(r"(?i)(?:plus|complemento)(?:\s+\w+){0,2}\s+formaci[óo]n", boost_surface):
             topic_boosts.append("plus compensatorio de formación complemento por formación 14 pagas")
-        if re.search(r"(?i)domingos?|festivos?|transporte|ropa", query):
+        if re.search(r"(?i)domingos?|festivos?|transporte|ropa", boost_surface):
             topic_boosts.append("plus de transporte mantenimiento de ropa plus salarial de domingos plus salarial de festivos")
         if is_remuneration_query and not topic_boosts:
             topic_boosts.append("gratificaciones extraordinarias gratificacións extraordinarias pagas extras salario base")
@@ -1622,42 +1701,43 @@ class AiHorecaVectorStore:
                     },
                 )
             )
-        query_specs.append(
-            (
-                "prov_tables",
-                {
-                    "query": search_query,
-                    "capa_normativa": "convenio_provincial",
-                    "provincia": norm_p,
-                    "tipo_contenido": "tabla_salarial",
-                    "subsector": agreement_subsector,
-                    "top_k": max(top_k_per_layer * 6, 36),
-                    "dense_query_vec": d_vec,
-                    "sparse_query_vec": s_vec,
-                    "include_vectors": include_vectors,
-                },
-            )
-        )
-        if is_remuneration_query:
-            cls_sparse_vec = self._get_query_sparse_vec(
-                f"anexo clasificación empresas establecimientos grupos categorías niveles retributivos {query}"
-            )
+        if fetch_tables:
             query_specs.append(
                 (
-                    "prov_cls_tables",
+                    "prov_tables",
                     {
                         "query": search_query,
                         "capa_normativa": "convenio_provincial",
                         "provincia": norm_p,
                         "tipo_contenido": "tabla_salarial",
                         "subsector": agreement_subsector,
-                        "top_k": 3,
+                        "top_k": max(top_k_per_layer * 6, 36),
                         "dense_query_vec": d_vec,
-                        "sparse_query_vec": cls_sparse_vec,
+                        "sparse_query_vec": s_vec,
                         "include_vectors": include_vectors,
                     },
                 )
             )
+            if is_remuneration_query:
+                cls_sparse_vec = self._get_query_sparse_vec(
+                    f"anexo clasificación empresas establecimientos grupos categorías niveles retributivos {query}"
+                )
+                query_specs.append(
+                    (
+                        "prov_cls_tables",
+                        {
+                            "query": search_query,
+                            "capa_normativa": "convenio_provincial",
+                            "provincia": norm_p,
+                            "tipo_contenido": "tabla_salarial",
+                            "subsector": agreement_subsector,
+                            "top_k": 3,
+                            "dense_query_vec": d_vec,
+                            "sparse_query_vec": cls_sparse_vec,
+                            "include_vectors": include_vectors,
+                        },
+                    )
+                )
         query_specs.append(
             (
                 "prov_anexo",
@@ -1677,15 +1757,20 @@ class AiHorecaVectorStore:
 
         layer_results = self._run_query_specs(query_specs)
 
-        topic_surface = f"{query} {topic_source_query or ''}"
+        topic_surface = f"{query} {topic_source_query or ''} {aspect_surface}".strip()
         matched_bm25_topics = [
             bm25_terms
             for _, pat, bm25_terms in self._TOPIC_BM25_SPECS
             if re.search(pat, topic_surface)
-        ][:8]
+        ]
+        dynamic_aspect_queries = self._extract_dynamic_aspect_bm25_queries(
+            aspectos_a_resolver,
+            matched_bm25_topics,
+        )
+        matched_bm25_topics = (matched_bm25_topics + dynamic_aspect_queries)[:8]
         cls_bm25_terms = (
             "categorías clasificación establecimientos hoteles restaurantes estrellas tenedores"
-            if is_remuneration_query
+            if (is_remuneration_query and fetch_tables)
             else None
         )
         topic_art_docs: list[RetrievedDocument] = []
@@ -1757,7 +1842,7 @@ class AiHorecaVectorStore:
                     topic_art_docs.append(cls_doc)
 
         raw_tables = self._deduplicate_docs(
-            layer_results["prov_tables"] + layer_results.get("prov_cls_tables", [])
+            layer_results.get("prov_tables", []) + layer_results.get("prov_cls_tables", [])
         )
         sibling_provs = {"barcelona", "girona", "tarragona", "lleida"}
         other_siblings = sibling_provs - {norm_p} if norm_p in sibling_provs else set()
@@ -1776,6 +1861,7 @@ class AiHorecaVectorStore:
 
         euro_tables = [t for t in filtered_tables if self._is_monetary_table(t)]
         level_tables = [t for t in filtered_tables if t not in euro_tables]
+        role_stems = self._resolve_role_stems_for_docs(role_context, euro_tables + level_tables)
         preferred_euro_ids = self._select_preferred_monetary_tables(euro_tables, explicit_years)
         query_subsector = self._extract_query_establishment_subsector(clean_q)
         asks_hours_extra_q = bool(re.search(r"(?i)horas?\s+extra(?:ordinaria)?s?", clean_q))
@@ -1855,6 +1941,8 @@ class AiHorecaVectorStore:
         rerank_query: Optional[str] = None,
         role_context: Optional[str] = None,
         usage_out: Optional[list[dict[str, Any]]] = None,
+        aspectos_a_resolver: Optional[list[str]] = None,
+        requiere_tablas_salariales: Optional[bool] = None,
     ) -> list[RetrievedDocument]:
         """Ejecuta 1 sola llamada Cohere Rerank sobre candidatos deduplicados y aplica cuotas independientes por territorio."""
         if not candidates:
@@ -1930,16 +2018,50 @@ class AiHorecaVectorStore:
 
         norm_territorios = list(dict.fromkeys(t.lower().strip() for t in territorios if t and t.strip()))
         if not norm_territorios:
-            return candidates[:final_top_k]
+            state_selected: list[RetrievedDocument] = []
+            state_seen_ids: set[str] = set()
+            seen_aleh_bases: set[str] = set()
+            for doc in candidates:
+                if doc.capa_normativa == "estatuto_trabajadores" and doc.chunk_id not in state_seen_ids:
+                    state_selected.append(doc)
+                    state_seen_ids.add(doc.chunk_id)
+                    if len(state_selected) >= min(QUOTA_ESTATUTO_CHUNKS, final_top_k):
+                        break
+            for doc in candidates:
+                if len(state_selected) >= final_top_k:
+                    break
+                if doc.capa_normativa == "aleh_estatal" and doc.chunk_id not in state_seen_ids:
+                    base_art = re.sub(r"\s*\(Parte\s+\d+/\d+\)$", "", doc.articulo).strip()
+                    if base_art not in seen_aleh_bases:
+                        state_selected.append(doc)
+                        state_seen_ids.add(doc.chunk_id)
+                        seen_aleh_bases.add(base_art)
+            for doc in candidates:
+                if len(state_selected) >= final_top_k:
+                    break
+                if doc.chunk_id not in state_seen_ids:
+                    state_selected.append(doc)
+                    state_seen_ids.add(doc.chunk_id)
+            state_selected.sort(key=lambda d: d.rerank_score or 0.0, reverse=True)
+            return state_selected
 
         clean_intent_q = self._clean_intent_query(query, effective_rerank_query, role_context=role_context)
         explicit_years = [2000 + int(m.group(1)) for m in re.finditer(r"\b2\.?0(2[3-9])\b", clean_intent_q)]
-        is_remuneration_query = self._is_remuneration_query(clean_intent_q)
-        include_seniority_tables = bool(re.search(r"(?i)antig[üu]edad|trienio", clean_intent_q))
-        needs_tables = (
-            self._needs_table_retrieval(query, effective_rerank_query, role_context=role_context)
-            or include_seniority_tables
+        is_remuneration_query = (
+            self._is_remuneration_query(clean_intent_q)
+            if requiere_tablas_salariales is None
+            else bool(requiere_tablas_salariales)
         )
+        include_seniority_tables = bool(re.search(r"(?i)antig[üu]edad|trienio", clean_intent_q))
+        if requiere_tablas_salariales is False:
+            needs_tables = False
+        elif requiere_tablas_salariales is True:
+            needs_tables = True
+        else:
+            needs_tables = (
+                self._needs_table_retrieval(query, effective_rerank_query, role_context=role_context)
+                or include_seniority_tables
+            )
 
         if len(norm_territorios) == 1:
             total_budget = (
@@ -1948,6 +2070,8 @@ class AiHorecaVectorStore:
                 else min(final_top_k, QUOTA_PROVINCIAL_ARTICLES + 1 + QUOTA_ESTATUTO_CHUNKS)
             )
             if len(candidates) <= total_budget:
+                if not needs_tables:
+                    return [d for d in candidates if d.tipo_contenido != "tabla_salarial"][:total_budget]
                 return candidates[:total_budget]
         else:
             per_terr_table_quota = QUOTA_PROVINCIAL_TABLES if needs_tables else 0
@@ -1960,7 +2084,10 @@ class AiHorecaVectorStore:
                 ),
             )
 
-        role_stems = self._build_role_stems(role_context)
+        role_stems = self._resolve_role_stems_for_docs(
+            role_context,
+            [d for d in candidates if d.tipo_contenido == "tabla_salarial"],
+        )
         area_pattern = self._extract_aleh_area_pattern(role_context)
         target_subsector = self._extract_query_establishment_subsector(clean_intent_q)
         target_tier = self._extract_query_establishment_tier(clean_intent_q)
@@ -2291,6 +2418,39 @@ class AiHorecaVectorStore:
                                     key=lambda item: (-(self._extract_chunk_year(item[1]) or 0), item[0])
                                 )
                                 _pick(lambda _d: True, 1, [d for _, d in annex_cands])
+
+            if aspectos_a_resolver and _t_normative_count() < effective_article_quota:
+                for asp in aspectos_a_resolver:
+                    if _t_normative_count() >= effective_article_quota:
+                        break
+                    nfkd = unicodedata.normalize("NFKD", str(asp or "").lower())
+                    plain_asp = "".join(c for c in nfkd if not unicodedata.combining(c))
+                    asp_tokens = [
+                        tok
+                        for tok in re.findall(r"[a-z0-9]{4,}", plain_asp)
+                        if tok not in self._ASPECT_STOPWORDS
+                    ]
+                    if not asp_tokens:
+                        continue
+                    already_covered = any(
+                        _belongs_to_territory(s, terr_key)
+                        and _is_normative_text(s)
+                        and all(
+                            tok[:6] in "".join(c for c in unicodedata.normalize("NFKD", f"{s.articulo} {s.text[:600]}".lower()) if not unicodedata.combining(c))
+                            for tok in asp_tokens[:2]
+                        )
+                        for s in selected
+                    )
+                    if not already_covered:
+                        _pick(
+                            lambda d, toks=asp_tokens[:2]: _is_normative_text(d)
+                            and all(
+                                tok[:6] in "".join(c for c in unicodedata.normalize("NFKD", f"{d.articulo} {d.text[:600]}".lower()) if not unicodedata.combining(c))
+                                for tok in toks
+                            ),
+                            1,
+                            terr_cands,
+                        )
 
             _pick(
                 lambda d: d.tipo_contenido == "articulo"
@@ -2718,7 +2878,23 @@ class AiHorecaVectorStore:
         _pick(lambda d: d.capa_normativa == "aleh_estatal", 1)
         _pick(lambda d: d.capa_normativa == "estatuto_trabajadores", 1)
         if aleh_quota > 1:
-            _pick(lambda d: d.capa_normativa == "aleh_estatal", aleh_quota - 1)
+            chosen_aleh_bases = {
+                re.sub(r"\s*\(Parte\s+\d+/\d+\)$", "", d.articulo).strip()
+                for d in selected
+                if d.capa_normativa == "aleh_estatal"
+            }
+            before_aleh2 = sum(1 for d in selected if d.capa_normativa == "aleh_estatal")
+            _pick(
+                lambda d: d.capa_normativa == "aleh_estatal"
+                and re.sub(r"\s*\(Parte\s+\d+/\d+\)$", "", d.articulo).strip() not in chosen_aleh_bases,
+                aleh_quota - 1,
+            )
+            after_aleh2 = sum(1 for d in selected if d.capa_normativa == "aleh_estatal")
+            if after_aleh2 - before_aleh2 < aleh_quota - 1:
+                _pick(
+                    lambda d: d.capa_normativa == "aleh_estatal",
+                    (aleh_quota - 1) - (after_aleh2 - before_aleh2),
+                )
         if QUOTA_ESTATUTO_CHUNKS > 1:
             _pick(lambda d: d.capa_normativa == "estatuto_trabajadores", QUOTA_ESTATUTO_CHUNKS - 1)
         _pick(
@@ -2740,6 +2916,8 @@ class AiHorecaVectorStore:
         use_cohere_rerank: bool = True,
         rerank_query: Optional[str] = None,
         role_context: Optional[str] = None,
+        aspectos_a_resolver: Optional[list[str]] = None,
+        requiere_tablas_salariales: Optional[bool] = None,
     ) -> list[RetrievedDocument]:
         """Recupera en paralelo de las 3 capas normativas (ET + ALEH + Convenios por territorio) y reordena con Cohere."""
         territorios = (
@@ -2752,6 +2930,7 @@ class AiHorecaVectorStore:
             top_k_per_layer=top_k_per_layer,
             use_cohere_rerank=use_cohere_rerank,
             role_context=role_context,
+            aspectos_a_resolver=aspectos_a_resolver,
         )
         for terr in territorios:
             candidates.extend(
@@ -2762,6 +2941,8 @@ class AiHorecaVectorStore:
                     use_cohere_rerank=use_cohere_rerank,
                     role_context=role_context,
                     topic_source_query=rerank_query,
+                    aspectos_a_resolver=aspectos_a_resolver,
+                    requiere_tablas_salariales=requiere_tablas_salariales,
                 )
             )
         return self.rerank_and_select_by_territory(
@@ -2772,6 +2953,8 @@ class AiHorecaVectorStore:
             use_cohere_rerank=use_cohere_rerank,
             rerank_query=rerank_query,
             role_context=role_context,
+            aspectos_a_resolver=aspectos_a_resolver,
+            requiere_tablas_salariales=requiere_tablas_salariales,
         )
 
 

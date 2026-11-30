@@ -48,6 +48,13 @@ class SessionContextSlots(BaseModel):
             "a la espera de que el usuario indique la provincia."
         ),
     )
+    active_condiciones: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Condiciones contractuales y operativas vigentes aportadas por el usuario en la sesión "
+            "(ej. jornada, horario/nocturnidad, tipo/categoría de establecimiento, modalidad contractual, antigüedad)."
+        ),
+    )
 
 
 class SessionTurnRecord(BaseModel):
@@ -193,22 +200,46 @@ class QueryAnalysisSchema(BaseModel):
             "sinónimos en el convenio y el territorio aplicable."
         )
     )
+    aspectos_a_resolver: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Lista compacta (máximo 5 ítems) de los conceptos normativos concretos necesarios para responder completamente este turno "
+            "(tanto lo pedido explícitamente como elementos estructuralmente inseparables en derecho laboral, ej. nº de pagas extras/prorrateo "
+            "o pluses fijos cuando se consulta por sueldo, o cada escenario de una comparativa)."
+        ),
+    )
+    requiere_tablas_salariales: Optional[bool] = Field(
+        default=None,
+        description=(
+            "True si para responder hace falta consultar importes, niveles o categorías en las tablas salariales. "
+            "False si la duda es puramente conceptual (ámbito funcional/territorial de aplicación, vigencia, permisos, régimen disciplinario, "
+            "procedimientos), aunque el mensaje mencione palabras como 'tablas' o 'salario'."
+        ),
+    )
+    condiciones_activas_actualizadas: Optional[list[str]] = Field(
+        default=None,
+        description=(
+            "Lista compacta de pares 'clave: valor' con las condiciones del supuesto laboral vigentes "
+            "(ej. ['jornada: 40 h/semana', 'horario: nocturno 22:00-02:00', 'establecimiento: bingo', 'modalidad: indefinido']), "
+            "fusionando las previas vigentes de `active_condiciones` con las nuevas del turno. Devuelve null si no hay cambios."
+        ),
+    )
 
 
 class LegalCitation(BaseModel):
     """Cita normativa verificable empleada en la síntesis jurídica."""
 
     norma: str = Field(
-        description="Nombre oficial de la norma (ej. 'Convenio Colectivo de Hostelería de León', 'VI ALEH', 'Estatuto de los Trabajadores')."
+        description="Nombre oficial abreviado de la norma (ej. 'Convenio de Hostelería de León', 'VI ALEH', 'ET')."
     )
     capa_normativa: str = Field(
         description="Capa jerárquica ('convenio_provincial', 'aleh_estatal', 'estatuto_trabajadores')."
     )
     articulo_o_tabla: str = Field(
-        description="Artículo, disposición o anexo/tabla exacta citada (ej. 'Artículo 6', 'Anexo I - Tablas Salariales')."
+        description="Artículo, disposición o anexo/tabla exacta citada (ej. 'Art. 15', 'Anexo I - Tablas 2026')."
     )
     extracto_clave: str = Field(
-        description="Dato o regla exacta extraída de ese artículo o tabla."
+        description="Dato o regla nuclear ultra-breve (máx. ~120 caracteres) extraída de ese artículo o tabla."
     )
 
 
@@ -216,17 +247,17 @@ class DerivedCalculation(BaseModel):
     """Cálculo aritmético trazable (prorrateo de jornada parcial, prorrateo de pagas extras, cálculo de hora extra) a partir de cifras literales."""
 
     concepto: str = Field(
-        description="Nombre descriptivo del concepto retributivo o laboral calculado."
+        description="Nombre breve del concepto calculado (ej. 'Salario anual 15 pagas')."
     )
     formula_aplicada: str = Field(
-        description="Expresión aritmética explícita utilizando únicamente cifras literales de los fragmentos recuperados o de la consulta."
+        description="Expresión aritmética pura con números y operadores (+, -, *, /) lista para verificación CPU (ej. '1304.76 * 15')."
     )
     operandos_base_del_corpus: list[str] = Field(
         default_factory=list,
-        description="Cifras literales extraídas de los fragmentos normativos que intervienen como operandos en la fórmula.",
+        description="Cifras numéricas base (del corpus, de la consulta o de un cálculo previo declarado en esta lista) usadas en la fórmula.",
     )
     resultado_formateado: str = Field(
-        description="Resultado numérico final formateado en español con su unidad correspondiente."
+        description="Resultado numérico final formateado en español con su unidad (ej. '19.571,40 €/año')."
     )
 
 
@@ -235,21 +266,17 @@ class LegalSynthesisSchema(BaseModel):
 
     jerarquia_normativa_aplicada: str = Field(
         description=(
-            "Explicación concisa de cómo se articulan las 3 capas normativas para esta consulta: "
-            "1) Estatuto de los Trabajadores (mínimo de derecho necesario), "
-            "2) VI ALEH (clasificación profesional, áreas funcionales y régimen disciplinario estatal), y "
-            "3) Convenio Colectivo Provincial/Autonómico (mejora o regulación específica aplicable por principio de norma más favorable)."
+            "Resumen muy breve (1-2 frases, máx. ~240 caracteres) de cómo articulan ET, VI ALEH y Convenio Aplicable este turno."
         )
     )
     citas_normativas: list[LegalCitation] = Field(
         default_factory=list,
-        description="Lista de citas normativas explícitas que respaldan la respuesta.",
+        description="Citas normativas esenciales que respaldan la respuesta (conciso, máx. 6 citas clave).",
     )
     cifras_y_datos_criticos: list[str] = Field(
         default_factory=list,
         description=(
-            "Lista de cifras literales (importes en €, porcentajes %, número de días, horas anuales) "
-            "extraídas directamente de los fragmentos recuperados. No inventar ni extrapolar ninguna cifra."
+            "Lista compacta (máx. 10 ítems) de cifras literales (€, %, días, horas) extraídas directamente de los fragmentos."
         ),
     )
     calculos_derivados: list[DerivedCalculation] = Field(
@@ -412,6 +439,9 @@ class LegalGraphState(TypedDict, total=False):
     categoria_profesional_aleh: Optional[str]
     area_funcional_aleh: Optional[str]
     query_busqueda_hibrida: str
+    aspectos_a_resolver: list[str]
+    requiere_tablas_salariales: Optional[bool]
+    condiciones_activas: dict[str, str]
 
     # Fan-Out / Fan-In con Send() + Nodo de Verificación / Expansión (Bloque B)
     branch_docs: Annotated[list[RetrievedDocument], operator.add]

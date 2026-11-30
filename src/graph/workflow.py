@@ -30,6 +30,8 @@ def _route_after_analysis(state: LegalGraphState):
             "oficio_coloquial_detectado": state.get("oficio_coloquial_detectado"),
             "categoria_profesional_aleh": state.get("categoria_profesional_aleh"),
             "area_funcional_aleh": state.get("area_funcional_aleh"),
+            "aspectos_a_resolver": list(state.get("aspectos_a_resolver") or []),
+            "requiere_tablas_salariales": state.get("requiere_tablas_salariales"),
         }
         sends = [Send("retrieve_state_layers", base_payload)]
         for terr in state.get("territorios_normalizados") or []:
@@ -136,6 +138,9 @@ def _prepare_initial_state(
         "query": query,
         "session_slots": slots,
         "conversation_history": history,
+        "aspectos_a_resolver": [],
+        "requiere_tablas_salariales": None,
+        "condiciones_activas": dict(slots.get("active_condiciones") or {}),
         "territorios_normalizados": [],
         "branch_docs": [],
         "branch_timings": [],

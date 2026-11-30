@@ -75,6 +75,7 @@ class SessionMemoryStore:
                     active_categoria_aleh TEXT,
                     active_area_funcional_aleh TEXT,
                     pending_clarification_query TEXT,
+                    active_condiciones_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -107,6 +108,16 @@ class SessionMemoryStore:
                 ON session_turns(session_id, turn_index);
                 """
             )
+            # Migración automática retrocompatible si la tabla sessions ya existía en disco
+            existing_session_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "active_condiciones_json" not in existing_session_cols:
+                conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN active_condiciones_json TEXT NOT NULL DEFAULT '{}'"
+                )
+
             # Migración automática retrocompatible si la tabla session_turns ya existía en disco
             existing_cols = {
                 row["name"]
@@ -144,8 +155,9 @@ class SessionMemoryStore:
                     INSERT INTO sessions (
                         session_id, title, active_territorio, active_oficio_coloquial,
                         active_categoria_aleh, active_area_funcional_aleh,
-                        pending_clarification_query, created_at, updated_at
-                    ) VALUES (?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)
+                        pending_clarification_query, active_condiciones_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, NULL, NULL, NULL, NULL, NULL, '{}', ?, ?)
                     """,
                     (sid, title or f"Sesión {sid}", now, now),
                 )
@@ -158,20 +170,72 @@ class SessionMemoryStore:
                 """
                 SELECT active_territorio, active_oficio_coloquial,
                        active_categoria_aleh, active_area_funcional_aleh,
-                       pending_clarification_query
+                       pending_clarification_query, active_condiciones_json
                 FROM sessions WHERE session_id = ?
                 """,
                 (session_id,),
             ).fetchone()
             if not row:
                 return SessionContextSlots()
+            raw_cond = {}
+            try:
+                parsed_cond = json.loads(row["active_condiciones_json"] or "{}")
+                if isinstance(parsed_cond, dict):
+                    raw_cond = {
+                        str(k).strip(): str(v).strip()
+                        for k, v in parsed_cond.items()
+                        if str(k).strip() and str(v).strip()
+                    }
+            except Exception:
+                raw_cond = {}
             return SessionContextSlots(
                 active_territorio=row["active_territorio"],
                 active_oficio_coloquial=row["active_oficio_coloquial"],
                 active_categoria_aleh=row["active_categoria_aleh"],
                 active_area_funcional_aleh=row["active_area_funcional_aleh"],
                 pending_clarification_query=row["pending_clarification_query"],
+                active_condiciones=raw_cond,
             )
+
+    @staticmethod
+    def compact_history_for_router(
+        history: list[dict[str, str]],
+        max_old_chars: int = 350,
+    ) -> list[dict[str, str]]:
+        """#11 Compactación CPU para el router: mantiene íntegros mensajes del usuario y último asistente; acorta asistentes antiguos sin tablas."""
+        if not history:
+            return []
+        last_assistant_idx = max(
+            (idx for idx, item in enumerate(history) if item.get("role") == "assistant"),
+            default=-1,
+        )
+        compacted: list[dict[str, str]] = []
+        for idx, item in enumerate(history):
+            role = item.get("role", "")
+            content = str(item.get("content") or "")
+            if role != "assistant":
+                compacted.append(dict(item))
+                continue
+            if idx == last_assistant_idx:
+                if len(content) > 1200:
+                    clean_lines = [
+                        ln.strip()
+                        for ln in content.splitlines()
+                        if ln.strip() and not ln.strip().startswith("|") and not re.match(r"^[|\-:\s]+$", ln.strip())
+                    ]
+                    trimmed = re.sub(r"\s+", " ", " ".join(clean_lines))[:1000]
+                    compacted.append({**item, "content": trimmed})
+                else:
+                    compacted.append(dict(item))
+            else:
+                clean_lines = [
+                    ln.strip()
+                    for ln in content.splitlines()
+                    if ln.strip() and not ln.strip().startswith("|") and not re.match(r"^[|\-:\s]+$", ln.strip())
+                ]
+                trimmed = re.sub(r"\s+", " ", " ".join(clean_lines))[:max_old_chars]
+                compacted.append({**item, "content": trimmed})
+        return compacted
 
     def get_compact_history(self, session_id: str, max_turns: int = 4) -> list[dict[str, str]]:
         """Devuelve una ventana deslizante compacta de los últimos `max_turns` turnos para el router."""
@@ -269,8 +333,10 @@ class SessionMemoryStore:
         new_cat_aleh = current_slots.active_categoria_aleh
         new_area_aleh = current_slots.active_area_funcional_aleh
         new_pending = current_slots.pending_clarification_query
+        new_condiciones = dict(current_slots.active_condiciones or {})
 
         requiere_bbdd = bool(state.get("requiere_consulta_normativa_bbdd", True))
+        incoming_cond = state.get("condiciones_activas")
         if route == "ask_clarification":
             # Solo guardamos consulta pendiente si había una pregunta laboral real bloqueada por falta de provincia/puesto
             if requiere_bbdd:
@@ -283,6 +349,12 @@ class SessionMemoryStore:
                 new_cat_aleh = cat_aleh
             if area_aleh:
                 new_area_aleh = area_aleh
+            if isinstance(incoming_cond, dict) and incoming_cond:
+                new_condiciones = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in incoming_cond.items()
+                    if str(k).strip() and str(v).strip()
+                }
         elif route == "parallel_retrieve" and intent == "HOSPITALITY_CORE":
             # Consulta completada con éxito: actualizamos territorio y puesto activos y limpiamos aclaración pendiente
             new_pending = None
@@ -294,8 +366,14 @@ class SessionMemoryStore:
                 new_cat_aleh = cat_aleh
             if area_aleh:
                 new_area_aleh = area_aleh
+            if isinstance(incoming_cond, dict):
+                new_condiciones = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in incoming_cond.items()
+                    if str(k).strip() and str(v).strip()
+                }
         # Nota crítica: si route == "block_out_of_scope" (ej. pregunta puntual sobre Valencia o accidente),
-        # NO sobreescribimos new_territorio ni new_cat_aleh para no envenenar el estado válido de la sesión.
+        # NO sobreescribimos new_territorio, new_cat_aleh ni new_condiciones para no envenenar el estado válido de la sesión.
 
         # Construir resumen semántico compacto de la respuesta del asistente para memoria episódica
         citas = state.get("citas_normativas") or []
@@ -370,6 +448,7 @@ class SessionMemoryStore:
                     active_categoria_aleh = ?,
                     active_area_funcional_aleh = ?,
                     pending_clarification_query = ?,
+                    active_condiciones_json = ?,
                     updated_at = ?
                 WHERE session_id = ?
                 """,
@@ -379,6 +458,7 @@ class SessionMemoryStore:
                     new_cat_aleh,
                     new_area_aleh,
                     new_pending,
+                    json.dumps(new_condiciones, ensure_ascii=False),
                     now,
                     sid,
                 ),
@@ -433,6 +513,7 @@ class SessionMemoryStore:
             active_categoria_aleh=new_cat_aleh,
             active_area_funcional_aleh=new_area_aleh,
             pending_clarification_query=new_pending,
+            active_condiciones=new_condiciones,
         )
 
     def update_turn_feedback(
