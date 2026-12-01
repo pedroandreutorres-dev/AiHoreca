@@ -4325,5 +4325,103 @@ class TestAlmeriaIngestionAndRetrieval(unittest.TestCase):
             self.assertNotEqual(_canonicalize_llm_province(ambig), "almeria", msg=ambig)
 
 
+class TestJaenIngestionAndRetrieval(unittest.TestCase):
+    """Regresión determinista en CPU para la ingesta, chunking, aliases y rescate de Jaén."""
+
+    def test_jaen_markdown_and_chunking_structure(self) -> None:
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        md_path = PROCESSED_DATA_DIR / "convenio_jaen.md"
+        cache_path = PROCESSED_DATA_DIR / "boundaries_cache.json"
+        if not md_path.exists():
+            self.skipTest("convenio_jaen.md no disponible en workspace")
+        md_text = md_path.read_text(encoding="utf-8")
+        self.assertNotIn("21.00 €", md_text)
+        self.assertIn("22,54 €", md_text)
+        self.assertIn("23,22 €", md_text)
+        self.assertIn("23,92 €", md_text)
+
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        chunks = chunk_markdown_document(md_path, cache)
+        self.assertEqual(len(chunks), 130)
+        by_art = {c.articulo: c for c in chunks}
+
+        self.assertIn("Artículo 16.- Vacaciones.", by_art)
+        self.assertEqual(by_art["Artículo 16.- Vacaciones."].tipo_contenido, "articulo")
+        self.assertEqual(
+            by_art["Artículo 16.- Vacaciones."].titulo_o_capitulo,
+            "Capítulo II: Organización del trabajo",
+        )
+
+        art48_chunks = [c for c in chunks if c.articulo.startswith("Artículo 48.")]
+        self.assertTrue(art48_chunks)
+        art48_txt = "\n".join(c.text for c in art48_chunks)
+        self.assertIn("22,54 €", art48_txt)
+        self.assertIn("23,22 €", art48_txt)
+        self.assertIn("23,92 €", art48_txt)
+
+        self.assertIn("Tabla salarial 2026", by_art)
+        self.assertEqual(by_art["Tabla salarial 2026"].tipo_contenido, "tabla_salarial")
+        self.assertIn("1.464,24", by_art["Tabla salarial 2026"].text)
+        self.assertIn("1.253,17", by_art["Tabla salarial 2026"].text)
+
+        self.assertIn("Hoteles — Área funcional segunda:", by_art)
+        self.assertIn("Restaurantes — Área funcional tercera:", by_art)
+
+        cls_chunks = [c for c in chunks if "ANEXO 6" in c.titulo_o_capitulo and c.tipo_contenido == "tabla_salarial"]
+        self.assertGreaterEqual(len(cls_chunks), 36)
+        docs_by_art: dict[str, RetrievedDocument] = {}
+        for c in cls_chunks:
+            doc = RetrievedDocument(
+                chunk_id=c.chunk_id,
+                score=1.0,
+                text=c.text,
+                source_file=c.source_file,
+                capa_normativa=c.capa_normativa,
+                territorio=c.territorio,
+                subsector=c.subsector,
+                norma_titulo=c.norma_titulo,
+                tipo_contenido=c.tipo_contenido,
+                articulo=c.articulo,
+                titulo_o_capitulo=c.titulo_o_capitulo,
+            )
+            docs_by_art[c.articulo] = doc
+            self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc), msg=c.articulo)
+            self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc), msg=c.articulo)
+
+        doc_hoteles_cocina = docs_by_art["Hoteles — Área funcional segunda:"]
+        self.assertTrue(AiHorecaVectorStore._doc_matches_establishment_subsector(doc_hoteles_cocina, "hospedaje"))
+        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_hoteles_cocina, ["cociner"]))
+
+        doc_rest_sala = docs_by_art["Restaurantes — Área funcional tercera:"]
+        self.assertTrue(AiHorecaVectorStore._doc_matches_establishment_subsector(doc_rest_sala, "restauracion"))
+        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_rest_sala, ["camarer"]))
+
+    def test_jaen_municipality_aliases_and_ambiguity_guards(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Jaén",
+            "Linares",
+            "Andújar",
+            "Úbeda",
+            "Baeza",
+            "Martos",
+            "Alcalá la Real",
+            "Bailén",
+            "La Carolina",
+            "Cazorla",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "jaen", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "jaen", msg=loc)
+
+        # Carboneras pertenece al alias previo de Almería; Espiel a Córdoba; ambiguos sin colisión
+        self.assertEqual(_canonicalize_territory("Carboneras"), "almeria")
+        self.assertEqual(_canonicalize_territory("Espiel"), "cordoba")
+        for ambig in ("Castellar", "Torres", "Santo Tomé", "Santa Elena", "Jimena"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "jaen", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "jaen", msg=ambig)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -198,7 +198,14 @@ def _check_markdown_formatting_and_tables(
 
             if len(row) >= 2 and not is_transposed_single_row:
                 col0_clean = _strip_markdown_wrappers(row[0]).replace("€", "").strip()
-                if _SPANISH_DECIMAL_RE.fullmatch(col0_clean):
+                is_level_key_col0 = bool(
+                    norm_headers
+                    and re.search(r"\b(?:nivel(?:es)?|grupo)\b", norm_headers[0])
+                    and "€" not in norm_headers[0]
+                    and "€" not in row[0]
+                    and "." not in col0_clean
+                )
+                if not is_level_key_col0 and _SPANISH_DECIMAL_RE.fullmatch(col0_clean):
                     dropped_col_lines.append(row_line_no)
 
                 first_dec_col = next(

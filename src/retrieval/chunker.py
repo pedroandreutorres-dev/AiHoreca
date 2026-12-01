@@ -434,6 +434,60 @@ _CANONICAL_TERRITORY_MAP: dict[str, str] = {
     "alhama de aragon": "zaragoza",
     "jaraba": "zaragoza",
     "nuevalos": "zaragoza",
+    "jaen": "jaen",
+    "linares": "jaen",
+    "andujar": "jaen",
+    "ubeda": "jaen",
+    "baeza": "jaen",
+    "martos": "jaen",
+    "alcala la real": "jaen",
+    "bailen": "jaen",
+    "torredelcampo": "jaen",
+    "torredonjimeno": "jaen",
+    "la carolina": "jaen",
+    "jodar": "jaen",
+    "mancha real": "jaen",
+    "villacarrillo": "jaen",
+    "alcaudete": "jaen",
+    "mengibar": "jaen",
+    "cazorla": "jaen",
+    "villanueva del arzobispo": "jaen",
+    "porcuna": "jaen",
+    "arjona": "jaen",
+    "arjonilla": "jaen",
+    "marmolejo": "jaen",
+    "navas de san juan": "jaen",
+    "beas de segura": "jaen",
+    "sabiote": "jaen",
+    "torreperogil": "jaen",
+    "peal de becerro": "jaen",
+    "quesada": "jaen",
+    "huelma": "jaen",
+    "cambil": "jaen",
+    "valdepenas de jaen": "jaen",
+    "castillo de locubin": "jaen",
+    "siles": "jaen",
+    "orcera": "jaen",
+    "segura de la sierra": "jaen",
+    "guarroman": "jaen",
+    "ibros": "jaen",
+    "rus": "jaen",
+    "canena": "jaen",
+    "bedmar": "jaen",
+    "lopera": "jaen",
+    "villatorres": "jaen",
+    "los villares": "jaen",
+    "pegalajar": "jaen",
+    "la guardia de jaen": "jaen",
+    "santisteban del puerto": "jaen",
+    "vilches": "jaen",
+    "jabalquinto": "jaen",
+    "campillo de arenas": "jaen",
+    "puente de genave": "jaen",
+    "la puerta de segura": "jaen",
+    "arroyo del ojanco": "jaen",
+    "pozo alcon": "jaen",
+    "chilluevar": "jaen",
     "cataluna": "catalunya",
 }
 
@@ -691,6 +745,7 @@ def chunk_markdown_document(
     current_base_chapter = "Disposiciones Generales / Preámbulo"
     current_chapter = current_base_chapter
     current_article = "Preámbulo / Encabezado"
+    current_h3_group: Optional[str] = None
     current_buffer: list[str] = []
 
     raw_sections: list[tuple[str, str, list[str]]] = []
@@ -738,6 +793,7 @@ def chunk_markdown_document(
             current_base_chapter = chap_title
             current_chapter = chap_title
             current_article = chap_title
+            current_h3_group = None
             idx += 1
             continue
 
@@ -747,6 +803,7 @@ def chunk_markdown_document(
             sub_ctx = re.sub(r"^#{1,4}\s*", "", stripped).strip("* ")
             current_chapter = f"{current_base_chapter} | {sub_ctx}"
             current_article = sub_ctx
+            current_h3_group = None
             current_buffer.append(f"## {sub_ctx}")
             idx += 1
             continue
@@ -798,6 +855,7 @@ def chunk_markdown_document(
                 else f"Tablas Salariales | {sec_title}"
             )
             current_article = sec_title
+            current_h3_group = None
             current_buffer.extend(appended_lines)
             idx += 1
             continue
@@ -820,6 +878,7 @@ def chunk_markdown_document(
                         art_title = f"{art_title}. {rubrica}"
                         idx = lookahead
             current_article = art_title
+            current_h3_group = None
             current_buffer.append(f"### {art_title}")
             idx += 1
             continue
@@ -828,6 +887,7 @@ def chunk_markdown_document(
         if disp_match:
             in_table_block = False
             flush_section()
+            current_h3_group = None
             raw_disp = re.sub(r"^#{1,4}\s*", "", stripped).strip()
             inline_bold = re.match(
                 r"^\*\*(Disposici[óo]n\s+[^*\n]+?)\*\*(?:\s*[-–—]?\s*(.+))?$",
@@ -874,6 +934,54 @@ def chunk_markdown_document(
                 current_buffer.append(line)
                 idx += 1
                 continue
+
+            hashes_len = len(stripped) - len(stripped.lstrip("#"))
+            lookahead_ne = idx + 1
+            while lookahead_ne < len(lines) and not lines[lookahead_ne].strip():
+                lookahead_ne += 1
+            next_ne = lines[lookahead_ne].strip() if lookahead_ne < len(lines) else ""
+            next_is_h4_area = bool(
+                next_ne
+                and re.match(
+                    r"(?i)^#{4}\s+\**(?:[ÁA]rea\s+funcional|[ÁA]rea\s+\d|Grupo\s+(?:profesional|[IVX0-9]+))",
+                    next_ne,
+                )
+            )
+            if (
+                hashes_len == 3
+                and next_is_h4_area
+                and not re.match(r"(?i)^(?:[ÁA]rea\s+funcional|Grupo\s+profesional)\b", sub_title)
+            ):
+                flush_section()
+                current_h3_group = sub_title
+                current_chapter = f"{current_base_chapter} | {current_h3_group}"
+                current_article = sub_title
+                current_buffer.append(line)
+                idx += 1
+                continue
+            if hashes_len == 4 and current_h3_group:
+                if any(x.strip().startswith("|") for x in current_buffer):
+                    flush_section()
+                    current_article = f"{current_h3_group} — {sub_title}"
+                    current_buffer.append(f"### {current_h3_group}")
+                else:
+                    current_article = f"{current_h3_group} — {sub_title}"
+                current_buffer.append(line)
+                idx += 1
+                continue
+            if hashes_len <= 3 and current_h3_group:
+                flush_section()
+                current_h3_group = None
+                current_chapter = (
+                    f"{current_base_chapter} | {sub_title}"
+                    if hashes_len == 3
+                    else current_base_chapter
+                )
+                current_article = sub_title
+                current_buffer.append(line)
+                idx += 1
+                continue
+
             # Si el buffer actual ya tiene suficiente contenido (>600 chars), abrimos sub-sección nueva
             if sum(len(x) for x in current_buffer) >= 600:
                 flush_section()

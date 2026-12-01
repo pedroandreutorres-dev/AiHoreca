@@ -500,5 +500,32 @@
       2025
     ],
     "justificacion": "BOP de Almería n.º 109 (10/06/2025), edicto 1527/25, código REGCON 04000365011982: Convenio Colectivo Provincial de Trabajo de Hostelería y Turismo de Almería 2025 (en ultraactividad en 2026 conforme al Art. 6 y art. 86.3 ET). Incluye desde la pág. 1 (a partir del start_marker, omitiendo el anuncio de registro) hasta la pág. 18 el texto articulado íntegro (Arts. 1-70), tablas salariales 2025 (Art. 31) y tabla de antigüedad 2025 (Art. 32), Disposiciones Adicionales 1ª-5ª y Anexo de Grupos Profesionales I-VI."
+  },
+  "convenio_jaen.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "jaen",
+    "start_page": 4,
+    "end_page": 50,
+    "start_marker": "Capítulo I: Normas generales",
+    "force_gemini_pages": [
+      50
+    ],
+    "expected_years": [
+      2026,
+      2027,
+      2028
+    ],
+    "justificacion": "BOP de Jaén n.º 194 (06/10/2026), edicto 2026/4681, código REGCON 23000425011983: Convenio Colectivo para el Sector de la Hostelería de la Provincia de Jaén 2026-2028. Empieza en pág. 4 a partir del start_marker 'Capítulo I: Normas generales' (omitiendo resolución administrativa e índice previo), incluye articulado completo digital (Arts. 1-68 y Disposiciones en págs. 4-39), anexos y tablas salariales 2026-2028 escaneadas (págs. 40-49) y cierre de Área Funcional 5.ª en pág. 50 (force_gemini_pages=[50])."
+  },
+  "convenio_jaen_correccion_erratas.pdf": {
+    "doc_type": "correccion_erratas",
+    "doc_role": "erratas",
+    "layout": "single_column",
+    "territorio": "jaen",
+    "start_page": 1,
+    "end_page": 2,
+    "justificacion": "BOP de Jaén n.º 212 (29/10/2026), edicto 2026/4779, expediente 23/01/0101/2026: Acta Rectificativa del Edicto 2026/4681 que fija los importes correctos del Art. 48 (Plus compensatorio para el desarrollo de Políticas Sociales): 22,54 € (2026), 23,22 € (2027) y 23,92 € (2028)."
   }
 }
