@@ -527,5 +527,21 @@
     "start_page": 1,
     "end_page": 2,
     "justificacion": "BOP de Jaén n.º 212 (29/10/2026), edicto 2026/4779, expediente 23/01/0101/2026: Acta Rectificativa del Edicto 2026/4681 que fija los importes correctos del Art. 48 (Plus compensatorio para el desarrollo de Políticas Sociales): 22,54 € (2026), 23,22 € (2027) y 23,92 € (2028)."
+  },
+  "convenio_huelva.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "huelva",
+    "start_page": 3,
+    "end_page": 25,
+    "start_marker": "CAPÍTULO I: DISPOSICIONES GENERALES DEL CONVENIO",
+    "expected_years": [
+      2024,
+      2025,
+      2026,
+      2027
+    ],
+    "justificacion": "BOP de Huelva n.º 138 (16/07/2024), Anuncio 260107, expediente 21/01/0088/2024, código REGCON 21000585011981 (CSV BOPxs24138TxsDuV9DHUjAA44=): Convenio Colectivo del Sector de Industrias de Hostelería de la Provincia de Huelva 2024-2027. Págs. 1-2 son resolución administrativa; desde pág. 3 (a partir del start_marker, omitiendo el índice inicial) hasta pág. 25 figura el texto articulado escaneado (Arts. 1-37, Disposiciones Adicionales 1ª-2ª), Anexo I (Tablas Generales 2024-2027), Anexo II (Clases A-D) y Anexo III (Tablas de clasificación profesional rotadas 90 grados en págs. 23-25)."
   }
 }

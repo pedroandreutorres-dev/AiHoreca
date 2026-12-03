@@ -9,10 +9,15 @@ Escalable a las 50 provincias sin reglas ni expresiones regulares hardcodeadas p
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import Counter
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
@@ -21,6 +26,7 @@ import pymupdf
 import pymupdf4llm
 from google import genai
 from google.genai import types
+from pydantic import BaseModel
 
 from src.config import (
     GEMINI_FALLBACK_MODELS,
@@ -420,12 +426,163 @@ def _merge_heading_period_subtitles(text: str) -> str:
 
 
 def _clean_gemini_markdown_output(text: str) -> str:
-    """Elimina cercos ```markdown residuales, fusiona vigencias en títulos y normaliza millares españoles."""
+    """Elimina cercos ```markdown residuales, artefactos HTML menores, fusiona vigencias y normaliza millares."""
     cleaned = (text or "").strip()
     cleaned = re.sub(r"^```(?:markdown|md)?\s*\n", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\n```\s*$", "", cleaned)
+    cleaned = re.sub(r"(?im)^\s*<div\s+align=[\"']right[\"']>\s*\d+\s*</div>\s*$", "", cleaned)
+    cleaned = re.sub(r"(?im)^\s*<br\s*/?>\s*$", "", cleaned)
     cleaned = _merge_heading_period_subtitles(cleaned)
     return _normalize_spanish_thousands(cleaned).strip()
+
+
+class _ScannedPageExtractSchema(BaseModel):
+    """Esquema estructurado mínimo para recuperar páginas escaneadas ante filtros RECITATION."""
+
+    markdown_content: str
+
+
+def _has_recitation_finish_reason(response: object) -> bool:
+    """Detecta si algún candidato de Gemini se detuvo por filtro de recitación literal (RECITATION)."""
+    for cand in getattr(response, "candidates", None) or []:
+        finish_reason = getattr(cand, "finish_reason", None)
+        if "RECITATION" in str(finish_reason or "").upper():
+            return True
+    return False
+
+
+def _ocr_clip_with_local_cpu(page: pymupdf.Page, clip: pymupdf.Rect) -> str:
+    """Red de seguridad 100% local en CPU para recortes escaneados cuando Gemini bloquea por RECITATION."""
+    png_bytes = page.get_pixmap(dpi=300, clip=clip, colorspace=pymupdf.csGRAY).tobytes("png")
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+
+        ocr_engine = RapidOCR()
+        result, _ = ocr_engine(png_bytes)
+        if result:
+            raw_lines = [str(item[1]).strip() for item in result if len(item) >= 2 and str(item[1]).strip()]
+            if raw_lines:
+                return _format_plain_page_to_markdown("\n".join(raw_lines))
+    except Exception:
+        pass
+
+    if sys.platform != "win32":
+        return ""
+
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            tf.write(png_bytes)
+            tmp_path = tf.name
+        escaped_path = tmp_path.replace("'", "''")
+        ps_script = (
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n"
+            "$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]\n"
+            "$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType=WindowsRuntime]\n"
+            "$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]\n"
+            "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
+            "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 "
+            "-and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\n"
+            "function Await($op, $t) { $task = $asTaskGeneric.MakeGenericMethod($t).Invoke($null, @($op)); $task.Wait(); return $task.Result }\n"
+            "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n"
+            "if ($null -eq $engine) { exit 0 }\n"
+            f"$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{escaped_path}')) ([Windows.Storage.StorageFile])\n"
+            "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n"
+            "$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n"
+            "$bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n"
+            "$res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])\n"
+            "foreach ($ln in $res.Lines) { Write-Output $ln.Text }\n"
+        )
+        encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-EncodedCommand", encoded],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        raw_text = (proc.stdout or "").strip()
+        return _format_plain_page_to_markdown(raw_text) if raw_text else ""
+    except Exception as exc:
+        logger.warning("  -> Falló OCR local en CPU (%s).", exc)
+        return ""
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _extract_clip_with_recitation_bisection(
+    page: pymupdf.Page,
+    clip: pymupdf.Rect,
+    client: genai.Client,
+    *,
+    depth: int = 0,
+    max_depth: int = 2,
+) -> str:
+    """Extrae un recorte PNG de página mediante bisección horizontal recursiva ante RECITATION y red local CPU."""
+    png_part = types.Part.from_bytes(
+        data=page.get_pixmap(dpi=200, clip=clip).tobytes("png"),
+        mime_type="image/png",
+    )
+    clip_prompt = (
+        "Extrae en Markdown estructurado todo el texto normativo, números de artículo, disposiciones y tablas "
+        "visibles en este recorte oficial de boletín. Conserva literalmente cifras, ordinales y encabezados "
+        "sin añadir comentarios ni omitir líneas."
+    )
+    resp = _generate_with_fallback(
+        client=client,
+        contents=[png_part, clip_prompt],
+        config=types.GenerateContentConfig(temperature=0.0),
+    )
+    _warn_if_max_tokens(resp, [page.number])
+    md_out = _clean_gemini_markdown_output(resp.text or "")
+    if md_out and not _has_recitation_finish_reason(resp):
+        return md_out
+
+    if depth < max_depth:
+        mid = (clip.y0 + clip.y1) / 2.0
+        logger.warning(
+            "  -> RECITATION/vacío en pág. %d (depth=%d); bisectando horizontalmente en dos mitades...",
+            page.number + 1,
+            depth,
+        )
+        top_md = _extract_clip_with_recitation_bisection(
+            page, pymupdf.Rect(clip.x0, clip.y0, clip.x1, mid), client, depth=depth + 1, max_depth=max_depth
+        )
+        bot_md = _extract_clip_with_recitation_bisection(
+            page, pymupdf.Rect(clip.x0, mid, clip.x1, clip.y1), client, depth=depth + 1, max_depth=max_depth
+        )
+        return "\n\n".join(p.strip() for p in (top_md, bot_md) if p and p.strip())
+
+    json_resp = _generate_with_fallback(
+        client=client,
+        contents=[
+            png_part,
+            "Transcribe en JSON (campo markdown_content) todo el contenido normativo y tablas de este recorte oficial conservando cifras y columnas.",
+        ],
+        config=types.GenerateContentConfig(
+            temperature=0.0,
+            response_mime_type="application/json",
+            response_schema=_ScannedPageExtractSchema,
+        ),
+    )
+    try:
+        parsed = _ScannedPageExtractSchema.model_validate_json(json_resp.text or "{}")
+        json_md = _clean_gemini_markdown_output(parsed.markdown_content)
+        if json_md:
+            return json_md
+    except Exception:
+        pass
+
+    logger.warning(
+        "  -> Activando OCR local en CPU en pág. %d (cuadrante depth=%d)...",
+        page.number + 1,
+        depth,
+    )
+    return _ocr_clip_with_local_cpu(page, clip)
 
 
 _SPANISH_DECIMALS_RE = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\b")
@@ -524,6 +681,25 @@ def _extract_pdf_pages_with_gemini(
 
     _warn_if_max_tokens(response, page_indices)
     md_out = _clean_gemini_markdown_output(response.text or "")
+
+    if not md_out or _has_recitation_finish_reason(response):
+        human_pages = [p_idx + 1 for p_idx in page_indices]
+        logger.warning(
+            "  -> Salida vacía o RECITATION en páginas %s; activando recuperación PNG por página / bisección...",
+            human_pages,
+        )
+        recovered_parts: list[str] = []
+        for single_idx in page_indices:
+            part_md = _extract_clip_with_recitation_bisection(
+                doc[single_idx],
+                doc[single_idx].rect,
+                client,
+                depth=0,
+                max_depth=2,
+            )
+            if part_md.strip():
+                recovered_parts.append(part_md.strip())
+        md_out = "\n\n".join(recovered_parts)
 
     if allow_text_layout_fallback and raw_layout_pages:
         layout_joined = "\n".join(raw_layout_pages)

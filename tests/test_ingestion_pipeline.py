@@ -4423,5 +4423,168 @@ class TestJaenIngestionAndRetrieval(unittest.TestCase):
             self.assertNotEqual(_canonicalize_llm_province(ambig), "jaen", msg=ambig)
 
 
+class TestHuelvaIngestionAndRetrieval(unittest.TestCase):
+    """Regresión determinista en CPU para la ingesta, chunking, aliases y rescate de Huelva."""
+
+    def test_huelva_markdown_and_chunking_structure(self) -> None:
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        md_path = PROCESSED_DATA_DIR / "convenio_huelva.md"
+        cache_path = PROCESSED_DATA_DIR / "boundaries_cache.json"
+        if not md_path.exists():
+            self.skipTest("convenio_huelva.md no disponible en workspace")
+        md_text = md_path.read_text(encoding="utf-8")
+        self.assertNotIn("Convenio Colectivo Provincial HOSTELERIA HUELVA", md_text)
+
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        chunks = chunk_markdown_document(md_path, cache)
+        self.assertEqual(len(chunks), 56)
+        self.assertTrue(all(c.territorio == "huelva" for c in chunks))
+        by_art = {c.articulo: c for c in chunks}
+
+        self.assertIn("Tabla salarial 2026", by_art)
+        tabla_2026_chunk = by_art["Tabla salarial 2026"]
+        self.assertEqual(tabla_2026_chunk.tipo_contenido, "tabla_salarial")
+        self.assertIn("1.413,04", tabla_2026_chunk.text)
+        self.assertIn("1.285,99", tabla_2026_chunk.text)
+
+        def _to_doc(chunk, score: float = 1.0) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        doc_2026 = _to_doc(tabla_2026_chunk)
+        self.assertTrue(AiHorecaVectorStore._is_monetary_table(doc_2026))
+        self.assertFalse(AiHorecaVectorStore._is_classification_level_table(doc_2026))
+        self.assertEqual(AiHorecaVectorStore._extract_chunk_year(doc_2026), 2026)
+
+        anexo_ii_key = "ANEXO II — CLASIFICACIÓN DE LOS ESTABLECIMIENTOS HOTELEROS Y SIMILARES.-"
+        self.assertIn(anexo_ii_key, by_art)
+        self.assertIn("CLASE A", by_art[anexo_ii_key].text)
+        self.assertIn("CLASE C", by_art[anexo_ii_key].text)
+        doc_anexo_ii = _to_doc(by_art[anexo_ii_key])
+        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc_anexo_ii))
+        self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc_anexo_ii))
+
+        area2_key = "Área Funcional 2: Cocina y economato"
+        area3_key = (
+            "Área Funcional 3: Restaurante, Sala, Bar y similares, Colectividades y Pistas para Catering (Parte 1/2)"
+        )
+        self.assertIn(area2_key, by_art)
+        self.assertIn(area3_key, by_art)
+        doc_area2 = _to_doc(by_art[area2_key])
+        doc_area3 = _to_doc(by_art[area3_key])
+        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc_area2))
+        self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc_area2))
+        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_area2, ["cociner"]))
+
+        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc_area3))
+        self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc_area3))
+        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_area3, ["camarer"]))
+
+        # Selección determinista CPU multi-tema (incluyendo Art. 17º desplazamiento y Art. 19º Parte 2/2)
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        aleh_stub = RetrievedDocument(
+            chunk_id="aleh_stub_huelva",
+            score=0.5,
+            rerank_score=0.5,
+            text="VI ALEH áreas funcionales y grupos profesionales",
+            source_file="aleh_vi_base_2023.md",
+            capa_normativa="aleh_estatal",
+            territorio="estatal",
+            subsector="hosteleria",
+            norma_titulo="VI ALEH",
+            tipo_contenido="articulo",
+            articulo="Artículo 12. Grupos profesionales.",
+            titulo_o_capitulo="ALEH",
+        )
+        et_stub = RetrievedDocument(
+            chunk_id="et_stub_huelva",
+            score=0.5,
+            rerank_score=0.5,
+            text="Estatuto de los Trabajadores jornada y salario",
+            source_file="estatuto_trabajadores_consolidado.md",
+            capa_normativa="estatuto_trabajadores",
+            territorio="estatal",
+            subsector="general",
+            norma_titulo="ET",
+            tipo_contenido="articulo",
+            articulo="Artículo 34. Jornada.",
+            titulo_o_capitulo="ET",
+        )
+        huelva_pool = [_to_doc(c, 0.85) for c in chunks] + [aleh_stub, et_stub]
+
+        sel_61 = store.rerank_and_select_by_territory(
+            candidates=huelva_pool,
+            query="Trabajo como cocinero en un hotel de 4 estrellas en Punta Umbría (Huelva) en 2026. ¿Cuál es mi salario base garantizado mensual en 2026, cuántas pagas extraordinarias tengo al año y qué importes corresponden en 2026 por manutención sustitutoria, desgaste de herramientas y plus de desplazamiento?",
+            territorios=["huelva"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y economato)",
+        )
+        arts_61 = {d.articulo for d in sel_61}
+        self.assertIn("Tabla salarial 2026", arts_61)
+        self.assertIn(anexo_ii_key, arts_61)
+        self.assertIn(area2_key, arts_61)
+        self.assertIn("ARTÍCULO 12º.- GRATIFICACIONES EXTRAORDINARIAS.", arts_61)
+        self.assertIn("ARTÍCULO 15º.- COMPLEMENTO EN ESPECIE", arts_61)
+        self.assertIn("ARTÍCULO 16º.- DESGASTE DE HERRAMIENTAS.-", arts_61)
+        self.assertIn("ARTÍCULO 17º.- PLUS DE DESPLAZAMIENTO.-", arts_61)
+
+        sel_62 = store.rerank_and_select_by_territory(
+            candidates=huelva_pool,
+            query="Soy camarero en un restaurante de 2 tenedores en Lepe (Huelva) en 2026. ¿Cuál es mi salario base garantizado mensual, cuál es la jornada anual máxima y el descanso semanal, cuántos días de vacaciones y qué bolsa de vacaciones corresponden en 2026, y cómo se retribuyen la nocturnidad y las horas extraordinarias?",
+            territorios=["huelva"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar y similares)",
+        )
+        arts_62 = {d.articulo for d in sel_62}
+        self.assertIn("Tabla salarial 2026", arts_62)
+        self.assertIn(anexo_ii_key, arts_62)
+        self.assertIn(area3_key, arts_62)
+        self.assertIn("ARTÍCULO 18º.- TRABAJOS NOCTURNOS.-", arts_62)
+        self.assertIn("ARTÍCULO 19º.- JORNADA DE TRABAJO.- (Parte 1/2)", arts_62)
+        self.assertIn("ARTÍCULO 19º.- JORNADA DE TRABAJO.- (Parte 2/2)", arts_62)
+        self.assertIn("ARTÍCULO 20º.- VACACIONES.-", arts_62)
+
+    def test_huelva_municipality_aliases_and_recitation_helper(self) -> None:
+        from types import SimpleNamespace
+        from src.graph.nodes import _canonicalize_llm_province
+        from src.ingestion.pdf_ingestor import _has_recitation_finish_reason
+
+        for loc in (
+            "Huelva",
+            "Lepe",
+            "Punta Umbría",
+            "Ayamonte",
+            "Isla Cristina",
+            "Almonte",
+            "Aracena",
+            "Islantilla",
+            "Matalascañas",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "huelva", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "huelva", msg=loc)
+
+        for ambig in ("Rosal", "Cumbres", "Santa Bárbara", "San Silvestre"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "huelva", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "huelva", msg=ambig)
+
+        mock_recitation = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="RECITATION")])
+        mock_stop = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="STOP")])
+        self.assertTrue(_has_recitation_finish_reason(mock_recitation))
+        self.assertFalse(_has_recitation_finish_reason(mock_stop))
+
+
 if __name__ == "__main__":
     unittest.main()

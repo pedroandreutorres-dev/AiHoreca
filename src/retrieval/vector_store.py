@@ -1388,6 +1388,11 @@ class AiHorecaVectorStore:
                     r"(?i)\b(?:categor[íi]as?|clasificaci[óo]n)\s+de\s+(?:los\s+)?establecimientos\b",
                     doc.articulo,
                 )
+            ) and bool(
+                re.search(
+                    r"(?i)\b(?:estrellas?|tenedores?|categor[íi]a\s+[a-d]|clase\s+[a-d]|tipo\s+[a-d]|grupo\s+[a-d]|secci[óo]n\s+(?:primera|segunda|[1-4][ªº]?)|hoteles?\s+de\s+[1-5])\b",
+                    doc.text,
+                )
             )
         if doc.tipo_contenido == "anexo_o_disposicion":
             body_head = doc.text.split("\n\n", 1)[-1][:350]
@@ -1531,7 +1536,7 @@ class AiHorecaVectorStore:
         (
             "horas_extra",
             r"(?i)horas?\s+extra|divisor\s+anual",
-            "horas extraordinarias horas extras valor hora ordinaria recargo divisor anual",
+            "horas extraordinarias hora extraordinaria horas extras valor hora ordinaria recargo divisor anual",
         ),
         (
             "nocturnidad",
@@ -1545,8 +1550,8 @@ class AiHorecaVectorStore:
         ),
         (
             "descanso_semanal",
-            r"(?i)descanso\s+semanal",
-            "descanso semanal días consecutivos fin de semana libranza",
+            r"(?i)descansos?\s+semanal(?:es)?",
+            "descanso semanal descansos semanales días consecutivos fin de semana libranza",
         ),
         (
             "vacaciones",
@@ -1592,6 +1597,16 @@ class AiHorecaVectorStore:
             "festivos",
             r"(?i)d[íi]a\s+festivo|festivo\s+abonable|fiestas?\s+abonables",
             "fiestas abonables y no recuperables día festivo trabajado compensación en metálico",
+        ),
+        (
+            "desplazamiento",
+            r"(?i)plus\s+(?:de\s+)?(?:desplazamiento|distancia)",
+            "plus de desplazamiento plus de distancia límites urbanos medio de transporte locomoción",
+        ),
+        (
+            "herramientas",
+            r"(?i)(?:desgaste\s+de\s+)?herramientas",
+            "desgaste de herramientas utensilios particulares cuchillos personal de cocina",
         ),
     )
 
@@ -2306,8 +2321,8 @@ class AiHorecaVectorStore:
                         r"(?i)tiemp[oa]\s+parcial|tempo\s+parcial",
                     ),
                     (
-                        r"(?i)descanso\s+semanal",
-                        r"(?i)descanso\s+semanal",
+                        r"(?i)descansos?\s+semanal(?:es)?",
+                        r"(?i)descansos?\s+semanal(?:es)?",
                     ),
                     (
                         r"(?i)economato",
@@ -2336,6 +2351,14 @@ class AiHorecaVectorStore:
                     (
                         r"(?i)d[íi]a\s+festivo|festivo\s+abonable|fiestas?\s+abonables",
                         r"(?i)fiestas?\s+abonables|festivos?",
+                    ),
+                    (
+                        r"(?i)plus\s+(?:de\s+)?(?:desplazamiento|distancia)",
+                        r"(?i)desplazamiento|distancia",
+                    ),
+                    (
+                        r"(?i)(?:desgaste\s+de\s+)?herramientas",
+                        r"(?i)herramientas",
                     ),
                 )
                 matched_specific_specs = [
@@ -2398,6 +2421,28 @@ class AiHorecaVectorStore:
                             1,
                             terr_cands,
                         )
+                    if len(selected) == before_spec:
+                        already_in_selected_body = any(
+                            _belongs_to_territory(s, terr_key)
+                            and _is_normative_text(s)
+                            and bool(re.search(art_pat, f"{s.articulo} {s.text}"))
+                            for s in selected
+                        )
+                        if not already_in_selected_body:
+                            _pick(
+                                lambda d, p=art_pat: _is_normative_text(d)
+                                and bool(re.search(p, d.text))
+                                and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo),
+                                1,
+                                terr_cands,
+                            )
+                            if len(selected) == before_spec:
+                                _pick(
+                                    lambda d, p=art_pat: _is_normative_text(d)
+                                    and bool(re.search(p, d.text)),
+                                    1,
+                                    terr_cands,
+                                )
                     if len(selected) > before_spec:
                         picked_doc = selected[-1]
                         if (
