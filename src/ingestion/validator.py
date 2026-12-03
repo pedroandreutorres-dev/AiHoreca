@@ -41,6 +41,7 @@ _BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _ALPHA_WORD_RE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{2,}")
 _LEVEL_TOKEN_RE = re.compile(r"^(?:[IVXLCDM]+(?:\s*-\s*[A-Z])?|\d{1,2})$")
 _LOWERCASE_HEADING_RE = re.compile(r"^(#{1,6})\s+([a-záéíóúüñ])")
+_LOWERCASE_ARTICLE_HEADING_RE = re.compile(r"^#{2,4}\s+art[íi]culo\b")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?:\s*:?-{2,}:?\s*\|?)?\s*$")
 _YEAR_TOKEN_RE = re.compile(r"\b(202[3-9])\b(?!,\d)")
 
@@ -146,10 +147,32 @@ def _check_markdown_formatting_and_tables(
             )
         )
 
+    lowercase_article_headings = [
+        (i + 1, ln.strip()[:80])
+        for i, ln in enumerate(lines)
+        if _LOWERCASE_ARTICLE_HEADING_RE.match(ln.strip())
+    ]
+    if lowercase_article_headings:
+        issues.append(
+            ValidationIssue(
+                code="LOWERCASE_ARTICLE_HEADING",
+                severity="ERROR",
+                message=(
+                    f"{len(lowercase_article_headings)} encabezados de artículo en minúscula "
+                    "(remisión partida en mitad de frase)."
+                ),
+                details={
+                    "samples": lowercase_article_headings[:5],
+                    "count": len(lowercase_article_headings),
+                },
+            )
+        )
+
     lowercase_headings = [
         (i + 1, ln.strip()[:80])
         for i, ln in enumerate(lines)
         if _LOWERCASE_HEADING_RE.match(ln.strip())
+        and not _LOWERCASE_ARTICLE_HEADING_RE.match(ln.strip())
     ]
     if lowercase_headings:
         issues.append(

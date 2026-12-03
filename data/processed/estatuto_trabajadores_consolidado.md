@@ -422,9 +422,7 @@ Página 15
 g) A la finalización del contrato la persona trabajadora tendrá derecho a la certificación
 del contenido de la práctica realizada.
 h) Las personas contratadas con contrato de formación para la obtención de práctica
-profesional no podrán realizar horas extraordinarias, salvo en el supuesto previsto en el
-
-### artículo 35.3.
+profesional no podrán realizar horas extraordinarias, salvo en el supuesto previsto en el artículo 35.3.
 
 i) La retribución por el tiempo de trabajo efectivo será la fijada en el convenio colectivo
 aplicable en la empresa para estos contratos o en su defecto la del grupo profesional y nivel
@@ -1167,11 +1165,7 @@ Sección 4.ª Salarios y garantías salariales
 trabajadores, en dinero o en especie, por la prestación profesional de los servicios laborales
 por cuenta ajena, ya retribuyan el trabajo efectivo, cualquiera que sea la forma de
 remuneración, o los periodos de descanso computables como de trabajo.
-En ningún caso, incluidas las relaciones laborales de carácter especial a que se refiere el
-
-### artículo 2, el salario en especie podrá superar el treinta por ciento de las percepciones
-
-salariales del trabajador, ni dar lugar a la minoración de la cuantía íntegra en dinero del
+En ningún caso, incluidas las relaciones laborales de carácter especial a que se refiere el artículo 2, el salario en especie podrá superar el treinta por ciento de las percepciones salariales del trabajador, ni dar lugar a la minoración de la cuantía íntegra en dinero del
 salario mínimo interprofesional.
 2. No tendrán la consideración de salario las cantidades percibidas por el trabajador en
 concepto de indemnizaciones o suplidos por los gastos realizados como consecuencia de su
@@ -1258,9 +1252,7 @@ establezca otro modelo que contenga con la debida claridad y separación las dif
 percepciones del trabajador, así como las deducciones que legalmente procedan.
 La liquidación de los salarios que correspondan a quienes presten servicios en trabajos
 que tengan el carácter de fijos-discontinuos, en los supuestos de conclusión de cada periodo
-de actividad, se llevará a cabo con sujeción a los trámites y garantías establecidos en el
-
-### artículo 49.2.
+de actividad, se llevará a cabo con sujeción a los trámites y garantías establecidos en el artículo 49.2.
 
 2. El derecho al salario a comisión nacerá en el momento de realizarse y pagarse el
 negocio, la colocación o venta en que hubiera intervenido el trabajador, liquidándose y
@@ -1322,11 +1314,7 @@ Seguridad Social, con personalidad jurídica y capacidad de obrar para el cumpli
 sus fines, abonará a los trabajadores el importe de los salarios pendientes de pago a causa
 de insolvencia o concurso del empresario.
 A los anteriores efectos, se considerará salario la cantidad reconocida como tal en acto
-de conciliación o en resolución judicial por todos los conceptos a que se refiere el
-
-### artículo 26.1, así como los salarios de tramitación en los supuestos en que legalmente
-
-procedan, sin que pueda el Fondo abonar, por uno u otro concepto, conjunta o
+de conciliación o en resolución judicial por todos los conceptos a que se refiere el artículo 26.1, así como los salarios de tramitación en los supuestos en que legalmente procedan, sin que pueda el Fondo abonar, por uno u otro concepto, conjunta o
 separadamente, un importe superior a la cantidad resultante de multiplicar el doble del
 salario mínimo interprofesional diario, incluyendo la parte proporcional de las pagas
 extraordinarias, por el número de días de salario pendiente de pago, con un máximo de
@@ -1547,9 +1535,7 @@ En el resto de los supuestos, de concurrir un cambio de circunstancias que así 
 justifique, la empresa sólo podrá denegar el regreso solicitado cuando existan razones
 objetivas motivadas para ello.
 Lo dispuesto en los párrafos anteriores se entiende, en todo caso, sin perjuicio de los
-permisos a los que tenga derecho la persona trabajadora de acuerdo con lo establecido en el
-
-### artículo 37 y 48 bis.
+permisos a los que tenga derecho la persona trabajadora de acuerdo con lo establecido en el artículo 37 y 48 bis.
 
 Las discrepancias surgidas entre la dirección de la empresa y la persona trabajadora
 serán resueltas por la jurisdicción social, a través del procedimiento establecido en el artículo
@@ -2071,9 +2057,7 @@ b) Horario y distribución del tiempo de trabajo.
 c) Régimen de trabajo a turnos.
 d) Sistema de remuneración y cuantía salarial.
 e) Sistema de trabajo y rendimiento.
-f) Funciones, cuando excedan de los límites que para la movilidad funcional prevé el
-
-### artículo 39.
+f) Funciones, cuando excedan de los límites que para la movilidad funcional prevé el artículo 39.
 
 2. Las modificaciones sustanciales de las condiciones de trabajo podrán afectar a las
 condiciones reconocidas a los trabajadores en el contrato de trabajo, en acuerdos o pactos
@@ -2683,11 +2667,7 @@ asimismo, al mantenimiento en el empleo de las personas trabajadoras afectadas c
 contenido y requisitos previstos en el apartado 10 de la disposición adicional cuadragésima
 cuarta del texto refundido de la Ley General de la Seguridad Social, aprobado por el Real
 Decreto Legislativo 8/2015, de 30 de octubre.
-f) La prestación a percibir por las personas trabajadoras se regirá por lo establecido en el
-
-### artículo 267 del texto refundido de la Ley General de la Seguridad Social y sus normas de
-
-desarrollo.
+f) La prestación a percibir por las personas trabajadoras se regirá por lo establecido en el artículo 267 del texto refundido de la Ley General de la Seguridad Social y sus normas de desarrollo.
 
 ### Artículo 47 bis.  Mecanismo RED de Flexibilidad y Estabilización del Empleo.
 
@@ -2781,9 +2761,7 @@ así como los rendimientos de cualquier naturaleza que genere el Fondo.
 ### Artículo 48.  Suspensión con reserva de puesto de trabajo.
 
 1. Al cesar las causas legales de suspensión, el trabajador tendrá derecho a la
-reincorporación al puesto de trabajo reservado, en todos los supuestos a que se refiere el
-
-### artículo 45.1 excepto en los señalados en las letras a) y b), en que se estará a lo pactado.
+reincorporación al puesto de trabajo reservado, en todos los supuestos a que se refiere el artículo 45.1 excepto en los señalados en las letras a) y b), en que se estará a lo pactado.
 
 2. En el supuesto de incapacidad temporal, producida la extinción de esta situación con
 declaración de incapacidad permanente en los grados de incapacidad permanente total para
@@ -2967,9 +2945,7 @@ colectivos o la costumbre del lugar.
 e) Por muerte de la persona trabajadora.
 f) Por jubilación del trabajador.
 g) Por muerte, jubilación en los casos previstos en el régimen correspondiente de la
-Seguridad Social, o incapacidad del empresario, sin perjuicio de lo dispuesto en el
-
-### artículo 44, o por extinción de la personalidad jurídica del contratante.
+Seguridad Social, o incapacidad del empresario, sin perjuicio de lo dispuesto en el artículo 44, o por extinción de la personalidad jurídica del contratante.
 
 LEGISLACIÓN CONSOLIDADA
 Página 57
@@ -2979,9 +2955,7 @@ derecho al abono de una cantidad equivalente a un mes de salario.
 En los casos de extinción de la personalidad jurídica del contratante deberán seguirse
 los trámites del artículo 51.
 h) Por fuerza mayor que imposibilite definitivamente la prestación de trabajo, siempre
-que su existencia haya sido debidamente constatada conforme a lo dispuesto en el
-
-### artículo 51.7.
+que su existencia haya sido debidamente constatada conforme a lo dispuesto en el artículo 51.7.
 
 i) Por despido colectivo fundado en causas económicas, técnicas, organizativas o de
 producción.
@@ -4268,11 +4242,7 @@ trabajadores incluidos dentro de su ámbito de aplicación y durante todo el tie
 vigencia.
 Sin perjuicio de lo anterior, cuando concurran causas económicas, técnicas,
 organizativas o de producción, por acuerdo entre la empresa y los representantes de los
-trabajadores legitimados para negociar un convenio colectivo conforme a lo previsto en el
-
-### artículo 87.1, se podrá proceder, previo desarrollo de un periodo de consultas en los
-
-términos del artículo 41.4, a inaplicar en la empresa las condiciones de trabajo previstas en
+trabajadores legitimados para negociar un convenio colectivo conforme a lo previsto en el artículo 87.1, se podrá proceder, previo desarrollo de un periodo de consultas en los términos del artículo 41.4, a inaplicar en la empresa las condiciones de trabajo previstas en
 el convenio colectivo aplicable, sea este de sector o de empresa, que afecten a las
 siguientes materias:
 a) Jornada de trabajo.
@@ -4280,9 +4250,7 @@ b) Horario y distribución del tiempo de trabajo.
 c) Régimen de trabajo a turnos.
 d) Sistema de remuneración y cuantía salarial.
 e) Sistema de trabajo y rendimiento.
-f) Funciones, cuando excedan de los límites que para la movilidad funcional prevé el
-
-### artículo 39.
+f) Funciones, cuando excedan de los límites que para la movilidad funcional prevé el artículo 39.
 
 g) Mejoras voluntarias de la acción protectora de la Seguridad Social.
 Se entiende que concurren causas económicas cuando de los resultados de la empresa
@@ -4391,9 +4359,7 @@ d) La adaptación de los aspectos de las modalidades de contratación que se atr
 por esta ley a los convenios de empresa.
 e) Las medidas para favorecer la corresponsabilidad y la conciliación entre la vida
 laboral, familiar y personal.
-f) Aquellas otras que dispongan los acuerdos y convenios colectivos a que se refiere el
-
-### artículo 83.2.
+f) Aquellas otras que dispongan los acuerdos y convenios colectivos a que se refiere el artículo 83.2.
 
 Igual prioridad aplicativa tendrán en estas materias los convenios colectivos para un
 grupo de empresas o una pluralidad de empresas vinculadas por razones organizativas o
@@ -4874,11 +4840,7 @@ afectada.
 Disposición adicional undécima.  Acreditación de la capacidad representativa de las
 organizaciones sindicales.
 A los efectos de expedición de las certificaciones acreditativas de la capacidad
-representativa de las organizaciones sindicales en el ámbito estatal prevista en el
-
-### artículo 75.7, las comunidades autónomas deberán remitir mensualmente copia de las actas
-
-electorales registradas a la oficina pública estatal.
+representativa de las organizaciones sindicales en el ámbito estatal prevista en el artículo 75.7, las comunidades autónomas deberán remitir mensualmente copia de las actas electorales registradas a la oficina pública estatal.
 LEGISLACIÓN CONSOLIDADA
 Página 89
 
@@ -4905,11 +4867,7 @@ obra o servicio determinados y al encadenamiento de contratos en las Administrac
 Públicas.
 1. (Derogado)
 2. (Derogado)
-3. Para la aplicación del límite al encadenamiento de contratos previsto en el
-
-### artículo 15.5, solo se tendrán en cuenta los contratos celebrados en el ámbito de cada una
-
-de las Administraciones Públicas sin que formen parte de ellas, a estos efectos, los
+3. Para la aplicación del límite al encadenamiento de contratos previsto en el artículo 15.5, solo se tendrán en cuenta los contratos celebrados en el ámbito de cada una de las Administraciones Públicas sin que formen parte de ellas, a estos efectos, los
 organismos públicos, agencias y demás entidades de derecho público con personalidad
 jurídica propia vinculadas o dependientes de las mismas. En todo caso, lo dispuesto en
 dicho artículo 15.5 no será de aplicación respecto de las modalidades particulares de
@@ -4941,9 +4899,7 @@ cálculo de las indemnizaciones previstas en esta ley será el que hubiera corre
 persona trabajadora sin considerar la reducción de jornada efectuada, siempre y cuando no
 hubiera transcurrido el plazo máximo legalmente establecido para dicha reducción.
 2. Igualmente, será de aplicación lo dispuesto en el párrafo anterior en los supuestos de
-ejercicio a tiempo parcial de los derechos según lo establecido en el séptimo párrafo del
-
-### artículo 48.4, en el segundo párrafo del artículo 48.5 y en el artículo 48 bis.
+ejercicio a tiempo parcial de los derechos según lo establecido en el séptimo párrafo del artículo 48.4, en el segundo párrafo del artículo 48.5 y en el artículo 48 bis.
 
 Disposición adicional vigésima.  Contratos formativos celebrados con trabajadores con
 discapacidad.
@@ -5073,9 +5029,7 @@ Disposición transitoria segunda.  Contratos para la formación y el aprendizaje
 1. (Derogado).
 2. Las referencias realizadas en las disposiciones legales, reglamentarias o en los
 convenios colectivos al contrato para la formación deberán entenderse realizadas, a partir
-del 31 de agosto de 2011, al contrato para la formación y el aprendizaje a que se refiere el
-
-### artículo 11.2 en la medida en que no se opongan o contradigan lo establecido en el mismo.
+del 31 de agosto de 2011, al contrato para la formación y el aprendizaje a que se refiere el artículo 11.2 en la medida en que no se opongan o contradigan lo establecido en el mismo.
 
 Disposición transitoria tercera.  Contratos a tiempo parcial por jubilación parcial y de
 relevo y edad de jubilación.
@@ -5099,9 +5053,7 @@ establecido en el artículo 15.5 según la redacción dada al mismo por la Ley 4
 de diciembre, para la mejora del crecimiento y del empleo, siempre que los contratos se
 hubieran celebrado a partir del 15 de junio de 2006.
 Respecto a los contratos suscritos por el trabajador antes de 15 de junio de 2006, a los
-efectos del cómputo del número de contratos, del periodo y del plazo previsto en el citado
-
-### artículo 15.5, se tomará en consideración el vigente a 15 de junio de 2006.
+efectos del cómputo del número de contratos, del periodo y del plazo previsto en el citado artículo 15.5, se tomará en consideración el vigente a 15 de junio de 2006.
 
 3. A los efectos de lo establecido en el artículo 15.5, quedará excluido del cómputo del
 plazo de veinticuatro meses y del periodo de treinta meses a que se refiere el citado artículo
@@ -5134,9 +5086,7 @@ con discapacidad.
 (*) Téngase en cuenta que la Ley 9/2009, de 6 de octubre, entró en vigor el 1 de enero de 2017. Ref. BOE-
 A-2009-15958
 Disposición transitoria octava.  Indemnización por finalización de contrato temporal.
-1. La indemnización prevista a la finalización del contrato temporal establecida en el
-
-### artículo 49.1.c) se aplicará de modo gradual conforme al siguiente calendario:
+1. La indemnización prevista a la finalización del contrato temporal establecida en el artículo 49.1.c) se aplicará de modo gradual conforme al siguiente calendario:
 
 Ocho días de salario por cada año de servicio para los contratos temporales celebrados
 hasta el 31 de diciembre de 2011.
@@ -5151,11 +5101,7 @@ a partir del 1 de enero de 2015.
 LEGISLACIÓN CONSOLIDADA
 Página 94
 
-2. La indemnización por finalización del contrato a la que se refiere el citado
-
-### artículo 49.1.c) no será de aplicación a las extinciones de contratos celebrados con
-
-anterioridad al 4 de marzo de 2001, cualquiera que sea la fecha de su extinción.
+2. La indemnización por finalización del contrato a la que se refiere el citado artículo 49.1.c) no será de aplicación a las extinciones de contratos celebrados con anterioridad al 4 de marzo de 2001, cualquiera que sea la fecha de su extinción.
 Disposición transitoria novena.  Aplicación temporal de lo establecido en la disposición
 adicional décima.
 Lo establecido en la disposición adicional décima sólo se aplicará a los convenios
@@ -5213,9 +5159,7 @@ semanas, de las cuales las dos primeras, deberá disfrutarlas de forma ininterru
 inmediatamente tras el parto.
 La madre biológica podrá ceder al otro progenitor un periodo de hasta cuatro semanas
 de su periodo de suspensión de disfrute no obligatorio. El disfrute de este periodo por el otro
-progenitor, así como el de las restantes seis semanas, se adecuará a lo dispuesto en el
-
-### artículo 48.4.
+progenitor, así como el de las restantes seis semanas, se adecuará a lo dispuesto en el artículo 48.4.
 
 c) A partir de la entrada en vigor del Real Decreto-ley 6/2019, de 1 de marzo, en el caso
 de adopción, guarda con fines de adopción o acogimiento, cada progenitor dispondrá de un

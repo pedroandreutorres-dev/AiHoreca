@@ -25,7 +25,7 @@ import logging
 import re
 import time
 import unicodedata
-from typing import Any, Optional, Type, TypeVar
+from typing import Any, Optional, Sequence, Type, TypeVar
 
 from google.genai import types
 from pydantic import BaseModel
@@ -555,7 +555,10 @@ def get_indexed_territories() -> set[str]:
 _PRETTY_TERRITORY_LABELS: dict[str, str] = {
     "a_coruna": "A Coruña",
     "alava": "Álava",
+    "almeria": "Almería",
+    "avila": "Ávila",
     "baleares": "Islas Baleares",
+    "caceres": "Cáceres",
     "cadiz": "Cádiz",
     "catalunya": "Cataluña",
     "castellon": "Castellón",
@@ -615,6 +618,7 @@ def _format_supported_territories_display(
 
     if not entries:
         return "ningún convenio autonómico/provincial indexado", []
+    entries.sort(key=lambda s: _normalize_text(s))
     if len(entries) == 1:
         inline = f"**{entries[0]}**"
     else:
@@ -660,11 +664,12 @@ def _call_structured_llm(
     step_name: str = "llm_call",
     timeout_ms: Optional[int] = None,
     thinking_level: Optional[str] = None,
+    fallback_models: Optional[Sequence[str]] = None,
 ) -> tuple[T, str]:
     """Ejecuta una llamada estructurada (JSON Schema Pydantic) con failover multi-modelo, control de thoughts y reintento acotado ante 503/504."""
     client = get_genai_client()
     candidate_models: list[str] = [preferred_model]
-    for m in GEMINI_FALLBACK_MODELS:
+    for m in (fallback_models if fallback_models is not None else GEMINI_FALLBACK_MODELS):
         if m not in candidate_models:
             candidate_models.append(m)
 
@@ -929,6 +934,7 @@ class AiHorecaGraphNodes:
             "seguimiento o cambio de ámbito geográfico, el `MENSAJE ACTUAL` prevalece sobre los slots previos. Distingue estrictamente dos subcasos:\n"
             "     * **B.1 Nueva pregunta o cambio de tema**: Si plantea una duda nueva e independiente, reescribe únicamente esa nueva duda heredando solo los datos persistentes no modificados (territorio, puesto y `active_condiciones`). NUNCA arrastres preguntas independientes ya respondidas en turnos anteriores.\n"
             "     * **B.2 Enmienda acumulativa / queja por omisión**: Si el usuario reclama un elemento omitido o pide completar/reformatear la respuesta inmediatamente anterior (ej. 'no me has puesto el nocturno', 'te faltó el plus X', 'hazlo también prorrateado y sin prorratear'), FUSIONA obligatoriamente en `consulta_autocontenida_resuelta` y en `aspectos_a_resolver` los puntos del turno previo junto con el elemento omitido para entregar la respuesta completa sin perder contexto.\n"
+            "     * **REESCRITURA NEUTRA ANTE PREGUNTAS CERRADAS**: Cuando el usuario pregunte por un dato cerrado ('¿hasta qué día exacto?', '¿cuál es el importe exacto?'), redacta `consulta_autocontenida_resuelta` de forma neutra sin presuponer que la norma estatal contiene un día o valor fijo concreto (ej. 'si la normativa fija una fecha límite concreta y qué criterio legal aplica').\n"
             "     * Si el usuario menciona una nueva provincia o solicita comparar varias provincias (ej. '¿y en Madrid?', 'compara con Barcelona'), devuelve TODAS las provincias del turno actual en `provincias_detectadas_en_turno_actual`. Si aporta un parámetro cuantitativo, temporal o contractual en seguimiento a un derecho tratado en la sesión, formula `consulta_autocontenida_resuelta` exigiendo el cálculo numérico exacto resultante.\n\n"
             "2. GUARDRAIL DE DOMINIO Y DECISIÓN DE ACCESO A LA BASE DE DATOS NORMATIVA (`requiere_consulta_normativa_bbdd`):\n"
             "   - Clasifica como 'OUT_OF_SCOPE' cualquier consulta no legal o ajena al derecho laboral de hostelería/restauración/alojamiento/turismo "
@@ -936,15 +942,15 @@ class AiHorecaGraphNodes:
             f"   - Clasifica como 'UNSUPPORTED_PROVINCE' si la consulta es de hostelería pero el territorio aplicable es una provincia española "
             f"NO incluida en los territorios indexados actuales ({indexed_list_str}) y marca `requiere_consulta_normativa_bbdd = False`.\n"
             "   - Clasifica como 'HOSPITALITY_CORE' si el mensaje se enmarca en una conversación laboral de hostelería/turismo/catering/reparto de comida (incluyendo peticiones de formato o exportación como 'resúmemelo en PDF/Word/Excel' sobre lo ya hablado en la sesión):\n"
-            "     * Marca `requiere_consulta_normativa_bbdd = True` ÚNICAMENTE cuando exista una consulta o duda jurídico-laboral concreta que deba verificarse en los convenios/ALEH/Estatuto (o cuando el mensaje actual aporte un dato para desbloquear `pending_clarification_query`).\n"
-            "     * Marca `requiere_consulta_normativa_bbdd = False` cuando el mensaje sea puramente conversacional o de formato/exportación y NO requiera nueva búsqueda jurídica ni desbloquee una pregunta pendiente:\n"
+            "     * Marca `requiere_consulta_normativa_bbdd = True` SIEMPRE que exista una duda jurídico-laboral, una petición de comprobación en convenio/ET/ALEH o una **objeción que cuestione una regla legal, plazo, fecha, cálculo o contradicción entre turnos previos** (también cuando el mensaje actual aporte un dato para desbloquear `pending_clarification_query`).\n"
+            "     * Marca `requiere_consulta_normativa_bbdd = False` ÚNICAMENTE cuando el mensaje sea puramente conversacional o de formato/exportación y NO requiera nueva búsqueda jurídica ni desbloquee una pregunta pendiente:\n"
             "       - En saludos iniciales, presentaciones personales sin pregunta, agradecimientos o despedidas puros: deja `respuesta_conversacional_directa = null`.\n"
             "       - En peticiones de exportación/formato (PDF, Word, Excel, correo) sobre una conversación activa: responde educadamente en `respuesta_conversacional_directa` explicando que AiHoreca no genera ficheros descargables directamente, pero ofreciendo redactar aquí un resumen estructurado en Markdown listo para copiar o imprimir como PDF (SIN inventar cifras).\n"
-            "       - En preguntas meta-conversacionales, objeciones o aclaraciones sobre por qué el asistente asumió un dato o cómo interpretó un turno previo: rellena `respuesta_conversacional_directa` respondiendo de forma directa, honesta y breve al diálogo (explicando la inferencia contextual e invitando a concretar el dato correcto, PROHIBIDO citar cifras salariales o artículos nuevos).\n\n"
+            "       - En aclaraciones estrictamente meta sobre **datos personales o contexto geográfico asumido del usuario** (ej. '¿por qué asumiste Ponferrada?', 'yo no trabajo en cocina, soy de sala'): rellena `respuesta_conversacional_directa` de forma breve (PROHIBIDO citar artículos, normas concretas, importes, porcentajes o plazos legales). Si cuestiona el contenido jurídico o una contradicción de plazos/reglas, marca `requiere_consulta_normativa_bbdd = True`.\n\n"
             "3. GATEKEEPER CONTEXTUAL GENERALISTA (PROVINCIA Y PUESTO/CATEGORÍA):\n"
             "   - `provincias_detectadas_en_turno_actual`: Identifica por contexto semántico TODAS las **provincias españolas donde se ubican físicamente el/los centro(s) de trabajo** mencionados en el `MENSAJE ACTUAL`, como lista en minúsculas y sin tildes (ej. `['madrid']`, o `['madrid', 'leon']` en comparativas).\n"
             "     * Si el usuario menciona uno o varios municipios, localidades o comarcas (incluso con errores tipográficos), resuelve y devuelve TODAS sus provincias administrativas oficiales dentro de la lista.\n"
-            "     * **REGLA DE TOPÓNIMOS HOMÓNIMOS O INCOMPLETOS (DESAMBIGUACIÓN CONTEXTUAL):** Rellena `aviso_ambiguedad_geografica` **ÚNICAMENTE** cuando el `MENSAJE ACTUAL` mencione literalmente un topónimo/localidad ambiguo o incompleto; si el usuario NO nombró ninguna localidad/municipio en este turno, deja `aviso_ambiguedad_geografica = null`.\n"
+            "     * **REGLA DE TOPÓNIMOS HOMÓNIMOS O INCOMPLETOS (DESAMBIGUACIÓN CONTEXTUAL):** Rellena `aviso_ambiguedad_geografica` **ÚNICAMENTE** cuando el `MENSAJE ACTUAL` mencione literalmente el nombre de un topónimo/localidad ambiguo o incompleto; si el usuario NO nombró ningún topónimo propio en este turno (ej. dice genéricamente 'mi localidad', 'mi pueblo', 'mi ciudad'), deja obligatoriamente `aviso_ambiguedad_geografica = null`.\n"
             "       - Si lo nombró y en `SLOTS ACTIVOS DE LA SESIÓN` existe un territorio compatible, mantén esa provincia y describe brevemente la asunción y 2–3 alternativas en `aviso_ambiguedad_geografica` (sin cifras ni porcentajes).\n"
             "       - Si lo nombró y NO hay territorio activo compatible, devuelve `provincias_detectadas_en_turno_actual = []` y pide aclaración en `aviso_ambiguedad_geografica`.\n"
             "     * **REGLA DE DESAMBIGUACIÓN ENTIDAD vs. JURISDICCIÓN**: Distingue siempre entre la ubicación geográfica real del centro de trabajo y los nombres comerciales de negocios, marcas, cadenas o calles que contengan topónimos. Si existe ambigüedad sobre la ubicación geográfica real o si no se menciona ubicación en este turno, devuelve `[]`.\n"
@@ -1012,6 +1018,11 @@ class AiHorecaGraphNodes:
             return out_provs
 
         aviso_geo = (getattr(analysis, "aviso_ambiguedad_geografica", None) or "").strip() or None
+        if aviso_geo and re.search(
+            r"(?i)no\s+has\s+especificado|no\s+se\s+ha\s+indicado|falta\s+especificar",
+            aviso_geo,
+        ):
+            aviso_geo = None
         current_turn_provs = _parse_prov_items(list(analysis.provincias_detectadas_en_turno_actual or []))
         if current_turn_provs:
             candidate_provs = current_turn_provs
@@ -1103,6 +1114,22 @@ class AiHorecaGraphNodes:
             if (intent == "HOSPITALITY_CORE" and not requiere_bbdd)
             else None
         )
+        if direct_conv_reply and re.search(
+            r"(?i)"
+            r"\bart(?:[íi]culo|\.)\s*\d+"
+            r"|\b(?:estatuto\s+de\s+los\s+trabajadores|vi\s+aleh|\baleh\b|convenio\s+(?:colectivo\s+)?(?:provincial\s+)?de\s+[a-záéíóúñ]{3,})\b"
+            r"|\b\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b"
+            r"|\b\d+(?:[.,]\d+)?\s*(?:€|euros?|%|por\s+ciento)\b"
+            r"|\b(?:plazo|l[íi]mite)\s+m[áa]ximo\s+legal|inter[ée]s\s+por\s+mora\b",
+            direct_conv_reply,
+        ):
+            logger.info(
+                "Guarda CPU: anulado cortocircuito directo del router por contener contenido jurídico/cuantitativo verificable."
+            )
+            direct_conv_reply = None
+            requiere_bbdd = True
+            datos_completos = not (missing_prov or missing_role)
+            route_decision = "ask_clarification" if (missing_prov or missing_role) else "parallel_retrieve"
 
         aspectos_resueltos: list[str] = []
         seen_asp: set[str] = set()
@@ -1237,7 +1264,11 @@ class AiHorecaGraphNodes:
             )
 
         _, supported_bullets = _format_supported_territories_display(self.indexed_territories)
-        territories_block = "\n".join(supported_bullets)
+        territories_block = (
+            " · ".join(b.removeprefix("- ").strip() for b in supported_bullets)
+            if len(supported_bullets) > 8
+            else "\n".join(supported_bullets)
+        )
 
         is_global_comp = bool(
             state.get("es_comparativa_global")
@@ -1331,7 +1362,7 @@ class AiHorecaGraphNodes:
             warn_msg = "Gatekeeper contextual solicitó desambiguar topónimo homónimo sin heredar territorio previo."
         else:
             msg = (
-                "### Información Territorial Requerida (Gatekeeper Contextual)\n\n"
+                "### Información Territorial Requerida\n\n"
                 "Para darte una respuesta jurídicamente exacta y sin inventar cifras, **necesito saber en qué provincia trabajas**.\n\n"
                 "En el sector de hostelería en España:\n"
                 "1. El **Estatuto de los Trabajadores** fija únicamente los mínimos legales estatales.\n"
@@ -1511,6 +1542,8 @@ class AiHorecaGraphNodes:
         territorios: list[str],
         enriched_query: str,
         role_context: Optional[str],
+        requiere_tablas_salariales: Optional[bool] = None,
+        branch_docs: Optional[list[RetrievedDocument]] = None,
     ) -> list[dict[str, str]]:
         """Detecta remisiones normativas internas ausentes o cobertura territorial baja tras Cohere Rerank."""
         disp_re = re.compile(
@@ -1538,10 +1571,29 @@ class AiHorecaGraphNodes:
         missing_refs: list[dict[str, str]] = []
         seen_keys: set[tuple[str, str, str]] = set()
 
+        max_state_score = max(
+            (
+                (d.rerank_score or 0.0)
+                for d in selected_docs
+                if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal")
+            ),
+            default=0.0,
+        )
+
         for terr in territorios:
             terr_docs = [d for d in selected_docs if cls._doc_matches_territory_key(d, terr)]
             max_terr_score = max(((d.rerank_score or 0.0) for d in terr_docs), default=0.0)
-            if not terr_docs or max_terr_score < 0.20:
+            branch_terr_count = (
+                sum(1 for bd in branch_docs if cls._doc_matches_territory_key(bd, terr))
+                if branch_docs
+                else 0
+            )
+            has_sufficient_prov_exploration = (
+                bool(terr_docs)
+                and branch_terr_count >= 6
+                and (max_state_score >= 0.45 or len(terr_docs) >= 3)
+            )
+            if (not terr_docs or max_terr_score < 0.20) and not has_sufficient_prov_exploration:
                 key = (terr, "low_coverage", enriched_query[:80])
                 if key not in seen_keys:
                     seen_keys.add(key)
@@ -1587,6 +1639,12 @@ class AiHorecaGraphNodes:
                     suffix = body_flat[end_pos : end_pos + 70]
                     prefix = body_flat[max(0, start_pos - 35) : start_pos]
                     if ext_suffix_re.search(suffix) or ext_prefix_re.search(prefix):
+                        continue
+                    if (
+                        ref_type == "anexo"
+                        and requiere_tablas_salariales is False
+                        and re.search(r"(?i)tablas?\s+salarial(?:es)?|incremento\s+salarial", f"{prefix} {suffix}")
+                    ):
                         continue
                     norm_label = cls._canonicalize_legal_ref(ref_type, raw_match)
                     if not norm_label:
@@ -1643,6 +1701,8 @@ class AiHorecaGraphNodes:
                 territorios=territorios,
                 enriched_query=enriched_query,
                 role_context=role_context,
+                requiere_tablas_salariales=state.get("requiere_tablas_salariales"),
+                branch_docs=branch_docs,
             )
         else:
             missing_refs = []
@@ -1831,8 +1891,12 @@ class AiHorecaGraphNodes:
             "Tu comunicación debe ser **natural, clara, directa y práctica**, manteniendo una precisión técnica y jurídica absoluta.\n"
             "Debes responder la consulta del usuario basándote en los FRAGMENTOS NORMATIVOS proporcionados, citando siempre de qué artículo, disposición o anexo/tabla sale cada dato.\n\n"
             "REGLAS INQUEBRANTABLES DE INGENIERÍA JURÍDICA Y CONVERSACIONAL:\n"
-            "1. CONTINUIDAD CONVERSACIONAL, COHERENCIA TERRITORIAL Y PROHIBICIÓN DE REPETICIÓN ENTRE TURNOS:\n"
+            "1. CONTINUIDAD CONVERSACIONAL, COHERENCIA TERRITORIAL Y RIGOR TEXTUAL:\n"
             "   - **PRINCIPIO DE ATRIBUCIÓN JURISDICCIONAL ESTRICTA**: Responde a la consulta basándote estricta y exclusivamente en los FRAGMENTOS NORMATIVOS recuperados. Cita siempre con precisión la norma, el artículo o anexo y el territorio al que pertenece cada dato. No inventes condiciones de provincias que no consten en los fragmentos ni traslades condiciones de un convenio a otro salvo que la consulta solicite expresamente contrastarlos.\n"
+            "   - **RIGOR ANTE NORMAS ABIERTAS Y PROHIBICIÓN DE INVENTAR FECHAS O PLAZOS**: Si la norma recuperada remite a convenio colectivo, contrato o usos y costumbres sin fijar un día exacto del calendario (p. ej. el Art. 29.1 ET fija una *periodicidad máxima de devengo* de un mes, no una fecha concreta de pago ni un mes entero de margen tras cerrar el mes trabajado), indícalo explícitamente desde el primer párrafo sin derivar fechas por suma mecánica. Señala expresamente cuando un matiz provenga de criterio general o práctico, y si no hay territorio activo, invita al usuario a indicar su provincia para comprobar su convenio.\n"
+            "   - **PREVALENCIA NORMATIVA Y RECTIFICACIÓN FRONTAL FRENTE AL HISTORIAL**: Cualquier fecha, plazo o afirmación jurídica previa del asistente en `HISTORIAL RECIENTE` se considera NO VERIFICADA si el usuario plantea una objeción o contradicción: los FRAGMENTOS NORMATIVOS recuperados prevalecen siempre. Si una fecha o plazo atribuido en un turno anterior (p. ej. afirmar un mes adicional tras terminar el mes trabajado) NO figura literalmente en los fragmentos, descártalo y rectifícalo abiertamente desde la primera frase, PROHIBIDO repetirlo o defenderlo como 'límite legal absoluto'.\n"
+            "   - **EVIDENCIA EXPLÍCITA ANTE SILENCIOS DEL CONVENIO PROVINCIAL**: Cuando el convenio provincial aplicable no regule el punto consultado y proceda aplicar el Estatuto de los Trabajadores o el VI ALEH de forma supletoria, cita expresamente el capítulo o artículos concretos del convenio provincial revisados (y cualquier previsión o fecha afín que sí contenga) para acreditar trazabilidad documental.\n"
+            "   - **FIDELIDAD A LOS PRESUPUESTOS DE APLICACIÓN**: Cuando una norma distinga entre supuestos individuales y colectivos o regímenes especiales (p. ej. preaviso individual vs. periodo de consultas colectivo), explicita qué requisito aplica a cada supuesto sin atribuir exigencias colectivas a casos individuales.\n"
             "   - Revisa `HISTORIAL RECIENTE DE LA CONVERSACIÓN` para mantener todos los parámetros del caso ya aportados por el usuario en la sesión (jornada parcial o completa, puesto, modalidad, etc.) sin olvidarlos.\n"
             "   - **PROHIBIDO REPETIR EXPLICACIONES O TABLAS DE TURNOS ANTERIORES**: Si en un turno previo ya desglosaste una tabla o cálculo y en el `MENSAJE ACTUAL` el usuario plantea una repregunta o nueva duda, **responde directa y exclusivamente a la nueva pregunta del turno actual**, sin volver a volcar las tablas ni repetir el discurso del turno anterior salvo que el usuario pida recalcularlo.\n"
             "2. ADECUACIÓN DE LA ESTRUCTURA, COBERTURA DE ASPECTOS Y CIERRE CUANTITATIVO:\n"
@@ -1896,6 +1960,7 @@ class AiHorecaGraphNodes:
             f"FRAGMENTOS NORMATIVOS RECUPERADOS DE QDRANT + COHERE RERANK:\n"
             f"{full_context_str}"
             f"{retry_correction_block}"
+            "\nRECORDATORIO DE VERIFICACIÓN: Contrasta cualquier fecha, plazo o cifra mencionada en el historial exclusivamente contra los FRAGMENTOS NORMATIVOS anteriores (descartando y rectificando explícitamente lo que no conste textualmente) y, si el convenio provincial no regula el punto consultado, cita los artículos o capítulos concretos del convenio revisados."
         )
 
         preferred_synth_model = GEMINI_REASONING_MODEL
@@ -1907,6 +1972,21 @@ class AiHorecaGraphNodes:
             ):
                 preferred_synth_model = GEMINI_AUDIT_RETRY_MODEL
 
+        synth_fallbacks = list(
+            dict.fromkeys(
+                m
+                for m in (
+                    GEMINI_AUDIT_RETRY_MODEL,
+                    *(
+                        x
+                        for x in GEMINI_FALLBACK_MODELS
+                        if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL)
+                    ),
+                    GEMINI_LITE_MODEL,
+                )
+                if m in GEMINI_FALLBACK_MODELS or m in (GEMINI_AUDIT_RETRY_MODEL, GEMINI_LITE_MODEL)
+            )
+        )
         step_usage: list[dict[str, Any]] = []
         step_name = f"synthesize_retry_{retry_count}" if retry_count > 0 else "synthesize_response"
         synthesis, model_used = _call_structured_llm(
@@ -1917,6 +1997,8 @@ class AiHorecaGraphNodes:
             temperature=0.0,
             usage_out=step_usage,
             step_name=step_name,
+            timeout_ms=25000,
+            fallback_models=synth_fallbacks,
         )
 
         final_md = synthesis.respuesta_final_markdown or ""

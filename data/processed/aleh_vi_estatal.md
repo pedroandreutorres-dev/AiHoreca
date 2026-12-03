@@ -466,11 +466,7 @@ para la garantía de los derechos de las personas LGTBI, y en el Real
 Decreto 1026/2024, de 8 de octubre, por el que se desarrolla el conjunto planificado de
 las medidas para la igualdad y no discriminación de las personas LGTBI en las
 empresas.
-2. El presente texto se aplicará en todas las Empresas comprendidas en el
-
-### artículo 1.2 del texto refundido de la Ley del Estatuto de los Trabajadores, aprobado por
-
-el Real Decreto Legislativo 2/2015, de 23 de octubre, que cuenten con más de cincuenta
+2. El presente texto se aplicará en todas las Empresas comprendidas en el artículo 1.2 del texto refundido de la Ley del Estatuto de los Trabajadores, aprobado por el Real Decreto Legislativo 2/2015, de 23 de octubre, que cuenten con más de cincuenta
 personas trabajadoras en su plantilla que se encuentren bajo la aplicación del presente
 Acuerdo Laboral Estatal, pudiendo ser desarrollado por cada una de las unidades de
 negociación colectiva previstas en el artículo 10 del presente ALEH salvo que ya cuenten

@@ -1007,9 +1007,7 @@ periodo de disfrute podrá extenderse hasta que el lactante cumpla doce meses, c
 cumplimiento de los nueve meses.
 El permiso por lactancia establecido en el apartado 4 del artículo 37 ET y en el presente apartado, en el supuesto de que se haya optado por
 acumularlo en jornadas completas, se regirá por los términos siguientes:
-a) Deberá disfrutarse de forma ininterrumpida y a continuación del periodo de suspensión del contrato de trabajo previsto en el
-
-### artículo 48.4 ET y, en su caso, vacaciones.
+a) Deberá disfrutarse de forma ininterrumpida y a continuación del periodo de suspensión del contrato de trabajo previsto en el artículo 48.4 ET y, en su caso, vacaciones.
 
 b) Se deberá preavisar por escrito con, al menos, quince días naturales de antelación al inicio de la opción del disfrute acumulado en
 jornadas completas.
@@ -1376,9 +1374,7 @@ La representación legal de las personas trabajadoras podrá disponer de una cop
 documentos de renovación de la misma.
 Las empresas que no tengan concertadas estas pólizas resultarán directamente obligados al pago del citado capital caso de producirse las
 contingencias expresadas en el presente artículo.
-Las prestaciones que deriven del presente artículo son incompatibles con las que puedan derivarse de las contingencias reguladas en el
-
-### artículo 35º «seguro de accidentes».
+Las prestaciones que deriven del presente artículo son incompatibles con las que puedan derivarse de las contingencias reguladas en el artículo 35º «seguro de accidentes».
 
 ### Art. 35º. SEGURO DE ACCIDENTES
 
@@ -1396,9 +1392,7 @@ revisión en los términos previstos en el artículo 48.2 ET, o por haberse efec
 
 la nueva situación de incapacidad declarada o por haber destinado a la persona trabajadora a otro puesto, si la persona trabajadora hubiera
 percibido el capital asegurado, quedará automáticamente excluida de la póliza sin derecho a percibir, en su caso, una nueva indemnización.
-Las prestaciones que deriven del presente artículo son incompatibles con las que puedan derivarse de las contingencias reguladas en el
-
-### artículo 34º «seguro por incapacidad o fallecimiento».
+Las prestaciones que deriven del presente artículo son incompatibles con las que puedan derivarse de las contingencias reguladas en el artículo 34º «seguro por incapacidad o fallecimiento».
 
 La representación legal de las personas trabajadoras podrá disponer de una copia de la póliza suscrita a tal efecto, así como de los
 documentos de renovación de la misma.

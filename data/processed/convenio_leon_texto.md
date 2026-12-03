@@ -330,9 +330,7 @@ en la empresa, se fija un salario bruto mínimo anual de 16.623,96 € para el a
 € para el año 2024, y para el año 2025, 17.808,00 € que se percibirá en proporción al tiempo
 trabajado y siempre que no exista alguna disposición de rango superior en contra
 
-### Artículo 16.º.–Procedimiento para la inaplicación de las condiciones de trabajo previstas en el
-
-### artículo 82.3 del Estatuto de los Trabajadores.
+### Artículo 16.º.–Procedimiento para la inaplicación de las condiciones de trabajo previstas en el artículo 82.3 del Estatuto de los Trabajadores.
 
 En este punto se estará a lo dispuesto en el art 82.3 del Estatuto de los Trabajadores o normativa
 vigente en cada momento.
@@ -902,9 +900,7 @@ que proceda, con objeto de eliminar, controlar o reducir dichos riesgos.
 Sector, están obligadas a tener realizada, actualizada y documentada, la Evaluación de riesgos
 y un Plan de Prevención de riesgos Laborales.
 5.–Los/as Delegados/as de Prevención, serán designados/as por y entre los representantes
-del Personal en la Empresa o centro de trabajo y tendrán las garantías que se establecen en el
-
-### artículo 37 de la Ley 31/95 de 8 de noviembre de Prevención de riesgos Laborales.
+del Personal en la Empresa o centro de trabajo y tendrán las garantías que se establecen en el artículo 37 de la Ley 31/95 de 8 de noviembre de Prevención de riesgos Laborales.
 
 6.–El empresario/a procurará la formación necesaria a los/as Delegados/as de Prevención
 nombrados en la Empresa para que puedan ejercer con responsabilidad las funciones inherentes

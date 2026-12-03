@@ -684,11 +684,7 @@ Aquellos que no lleven un año de trabajo efectivo tendrán derecho a disfrutar 
 vacaciones se realizarán preferentemente desde el 1 de abril hasta el 31 de octubre.
 2.- Cuando el periodo de vacaciones fijado en el calendario de vacaciones de la empresa al que se refiere el
 párrafo anterior coincida en el tiempo con una incapacidad temporal derivada del embarazo, el parto o la
-lactancia natural o con el periodo de suspensión del contrato de trabajo previsto en los apartados 4, 5 y 7 del
-
-### artículo 48 del ET, se tendrá derecho a disfrutar las vacaciones en fecha distinta a la de la incapacidad
-
-temporal o a la del disfrute del permiso que por aplicación de dicho precepto le correspondiera, al finalizar el
+lactancia natural o con el periodo de suspensión del contrato de trabajo previsto en los apartados 4, 5 y 7 del artículo 48 del ET, se tendrá derecho a disfrutar las vacaciones en fecha distinta a la de la incapacidad temporal o a la del disfrute del permiso que por aplicación de dicho precepto le correspondiera, al finalizar el
 periodo de suspensión, aunque haya terminado el año natural a que correspondan.
 3.- En el supuesto de que el periodo de vacaciones coincida con una incapacidad temporal por contingencias
 distintas a las señaladas en el párrafo anterior que imposibilite al trabajador/a disfrutarlas, total o
@@ -1165,11 +1161,7 @@ Derechos sindicales y de la representación de los trabajadores/as en la empresa
 En esta materia se estará a lo dispuesto en la Ley Orgánica de Libertad sindical, 11/1985 de 2 de agosto, texto
 refundido del Estatuto de los Trabajadores, aprobado por Real Decreto Legislativo 2/2015, de 23 de octubre, y
 demás normas de desarrollo.
-Sin perjuicio de lo establecido en el apartado anterior, los sindicatos que reúnan las condiciones previstas en el
-
-### artículo 10 y concordantes de la Ley Orgánica de Libertad Sindical dispondrán de 1 delegado sindical en
-
-aquellos centros de trabajo con plantilla superior a 125 trabajadores/as.
+Sin perjuicio de lo establecido en el apartado anterior, los sindicatos que reúnan las condiciones previstas en el artículo 10 y concordantes de la Ley Orgánica de Libertad Sindical dispondrán de 1 delegado sindical en aquellos centros de trabajo con plantilla superior a 125 trabajadores/as.
 Los delegados sindicales, delegados de personal y miembros de comités de las empresas afectadas por el
 presente Convenio dispondrán de las horas mensuales retribuidas que a continuación se determinan:
 Empresas con plantilla de hasta 50 trabajadores/as: 16 horas.

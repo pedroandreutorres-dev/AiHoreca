@@ -2042,19 +2042,25 @@ class AiHorecaVectorStore:
                     state_seen_ids.add(doc.chunk_id)
                     if len(state_selected) >= min(QUOTA_ESTATUTO_CHUNKS, final_top_k):
                         break
+            aleh_picked = 0
             for doc in candidates:
                 if len(state_selected) >= final_top_k:
                     break
                 if doc.capa_normativa == "aleh_estatal" and doc.chunk_id not in state_seen_ids:
+                    if aleh_picked >= 1 and doc.rerank_score is not None and doc.rerank_score < 0.15:
+                        continue
                     base_art = re.sub(r"\s*\(Parte\s+\d+/\d+\)$", "", doc.articulo).strip()
                     if base_art not in seen_aleh_bases:
                         state_selected.append(doc)
                         state_seen_ids.add(doc.chunk_id)
                         seen_aleh_bases.add(base_art)
+                        aleh_picked += 1
             for doc in candidates:
                 if len(state_selected) >= final_top_k:
                     break
-                if doc.chunk_id not in state_seen_ids:
+                if doc.chunk_id not in state_seen_ids and (
+                    doc.rerank_score is None or doc.rerank_score >= 0.15
+                ):
                     state_selected.append(doc)
                     state_seen_ids.add(doc.chunk_id)
             state_selected.sort(key=lambda d: d.rerank_score or 0.0, reverse=True)

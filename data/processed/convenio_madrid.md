@@ -1416,11 +1416,7 @@ miembros del Comité o Delegados/as de Personal, a fin de prever la asistencia d
 cursos de formación y congresos organizados por sus Sindicatos, Institutos de Formación y otras
 Entidades.
 
-E) Los/as representantes sindicales, elegidos/as por agrupación de centros, según lo estipulado en el
-
-### artículo 63.2 del E.T., en los cambios de titular de su centro de trabajo, que cuente con menos de 50
-
-personas trabajadoras, podrán optar entre continuar en el mismo centro o permanecer en la empresa
+E) Los/as representantes sindicales, elegidos/as por agrupación de centros, según lo estipulado en el artículo 63.2 del E.T., en los cambios de titular de su centro de trabajo, que cuente con menos de 50 personas trabajadoras, podrán optar entre continuar en el mismo centro o permanecer en la empresa
 que fueron elegidos/as.
 
 SÁBADO 6 DE ABRIL DE 2024
@@ -1651,9 +1647,7 @@ hayan incorporado al patrimonio del trabajador, siempre que se acredite dicha in
 empresa.
 
 En estos casos la empresa tendrá que acreditar previamente a la persona trabajadora que tiene
-contratado el citado seguro o plan de pensiones que le asegure las cantidades establecidas en el
-
-### artículo 39 del Convenio Colectivo para los años 1.999 a 2.002 (BOCM 18-12-99).
+contratado el citado seguro o plan de pensiones que le asegure las cantidades establecidas en el artículo 39 del Convenio Colectivo para los años 1.999 a 2.002 (BOCM 18-12-99).
 
 Dicha acreditación de las cantidades aseguradas se realizará anualmente.
 

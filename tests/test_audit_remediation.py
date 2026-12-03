@@ -1335,12 +1335,228 @@ Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut 
         mod_2026_chunks = [c for c in all_chunks if c.source_file == "aleh_vi_estatal.md"]
 
         self.assertEqual(len(base_chunks), 156)
-        self.assertEqual(len(mod_2026_chunks), 34)
+        self.assertEqual(len(mod_2026_chunks), 33)
         self.assertTrue(all(c.capa_normativa == "aleh_estatal" for c in base_chunks))
         art_38 = [c for c in base_chunks if "Artículo 38" in c.articulo]
         art_41 = [c for c in base_chunks if "Artículo 41" in c.articulo]
         self.assertTrue(art_38 and any("puntualidad" in c.text.lower() for c in art_38))
         self.assertTrue(art_41 and any("amonestación" in c.text.lower() or "suspensión" in c.text.lower() for c in art_41))
+
+    def test_validator_lowercase_article_heading_and_intact_articles(self) -> None:
+        """Verifica LOWERCASE_ARTICLE_HEADING en validator y chunks íntegros de Art. 29 ET y Art. 16.º León."""
+        import json
+        import tempfile
+        from pathlib import Path
+        from src.config import BOUNDARIES_CACHE_PATH, PROCESSED_DATA_DIR
+        from src.ingestion.validator import validate_document
+        from src.retrieval.chunker import chunk_markdown_document
+
+        with tempfile.TemporaryDirectory(prefix="val_lc_art_") as tmpdir:
+            bad_md = Path(tmpdir) / "doc_malo.md"
+            bad_md.write_text(
+                "# Título\n\n### Artículo 1. Pago.\n\nTexto previo en el\n\n### artículo 49.2.\n\nFin.\n",
+                encoding="utf-8",
+            )
+            rep = validate_document(bad_md, strict=False)
+            self.assertFalse(rep.passed)
+            self.assertTrue(any(i.code == "LOWERCASE_ARTICLE_HEADING" and i.severity == "ERROR" for i in rep.issues))
+
+        cache = json.loads(BOUNDARIES_CACHE_PATH.read_text(encoding="utf-8"))
+        et_chunks = chunk_markdown_document(PROCESSED_DATA_DIR / "estatuto_trabajadores_consolidado.md", cache)
+        art29 = [c for c in et_chunks if c.articulo.startswith("Artículo 29.")]
+        self.assertTrue(art29)
+        self.assertTrue(any("interés por mora" in c.text.lower() for c in art29))
+
+        leon_chunks = chunk_markdown_document(PROCESSED_DATA_DIR / "convenio_leon_texto.md", cache)
+        art16_leon = [c for c in leon_chunks if "Artículo 16." in c.articulo]
+        self.assertTrue(art16_leon and all("82.3" in c.articulo for c in art16_leon))
+
+    def test_territory_display_accents_sorting_and_compact_format(self) -> None:
+        """Verifica tilde en Almería, orden alfabético, formato compacto ' · ' y sin jerga interna."""
+        from src.graph.nodes import _format_supported_territories_display
+
+        inline, bullets = _format_supported_territories_display(
+            {"almeria", "catalunya", "alava", "madrid", "leon", "huelva", "a_coruna", "jaen", "cadiz"}
+        )
+        self.assertIn("Almería", inline)
+        self.assertNotIn("Almeria", inline)
+        plain_bullets = [b.removeprefix("- ").strip().strip("*") for b in bullets]
+        self.assertEqual(plain_bullets[0], "A Coruña")
+        cat_idx = next(i for i, b in enumerate(plain_bullets) if b.startswith("Cataluña"))
+        self.assertLess(plain_bullets.index("Almería"), cat_idx)
+
+        nodes_many = AiHorecaGraphNodes.__new__(AiHorecaGraphNodes)
+        nodes_many.indexed_territories = {
+            "alava", "almeria", "baleares", "cadiz", "catalunya",
+            "cordoba", "huelva", "jaen", "leon", "madrid", "sevilla",
+        }
+        nodes_many.vector_store = None
+        state: LegalGraphState = {
+            "session_id": "ses-compact-test",
+            "query": "¿Cuál es mi sueldo de camarero?",
+            "requiere_consulta_normativa_bbdd": True,
+            "requiere_convenio_provincial": True,
+            "requiere_puesto_o_categoria": False,
+        }
+        res = nodes_many.ask_clarification_node(state)
+        body = res["final_response"]
+        self.assertIn("Almería", body)
+        self.assertIn(" · ", body)
+        self.assertNotIn("Gatekeeper Contextual", body)
+
+    def test_router_cpu_guardrail_blocks_normative_direct_reply(self) -> None:
+        """Si el router filtra artículos o plazos legales en respuesta directa, la guarda CPU fuerza RAG."""
+        leaky_analysis = QueryAnalysisSchema(
+            intent="HOSPITALITY_CORE",
+            motivo_clasificacion="Aclaración directa.",
+            provincias_detectadas_en_turno_actual=["leon"],
+            cambio_de_puesto_en_turno_actual=False,
+            requiere_consulta_normativa_bbdd=False,
+            requiere_convenio_provincial=True,
+            requiere_puesto_o_categoria=False,
+            respuesta_conversacional_directa=(
+                "Según el Art. 29.1 del Estatuto de los Trabajadores, el límite es el 31 de diciembre."
+            ),
+            consulta_autocontenida_resuelta="Plazo legal máximo del salario de noviembre en León.",
+            query_busqueda_hibrida="plazo pago salario leon estatuto articulo 29",
+        )
+        state: LegalGraphState = {
+            "session_id": "ses-guard-leak",
+            "query": "¿En qué quedamos con el 31 de diciembre?",
+            "session_slots": SessionContextSlots(active_territorio="leon").model_dump(),
+            "conversation_history": [],
+        }
+        with patch("src.graph.nodes._call_structured_llm", return_value=(leaky_analysis, "mock_model")):
+            res = self.nodes.analyze_and_route_node(state)
+
+        self.assertTrue(res["requiere_consulta_normativa_bbdd"])
+        self.assertEqual(res["route_decision"], "parallel_retrieve")
+        self.assertIsNone(res["respuesta_conversacional_directa"])
+
+    def test_state_only_rerank_threshold_filters_low_score_noise(self) -> None:
+        """En consultas sin territorio, el relleno estatal exige rerank_score >= 0.15 tras los mínimos."""
+        from src.retrieval.schemas import RetrievedDocument
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        vs.is_cloud = False
+        vs._cohere_client = None
+
+        docs = [
+            RetrievedDocument(
+                chunk_id="et1", source_file="et.md", norma_titulo="ET",
+                capa_normativa="estatuto_trabajadores", territorio="estatal",
+                titulo_o_capitulo="Cap II", articulo="Art. 29", tipo_contenido="articulo",
+                text="Pago del salario.", score=0.9, rerank_score=0.90,
+            ),
+            RetrievedDocument(
+                chunk_id="et2", source_file="et.md", norma_titulo="ET",
+                capa_normativa="estatuto_trabajadores", territorio="estatal",
+                titulo_o_capitulo="Cap II", articulo="Art. 26", tipo_contenido="articulo",
+                text="Del salario.", score=0.7, rerank_score=0.70,
+            ),
+            RetrievedDocument(
+                chunk_id="aleh1", source_file="aleh.md", norma_titulo="VI ALEH",
+                capa_normativa="aleh_estatal", territorio="estatal",
+                titulo_o_capitulo="Cap I", articulo="Art. 1", tipo_contenido="articulo",
+                text="Ámbito.", score=0.5, rerank_score=0.30,
+            ),
+            RetrievedDocument(
+                chunk_id="aleh_noise", source_file="aleh.md", norma_titulo="VI ALEH",
+                capa_normativa="aleh_estatal", territorio="estatal",
+                titulo_o_capitulo="Cap VIII", articulo="Art. 40", tipo_contenido="articulo",
+                text="Faltas muy graves.", score=0.2, rerank_score=0.05,
+            ),
+            RetrievedDocument(
+                chunk_id="et_noise", source_file="et.md", norma_titulo="ET",
+                capa_normativa="estatuto_trabajadores", territorio="estatal",
+                titulo_o_capitulo="Cap V", articulo="Art. 55", tipo_contenido="articulo",
+                text="Despido disciplinario.", score=0.1, rerank_score=0.02,
+            ),
+        ]
+        selected = vs.rerank_and_select_by_territory(
+            candidates=docs,
+            query="¿Hasta qué día pueden pagarme el sueldo?",
+            territorios=[],
+            use_cohere_rerank=False,
+        )
+        sel_ids = {d.chunk_id for d in selected}
+        self.assertIn("et1", sel_ids)
+        self.assertIn("et2", sel_ids)
+        self.assertIn("aleh1", sel_ids)
+        self.assertNotIn("aleh_noise", sel_ids)
+        self.assertNotIn("et_noise", sel_ids)
+
+    def test_b2_skips_low_coverage_when_silent_prov_and_skips_tables_on_false(self) -> None:
+        """No dispara low_coverage ante silencio provincial con ET fuerte ni anexa tablas si requiere_tablas=False."""
+        from src.retrieval.schemas import RetrievedDocument
+
+        et_strong = RetrievedDocument(
+            chunk_id="et_29", source_file="et.md", norma_titulo="ET",
+            capa_normativa="estatuto_trabajadores", territorio="estatal",
+            titulo_o_capitulo="Cap II", articulo="Art. 29", tipo_contenido="articulo",
+            text="Liquidación y pago.", score=0.8, rerank_score=0.80,
+        )
+        leon_low = [
+            RetrievedDocument(
+                chunk_id=f"leon_{i}", source_file="convenio_leon_texto.md", norma_titulo="León",
+                capa_normativa="convenio_provincial", territorio="leon",
+                titulo_o_capitulo="Cap III", articulo=f"Art. {i}", tipo_contenido="articulo",
+                text=f"Texto general {i}. Ver anexo salarial.", score=0.3, rerank_score=0.12,
+                matched_territorio="leon",
+            )
+            for i in range(6)
+        ]
+        leon_low[0].text = "Ver las tablas salariales del Anexo I para retribuciones."
+        refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+            selected_docs=[et_strong, leon_low[0]],
+            territorios=["leon"],
+            enriched_query="plazo pago sueldo noviembre",
+            role_context=None,
+            requiere_tablas_salariales=False,
+            branch_docs=leon_low,
+        )
+        self.assertEqual(refs, [])
+
+    def test_call_structured_llm_custom_fallback_order(self) -> None:
+        """Verifica que _call_structured_llm respeta el orden personalizado de fallback_models tras 503."""
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from src.graph.nodes import _MODEL_COOLDOWN_UNTIL, _call_structured_llm
+
+        tried: list[str] = []
+        ok_obj = QueryAnalysisSchema(
+            intent="HOSPITALITY_CORE",
+            motivo_clasificacion="OK",
+            provincias_detectadas_en_turno_actual=["leon"],
+            cambio_de_puesto_en_turno_actual=False,
+            requiere_consulta_normativa_bbdd=True,
+            requiere_convenio_provincial=True,
+            requiere_puesto_o_categoria=False,
+            consulta_autocontenida_resuelta="Test",
+            query_busqueda_hibrida="test",
+        )
+
+        def _fake_generate(model, contents, config):
+            tried.append(model)
+            if model == "m-primary":
+                raise RuntimeError("503 UNAVAILABLE")
+            return SimpleNamespace(parsed=ok_obj, text="", usage_metadata=None)
+
+        fake_client = MagicMock()
+        fake_client.models.generate_content.side_effect = _fake_generate
+        _MODEL_COOLDOWN_UNTIL.clear()
+        with patch("src.graph.nodes.get_genai_client", return_value=fake_client):
+            parsed, used = _call_structured_llm(
+                prompt="hola",
+                schema=QueryAnalysisSchema,
+                preferred_model="m-primary",
+                system_instruction="sys",
+                fallback_models=["m-synth-backup", "m-lite-router"],
+            )
+        self.assertEqual(used, "m-synth-backup")
+        self.assertEqual(tried, ["m-primary", "m-synth-backup"])
+        _MODEL_COOLDOWN_UNTIL.clear()
 
 
 if __name__ == "__main__":
