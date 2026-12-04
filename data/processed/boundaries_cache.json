@@ -609,5 +609,60 @@
       2025
     ],
     "justificacion": "BOP de Lugo n.º 51 (03/03/2025), anuncio R. 0538, edición oficial en castellano (03-03-2025 spa.pdf, paridad decimal 542/542 verificada contra la edición gallega 03-03-2025.pdf), código REGCON 27000325011982: Acta de la Comisión Negociadora de 19/02/2025 (pág. 2) y Tablas Salariales Revisadas 2024 con vigencia efectiva desde 01/01/2025 (págs. 2-7, Secciones Primera a Sexta hasta end_marker 'R. 0538', excluyendo edictos municipales posteriores desde Baleira). Usa force_gemini_pages=[2..7] para preservar las cabeceras jerárquicas (S. Base / P. Conv.) de cada categoría hotelera/restauración."
+  },
+  "convenio_ourense.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "ourense",
+    "start_page": 2,
+    "end_page": 20,
+    "start_marker": "Convenio colectivo provincial de hostelería de Ourense",
+    "force_gemini_pages": [
+      17,
+      18,
+      19,
+      20
+    ],
+    "justificacion": "BOP de Ourense n.º 190 (03/10/2025), anuncio R. 2.274, código REGCON 32000215011981: Convenio colectivo provincial de hostelería de Ourense 2025-2027. Excluye la resolución administrativa inicial de pág. 1 y omite las págs. 21-22 (Anexo V tablas salariales 2025/2026/2027 iniciales) al haber sido sustituidas las tablas 2026 y 2027 por el Acta Acuerdo del BOP n.º 34 de 20/02/2026. Incluye Anexos I-IV (págs. 13-20), con force_gemini_pages=[17, 18, 19, 20] para convertir limpiamente las listas de asimilación (Anexo III) y la matriz combinada de establecimientos (Anexo IV)."
+  },
+  "convenio_ourense_tablas_2026.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "ourense",
+    "start_page": 2,
+    "end_page": 3,
+    "start_marker": "ACTA ACUERDO",
+    "force_gemini_pages": [
+      2,
+      3
+    ],
+    "expected_years": [
+      2026,
+      2027
+    ],
+    "justificacion": "BOP de Ourense n.º 34 (20/02/2026), anuncio R. 258, código REGCON 32000215011981: Acta Acuerdo de 21/01/2026 sobre revisión de las tablas salariales de hostelería de la provincia de Ourense para 2026 (tabla definitiva revisada +2,1%) y 2027 (incluyendo cláusula de revisión salarial por IPC > 3,5%). Excluye la resolución administrativa inicial de pág. 1 y fuerza extracción estructurada Gemini en págs. 2-3."
+  },
+  "convenio_huesca.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "huesca",
+    "start_page": 2,
+    "end_page": 30,
+    "start_marker": "CONVENIO COLECTIVO PROVINCIAL PARA LAS INDUSTRIAS DE",
+    "force_gemini_pages": [
+      27,
+      28,
+      29,
+      30
+    ],
+    "expected_years": [
+      2025,
+      2026,
+      2027
+    ],
+    "justificacion": "BOP de Huesca n.º 199 (16/10/2026), anuncio 4562, CSV BOPH-2026-199020, código REGCON 22000175012004: Convenio Colectivo Provincial para las Industrias de Hostelería y Turismo de Huesca 2025, 2026 y 2027. Excluye la resolución de inscripción de pág. 1 mediante start_marker y conserva articulado completo (Arts. 1-46, DT 1ª, DF 1ª-5ª en págs. 2-26), Anexo I de clasificación profesional en dos columnas (págs. 27-29) y Anexo I de tablas salariales 2025, 2026 y 2027 en 6 subtablas horizontales de tres años (pág. 30). Incluye force_gemini_pages=[27, 28, 29, 30]."
   }
 }

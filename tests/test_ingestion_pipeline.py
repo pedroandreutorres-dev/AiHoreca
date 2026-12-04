@@ -4957,5 +4957,257 @@ class TestLugoIngestionAndRetrieval(unittest.TestCase):
             self.assertNotEqual(_canonicalize_llm_province(ambig), "lugo", msg=ambig)
 
 
+class TestOurenseIngestionAndRetrieval(unittest.TestCase):
+    """Regresión de ingesta, validación --strict, aliases y recuperación multi-tema para Ourense (#29)."""
+
+    def test_ourense_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        base_report = validate_document(PROCESSED_DATA_DIR / "convenio_ourense.md", strict=True)
+        tablas_report = validate_document(
+            PROCESSED_DATA_DIR / "convenio_ourense_tablas_2026.md", strict=True
+        )
+        self.assertTrue(base_report.passed, msg=base_report.model_dump_json(indent=2))
+        self.assertEqual(base_report.error_count, 0)
+        self.assertEqual(base_report.warning_count, 0)
+        self.assertEqual(base_report.chunks_count, 53)
+
+        self.assertTrue(tablas_report.passed, msg=tablas_report.model_dump_json(indent=2))
+        self.assertEqual(tablas_report.error_count, 0)
+        self.assertEqual(tablas_report.warning_count, 0)
+        self.assertEqual(tablas_report.chunks_count, 3)
+        self.assertEqual(tablas_report.pdf_decimals_count, 48)
+        self.assertEqual(tablas_report.md_decimals_count, 48)
+
+    def test_ourense_chunks_and_retriever_flags_2026(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        processed_dir = root / "data" / "processed"
+        boundaries = json.loads((processed_dir / "boundaries_cache.json").read_text(encoding="utf-8"))
+        base_chunks = chunk_markdown_document(processed_dir / "convenio_ourense.md", boundaries_cache=boundaries)
+        tablas_chunks = chunk_markdown_document(processed_dir / "convenio_ourense_tablas_2026.md", boundaries_cache=boundaries)
+
+        self.assertGreaterEqual(len(base_chunks), 50)
+        self.assertGreaterEqual(len(tablas_chunks), 3)
+        for ch in base_chunks + tablas_chunks:
+            self.assertEqual(ch.territorio, "ourense")
+            self.assertEqual(ch.provincias_aplicables, ["ourense"])
+
+        tablas_txt = "\n".join(c.text for c in tablas_chunks)
+        for expected in ("1340,17", "1300,01", "1768,38", "1345,51"):
+            self.assertIn(expected, tablas_txt)
+        anexo_txt = "\n".join(c.text for c in base_chunks if "Anexo" in c.articulo or "Área funcional" in c.articulo)
+        self.assertIn("Ayudante de camarero/a", anexo_txt)
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+
+        def _to_doc(c, score: float = 0.85) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=c.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=c.text,
+                source_file=c.source_file,
+                capa_normativa=c.capa_normativa,
+                territorio=c.territorio,
+                subsector=c.subsector,
+                norma_titulo=c.norma_titulo,
+                tipo_contenido=c.tipo_contenido,
+                articulo=c.articulo,
+                titulo_o_capitulo=c.titulo_o_capitulo,
+            )
+
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="ou-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH funciones básicas",
+                source_file="aleh_vi_estatal.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="ou-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+        ou_pool = [_to_doc(c, 0.85) for c in (base_chunks + tablas_chunks)] + estatal_stubs
+
+        sel_67 = store.rerank_and_select_by_territory(
+            candidates=ou_pool,
+            query="Trabajo como cocinero en un hotel de 4 estrellas en Verín (Ourense) en 2026. ¿Cuál es mi salario base mensual en 2026, cuántas pagas extraordinarias anuales tengo, y qué importes corresponden por plus compensatorio de formación y por manutención?",
+            territorios=["ourense"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina)",
+        )
+        txt_67 = "\n".join(d.text for d in sel_67)
+        for val in ("1340,17", "25 euros", "32,00", "Anexo IV"):
+            self.assertIn(val, txt_67)
+
+        sel_68 = store.rerank_and_select_by_territory(
+            candidates=ou_pool,
+            query="Soy camarero en un restaurante de 2 tenedores en O Barco de Valdeorras (Ourense) en 2026. ¿Cuál es mi salario base mensual en 2026, cuál es la jornada semanal y el descanso semanal, cuántos días de vacaciones tengo, y cómo se retribuyen el trabajo nocturno y las horas extraordinarias?",
+            territorios=["ourense"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+        )
+        txt_68 = "\n".join(d.text for d in sel_68)
+        for val in ("1300,01", "40 horas semanales", "30 días naturales", "25%", "100%"):
+            self.assertIn(val, txt_68)
+
+    def test_ourense_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Ourense",
+            "Orense",
+            "Verín",
+            "O Barco de Valdeorras",
+            "O Carballiño",
+            "Xinzo de Limia",
+            "Barbadás",
+            "Allariz",
+            "Celanova",
+            "Ribadavia",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "ourense", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "ourense", msg=loc)
+
+        for ambig in ("Viana", "A Rúa", "Cea"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "ourense", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "ourense", msg=ambig)
+
+
+class TestHuescaIngestionAndRetrieval(unittest.TestCase):
+    """Regresión de ingesta, validación --strict, aliases y recuperación multi-tema para Huesca (#30)."""
+
+    def test_huesca_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        report = validate_document(PROCESSED_DATA_DIR / "convenio_huesca.md", strict=True)
+        self.assertTrue(report.passed, msg=report.model_dump_json(indent=2))
+        self.assertEqual(report.error_count, 0)
+        self.assertEqual(report.warning_count, 0)
+        self.assertEqual(report.chunks_count, 78)
+        self.assertEqual(report.pdf_decimals_count, 171)
+        self.assertEqual(report.md_decimals_count, 171)
+
+    def test_huesca_chunks_and_retriever_flags_2026(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        processed_dir = root / "data" / "processed"
+        boundaries = json.loads((processed_dir / "boundaries_cache.json").read_text(encoding="utf-8"))
+        hu_chunks = chunk_markdown_document(processed_dir / "convenio_huesca.md", boundaries_cache=boundaries)
+
+        self.assertGreaterEqual(len(hu_chunks), 75)
+        for ch in hu_chunks:
+            self.assertEqual(ch.territorio, "huesca")
+            self.assertEqual(ch.provincias_aplicables, ["huesca"])
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+
+        def _to_doc(c, score: float = 0.85) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=c.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=c.text,
+                source_file=c.source_file,
+                capa_normativa=c.capa_normativa,
+                territorio=c.territorio,
+                subsector=c.subsector,
+                norma_titulo=c.norma_titulo,
+                tipo_contenido=c.tipo_contenido,
+                articulo=c.articulo,
+                titulo_o_capitulo=c.titulo_o_capitulo,
+            )
+
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="hu-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH funciones básicas",
+                source_file="aleh_vi_estatal.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="hu-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+        hu_pool = [_to_doc(c, 0.85) for c in hu_chunks] + estatal_stubs
+
+        sel_69 = store.rerank_and_select_by_territory(
+            candidates=hu_pool,
+            query="Trabajo como cocinero en un hotel en Jaca (Huesca) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuántas pagas extraordinarias anuales tengo, y qué importes corresponden en 2026 por plus de transporte, plus de puntualidad y productividad, y manutención?",
+            territorios=["huesca"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_69 = "\n".join(d.text for d in sel_69)
+        for val in ("1.298,39", "19.475,85", "3,72", "12,44", "22,90", "45,93"):
+            self.assertIn(val, txt_69)
+
+        sel_70 = store.rerank_and_select_by_territory(
+            candidates=hu_pool,
+            query="Soy camarero en un restaurante en Barbastro (Huesca) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuál es la jornada anual y el descanso semanal, cuántos días de vacaciones tengo, y cómo se retribuyen la nocturnidad y las horas extraordinarias?",
+            territorios=["huesca"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+        )
+        txt_70 = "\n".join(d.text for d in sel_70)
+        for val in ("1.298,39", "19.475,85", "1.790", "25 %", "65 por 100"):
+            self.assertIn(val, txt_70)
+
+    def test_huesca_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Huesca",
+            "Jaca",
+            "Barbastro",
+            "Monzón",
+            "Fraga",
+            "Sabiñánigo",
+            "Binéfar",
+            "Benasque",
+            "Formigal",
+            "Aínsa",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "huesca", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "huesca", msg=loc)
+
+        for ambig in ("Campo", "Hecho", "Fiscal", "Casa"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "huesca", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "huesca", msg=ambig)
+
+
 if __name__ == "__main__":
     unittest.main()

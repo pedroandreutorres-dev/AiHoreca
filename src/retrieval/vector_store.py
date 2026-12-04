@@ -1580,8 +1580,8 @@ class AiHorecaVectorStore:
         ),
         (
             "domingos_festivos",
-            r"(?i)domingos?\s+y\s+festivos?|plus(?:es)?\s+(?:de\s+|salarial\s+de\s+)?(?:domingos?|festivos?)",
-            "plus salarial de domingos plus salarial de festivos domingos y festivos",
+            r"(?i)domingos?\s+y\s+festivos?|plus(?:es)?\s+(?:de\s+|salarial\s+de\s+)?(?:domingos?|festivos?|puntualidad|productividad|asistencia)",
+            "plus salarial de domingos plus salarial de festivos plus salarial de productividad asistencia puntualidad domingos y festivos",
         ),
         (
             "ropa_trabajo",
@@ -2264,14 +2264,14 @@ class AiHorecaVectorStore:
             )
             asks_aux_concepts = bool(
                 re.search(
-                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|convenio|vestuario|ropa|nocturnidad|domingos?|festivos?)|mantenimiento\s+de\s+ropa|paga\s+de\s+octubre|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|herramientas|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
+                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturnidad|domingos?|festivos?)|mantenimiento\s+de\s+ropa|paga\s+de\s+octubre|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|herramientas|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
                     clean_intent_q,
                 )
             )
             asked_aux_stems = [
                 tok[:6].lower()
                 for tok in re.findall(
-                    r"(?i)(?:cultural|transporte|asistencia|convenio|vestuario|ropa|nocturn|manutenci|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
+                    r"(?i)(?:cultural|transporte|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturn|manutenci|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
                     clean_intent_q,
                 )
             ]
@@ -2369,6 +2369,10 @@ class AiHorecaVectorStore:
                     (
                         r"(?i)plus\s+(?:de\s+)?convenio",
                         r"(?i)plus\s+(?:de\s+)?convenio",
+                    ),
+                    (
+                        r"(?i)plus(?:es)?(?:\s+\w+){0,2}\s+(?:asistencia|puntualidad|productividad|domingos?)",
+                        r"(?i)puntualidad|productividad|asistencia",
                     ),
                 )
                 matched_specific_specs = [
