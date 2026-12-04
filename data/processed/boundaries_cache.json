@@ -728,5 +728,102 @@
       2026
     ],
     "justificacion": "BOP de Valladolid n.º 132 (14/07/2025), anuncio BOPVA-A-2025-02399, código REGCON 47000235011982: Acta de aprobación de acuerdos y corrección de errores de 25/06/2025 que subsana el Anexo II (Plus de Manutención, corrigiendo el importe anual de 2026 de 700,00 € a 600,00 €/año) e introduce el nuevo Anexo V de medidas planificadas para la igualdad y no discriminación LGTBI. Excluye resolución de pág. 1 mediante start_marker y usa force_gemini_pages=[4] para la tabla corregida del Anexo II."
+  },
+  "convenio_salamanca.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "salamanca",
+    "start_page": 2,
+    "end_page": 30,
+    "start_marker": "CONVENIO COLECTIVO PROVINCIAL",
+    "skip_pages": [
+      31,
+      32,
+      33,
+      34,
+      35
+    ],
+    "force_gemini_pages": [
+      8,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+    ],
+    "expected_years": [],
+    "justificacion": "BOP de Salamanca n.º 56 (22/03/2023), CVE BOP-SA-20230322-001, código REGCON 37000245011981: Convenio Colectivo Provincial de Hostelería de Salamanca 2020-2025. Excluye resolución inicial de pág. 1 y omite pág. 31-35 (tablas salariales caducadas 2023-2025 del Anexo III sustituidas por el acuerdo 2026). Usa force_gemini_pages=[8, 25..30] porque la tabla de períodos de prueba (Art. 18) y los Anexos I-II emplean tipografía con mapeo ToUnicode corrupto en el PDF original."
+  },
+  "convenio_salamanca_tablas_2026.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "salamanca",
+    "start_page": 1,
+    "end_page": 2,
+    "force_gemini_pages": [
+      2
+    ],
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOP de Salamanca n.º 44 (05/03/2026), CVE BOP-SA-20260305-002, código REGCON 37000245011981: Resolución de 27/02/2026 y Acuerdo parcial de 04/02/2026 (+2,9% IPC real de 2025 a cuenta para 2026) con tablas salariales y pluses provisionales de 2026. Usa force_gemini_pages=[2] porque la pág. 2 tiene fuentes con ToUnicode corrupto."
+  },
+  "convenio_burgos.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "burgos",
+    "start_page": 2,
+    "end_page": 32,
+    "start_marker": "CONVENIO COLECTIVO PARA LA INDUSTRIA",
+    "skip_pages": [
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+    ],
+    "force_gemini_pages": [
+      27
+    ],
+    "expected_years": [],
+    "justificacion": "BOP de Burgos n.º 68 (08/04/2024), CVE BOPBUR-2024-01704, código REGCON 09000345011982: Convenio Colectivo para la Industria de Hostelería de la Provincia de Burgos 2023-2026. Excluye resolución de pág. 1 y omite págs. 16-26 (tablas salariales caducadas 2023-2025 sustituidas por BOPBUR n.º 54/2026), conservando mediante force_gemini_pages=[27] el inicio del Art. 40.º Complemento personal al pie de pág. 27."
+  },
+  "convenio_burgos_modificacion_2025.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "modificacion",
+    "layout": "single_column",
+    "territorio": "burgos",
+    "start_page": 2,
+    "end_page": 2,
+    "start_marker": "ACTA DE LA COMISIÓN NEGOCIADORA",
+    "expected_years": [],
+    "justificacion": "BOP de Burgos n.º 54 (19/03/2025), CVE BOPBUR-2025-01251, código REGCON 09000345011982: Acta de 05/02/2025 por la que se modifica la redacción del artículo 43 del convenio (gastos de locomoción: 0,26 euros brutos/km incrementados anualmente con el IPC)."
+  },
+  "convenio_burgos_tablas_2026.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "burgos",
+    "start_page": 1,
+    "end_page": 4,
+    "force_gemini_pages": [
+      2,
+      3,
+      4
+    ],
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOP de Burgos n.º 54 (19/03/2026), CVE BOPBUR-2026-01173, código REGCON 09000345011982: Acuerdo de la Comisión Paritaria de 20/02/2026 por el que se aprueban las Tablas Salariales y otros conceptos retributivos para 2026 (Art. 41 Paga del sector, Art. 42 Plus de transporte, Art. 43 Gastos de locomoción). Usa force_gemini_pages=[2, 3, 4] debido al mapeo ToUnicode corrupto de las tablas."
   }
 }

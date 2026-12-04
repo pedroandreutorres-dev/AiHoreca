@@ -1406,7 +1406,7 @@ class AiHorecaVectorStore:
             body_head = doc.text.split("\n\n", 1)[-1][:350]
             return bool(
                 re.search(
-                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:clasificaci[óo]n|descripci[óo]n)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
+                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
                     f"{surface} {body_head}",
                 )
                 or (
@@ -2124,12 +2124,17 @@ class AiHorecaVectorStore:
         selected: list[RetrievedDocument] = []
         selected_ids: set[str] = set()
         stale_euro_ids: set[str] = set()
+        reserved_state_slots = (
+            (1 if any(d.capa_normativa == "aleh_estatal" for d in candidates) else 0)
+            + (1 if any(d.capa_normativa == "estatuto_trabajadores" for d in candidates) else 0)
+        )
+        active_budget = total_budget
 
         def _pick(predicate, limit: int, pool: Optional[list[RetrievedDocument]] = None) -> None:
             count = 0
             source_docs = pool if pool is not None else candidates
             for doc in source_docs:
-                if count >= limit or len(selected) >= total_budget:
+                if count >= limit or len(selected) >= active_budget:
                     break
                 if doc.chunk_id not in selected_ids and predicate(doc):
                     selected.append(doc)
@@ -2148,6 +2153,7 @@ class AiHorecaVectorStore:
             return terr_key in {"barcelona", "girona", "tarragona", "lleida"} and doc_t == "catalunya"
 
         def _select_for_territory(terr_key: str) -> None:
+            nonlocal active_budget
             terr_cands = [d for d in candidates if _belongs_to_territory(d, terr_key)]
             if not terr_cands:
                 return
@@ -2313,6 +2319,22 @@ class AiHorecaVectorStore:
 
             def _is_normative_text(doc: RetrievedDocument) -> bool:
                 return doc.tipo_contenido in ("articulo", "anexo_o_disposicion")
+
+            terr_budget = active_budget
+            needed_table_slots = (
+                (1 if prov_euro_tables else 0)
+                + (
+                    1
+                    if (
+                        has_separate_extra_pay_table
+                        or has_separate_concepts_table
+                        or has_separate_hours_extra_table
+                    )
+                    else 0
+                )
+            )
+            if needs_tables and needed_table_slots > 0:
+                active_budget = max(len(selected) + 1, terr_budget - needed_table_slots)
             if is_remuneration_query:
                 extra_pay_art_pat = r"(?i)gratificaci[óo]n(?:es|s)?\s+extraordinarias?|pagas?\s+extra(?:ordinaria)?s?"
                 specific_patterns: tuple[tuple[str, str], ...] = (
@@ -2391,6 +2413,14 @@ class AiHorecaVectorStore:
                     (
                         r"(?i)plus(?:es)?(?:\s+\w+){0,2}\s+(?:asistencia|puntualidad|productividad|domingos?)",
                         r"(?i)domingos?|puntualidad|productividad|asistencia",
+                    ),
+                    (
+                        r"(?i)paga\s+(?:del\s+sector|de\s+beneficios|de\s+octubre|de\s+septiembre)",
+                        r"(?i)paga\s+(?:del\s+sector|de\s+beneficios|de\s+octubre|de\s+septiembre)",
+                    ),
+                    (
+                        r"(?i)(?:gastos?\s+de\s+|plus\s+(?:de\s+)?)?locomoci[óo]n|kilometraje",
+                        r"(?i)locomoci[óo]n|kilometraje",
                     ),
                 )
                 matched_specific_specs = [
@@ -2503,6 +2533,34 @@ class AiHorecaVectorStore:
                                 )
                     if len(selected) > before_spec:
                         picked_doc = selected[-1]
+                        revision_file_re = re.compile(
+                            r"(?i)(?:_tablas|_revision|_modificacion|_paritaria)"
+                        )
+                        if not revision_file_re.search(picked_doc.source_file or ""):
+                            rev_cands = [
+                                (idx, d)
+                                for idx, d in enumerate(terr_cands)
+                                if d.chunk_id not in selected_ids
+                                and d.chunk_id not in stale_euro_ids
+                                and _is_normative_text(d)
+                                and revision_file_re.search(d.source_file or "")
+                                and not re.match(r"(?i)^pre[áa]mbulo\b", (d.articulo or "").strip())
+                                and (
+                                    bool(re.match(r"(?i)^art", (d.articulo or "").strip()))
+                                    or bool(
+                                        re.search(
+                                            r"(?i)\b\d{1,3}(?:\.\d{3})*,\d{2}\b|\b\d+(?:[.,]\d+)?\s*(?:€|euros?)",
+                                            d.text,
+                                        )
+                                    )
+                                )
+                                and re.search(art_pat, f"{d.titulo_o_capitulo} {d.articulo} {d.text}")
+                            ]
+                            if rev_cands:
+                                rev_cands.sort(
+                                    key=lambda item: (-(self._extract_chunk_year(item[1]) or 0), item[0])
+                                )
+                                _pick(lambda _d: True, 1, [d for _, d in rev_cands])
                         if (
                             picked_doc.tipo_contenido == "articulo"
                             and re.search(r"(?i)\banex[oa]s?\b", picked_doc.text)
@@ -2561,6 +2619,7 @@ class AiHorecaVectorStore:
                 max(0, effective_article_quota - _t_normative_count()),
                 terr_cands,
             )
+            active_budget = terr_budget
 
             if not needs_tables:
                 return
@@ -2794,13 +2853,28 @@ class AiHorecaVectorStore:
                         and self._is_classification_level_table(s, include_seniority_tables)
                     }
                     if selected_cls_sections:
-                        _pick(
-                            lambda d: self._is_classification_level_table(d, include_seniority_tables)
-                            and (d.titulo_o_capitulo.strip(), d.tipo_contenido) not in selected_cls_sections
-                            and self._matches_role_stem(d, role_stems),
-                            1,
-                            terr_cands,
+                        if target_tier is not None:
+                            _pick(
+                                lambda d: self._is_classification_level_table(d, include_seniority_tables)
+                                and (d.titulo_o_capitulo.strip(), d.tipo_contenido) not in selected_cls_sections
+                                and self._doc_matches_establishment_tier(d, target_tier[0], target_tier[1]),
+                                1,
+                                terr_cands,
+                            )
+                        cls_count_pre = sum(
+                            1
+                            for s in selected
+                            if _belongs_to_territory(s, terr_key)
+                            and self._is_classification_level_table(s, include_seniority_tables)
                         )
+                        if cls_count_pre < 2:
+                            _pick(
+                                lambda d: self._is_classification_level_table(d, include_seniority_tables)
+                                and (d.titulo_o_capitulo.strip(), d.tipo_contenido) not in selected_cls_sections
+                                and self._matches_role_stem(d, role_stems),
+                                1,
+                                terr_cands,
+                            )
                         cls_count = sum(
                             1
                             for s in selected
@@ -2950,12 +3024,33 @@ class AiHorecaVectorStore:
                 max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
             )
 
+            _has_area_tbl = bool(
+                area_pattern
+                and any(
+                    _belongs_to_territory(s, terr_key)
+                    and s.tipo_contenido == "tabla_salarial"
+                    and self._doc_matches_area(s, area_pattern)
+                    for s in selected
+                )
+            )
             _pick_with_period_preference(
                 lambda d: d.tipo_contenido == "tabla_salarial"
                 and (
-                    not self._is_auxiliary_concepts_table(d)
-                    or _t_euro_tbl_count() == 0
-                    or (asks_aux_concepts and _matches_asked_aux_terms(d))
+                    (
+                        not self._is_auxiliary_concepts_table(d)
+                        and (
+                            _t_euro_tbl_count() == 0
+                            or not _has_area_tbl
+                            or self._doc_matches_area(d, area_pattern)
+                        )
+                    )
+                    or (
+                        self._is_auxiliary_concepts_table(d)
+                        and (
+                            _t_euro_tbl_count() == 0
+                            or (asks_aux_concepts and _matches_asked_aux_terms(d))
+                        )
+                    )
                 ),
                 max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
             )
@@ -2995,8 +3090,13 @@ class AiHorecaVectorStore:
                     )
                 )
 
-        for terr_key in norm_territorios:
-            _select_for_territory(terr_key)
+        if norm_territorios:
+            active_budget = max(1, total_budget - reserved_state_slots)
+            try:
+                for terr_key in norm_territorios:
+                    _select_for_territory(terr_key)
+            finally:
+                active_budget = total_budget
 
         aleh_quota = 1 if (not needs_tables and len(norm_territorios) == 1) else QUOTA_ALEH_CHUNKS
         _pick(lambda d: d.capa_normativa == "aleh_estatal", 1)

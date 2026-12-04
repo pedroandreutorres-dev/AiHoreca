@@ -119,6 +119,13 @@ _BULLETIN_HEADER_NOISE = re.compile(
     r"_{10,}$|"
     r"n[úu]m\.?\s*\d+$|"
     r"n[úu]m(?:ero)?\.?\s*20[12]\d/\d+$|"
+    r"c\.?v\.?e\.?:\s*bop|"
+    r"[–—-]\s*\d+\s*[–—-]$|"
+    r"e$|"
+    r"burgos$|"
+    r"salamanca$|"
+    r"diputaci[óo]n\s+de\s+burgos$|"
+    r"bolet[íi]n\s+oficial\s+de\s+la\s+provincia\s+de\s+salamanca$|"
     r"\d{1,2}\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro)\s+\d{4}$"
     r").*$"
 )
