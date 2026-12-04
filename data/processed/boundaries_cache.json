@@ -664,5 +664,69 @@
       2027
     ],
     "justificacion": "BOP de Huesca n.º 199 (16/10/2026), anuncio 4562, CSV BOPH-2026-199020, código REGCON 22000175012004: Convenio Colectivo Provincial para las Industrias de Hostelería y Turismo de Huesca 2025, 2026 y 2027. Excluye la resolución de inscripción de pág. 1 mediante start_marker y conserva articulado completo (Arts. 1-46, DT 1ª, DF 1ª-5ª en págs. 2-26), Anexo I de clasificación profesional en dos columnas (págs. 27-29) y Anexo I de tablas salariales 2025, 2026 y 2027 en 6 subtablas horizontales de tres años (pág. 30). Incluye force_gemini_pages=[27, 28, 29, 30]."
+  },
+  "convenio_teruel.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "teruel",
+    "start_page": 13,
+    "end_page": 37,
+    "start_marker": "CONVENIO COLECTIVO LABORAL PARA EL SECTOR DE LA HOSTELERÍA",
+    "force_gemini_pages": [
+      36
+    ],
+    "expected_years": [
+      2024,
+      2025
+    ],
+    "justificacion": "BOP de Teruel n.º 203 (22/10/2026), anuncio Núm. 2026-3069, código REGCON 44000145011981: Convenio Colectivo Laboral para el Sector de la Hostelería de la Provincia de Teruel 2024-2025 (en ultraactividad en 2026 con cláusula de revisión en Art. 28). Comienza tras la resolución administrativa de pág. 12 mediante start_marker en pág. 13 (CONVENIO COLECTIVO LABORAL...) y termina en pág. 37 al cierre del Anexo III, excluyendo edictos ajenos previos (págs. 1-11) y posteriores (desde Núm. 2026-3054 en pág. 38). Incluye force_gemini_pages=[36] para estructurar limpiamente la clasificación de Grupos Profesionales y el Anexo I de Tablas Salariales 2024 y 2025."
+  },
+  "convenio_valladolid.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "valladolid",
+    "start_page": 2,
+    "end_page": 50,
+    "start_marker": "CONVENIO COLECTIVO DE HOSTELERÍA Y",
+    "skip_pages": [
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47
+    ],
+    "force_gemini_pages": [
+      3,
+      38,
+      48,
+      49,
+      50
+    ],
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOP de Valladolid n.º 247 (28/12/2021), anuncio BOPVA-A-2021-04983, código REGCON 47000235011982: Convenio Colectivo de Hostelería y Alojamientos Turísticos de la Provincia de Valladolid 2018-2026. Excluye resolución inicial de pág. 1 mediante start_marker y omite mediante skip_pages las págs. 39-47 (tablas salariales transitorias 2018-2025 ya superadas), conservando las Tablas Salariales Únicas convergidas para el año 2026 (págs. 48-49) y el Anexo IV (pág. 50). Incluye force_gemini_pages=[3, 38, 48, 49, 50]."
+  },
+  "convenio_valladolid_modificacion_2025.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "modificacion",
+    "layout": "single_column",
+    "territorio": "valladolid",
+    "start_page": 2,
+    "end_page": 14,
+    "start_marker": "ACTA DE APROBACIÓN DE ACUERDOS",
+    "force_gemini_pages": [
+      4
+    ],
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOP de Valladolid n.º 132 (14/07/2025), anuncio BOPVA-A-2025-02399, código REGCON 47000235011982: Acta de aprobación de acuerdos y corrección de errores de 25/06/2025 que subsana el Anexo II (Plus de Manutención, corrigiendo el importe anual de 2026 de 700,00 € a 600,00 €/año) e introduce el nuevo Anexo V de medidas planificadas para la igualdad y no discriminación LGTBI. Excluye resolución de pág. 1 mediante start_marker y usa force_gemini_pages=[4] para la tabla corregida del Anexo II."
   }
 }

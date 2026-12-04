@@ -739,11 +739,19 @@ class AiHorecaVectorStore:
         if ranges:
             return min(r[0] for r in ranges), max(r[1] for r in ranges)
 
+        pipe_lines = [line for line in body.splitlines() if "|" in line]
         pipe_header_years: list[int] = []
-        for line in body.splitlines()[:8]:
-            if "|" in line:
-                for ym in re.finditer(r"(?<!\d)(2\.?02[2-9])(?!\d|,\d)", line):
-                    pipe_header_years.append(int(ym.group(1).replace(".", "")))
+        for line in pipe_lines[:3]:
+            for ym in re.finditer(r"(?<!\d)(2\.?02[2-9])(?!\d|,\d)", line):
+                pipe_header_years.append(int(ym.group(1).replace(".", "")))
+        header_single_year = bool(
+            re.search(r"(?<!\d)2\.?02[2-9](?!\d|,\d)", header_surface)
+        )
+        if not header_single_year:
+            for line in pipe_lines:
+                if re.match(r"(?i)^\|\s*(?:a[ñn]os?\s*)?20[12]\d\b", line.strip()):
+                    for ym in re.finditer(r"(?<!\d)(2\.?02[2-9])(?!\d|,\d)", line):
+                        pipe_header_years.append(int(ym.group(1).replace(".", "")))
         if len(set(pipe_header_years)) >= 2:
             return date(min(pipe_header_years), 1, 1), date(max(pipe_header_years), 12, 31)
 
@@ -2269,9 +2277,11 @@ class AiHorecaVectorStore:
                 )
             )
             asked_aux_stems = [
-                tok[:6].lower()
+                "plus convenio"
+                if re.fullmatch(r"(?i)plus(?:\s+de)?\s+convenio", tok)
+                else tok[:6].lower()
                 for tok in re.findall(
-                    r"(?i)(?:cultural|transporte|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturn|manutenci|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
+                    r"(?i)(?:plus(?:\s+de)?\s+convenio|cultural|transporte|asistencia|puntualidad|productividad|vestuario|ropa|nocturn|manutenci|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
                     clean_intent_q,
                 )
             ]
@@ -2279,8 +2289,8 @@ class AiHorecaVectorStore:
             def _matches_asked_aux_terms(doc: RetrievedDocument) -> bool:
                 if not asked_aux_stems:
                     return True
-                low_txt = doc.text.lower()
-                return any(st in low_txt for st in asked_aux_stems)
+                body_low = doc.text.split("\n\n", 1)[-1].lower()
+                return any(st in body_low for st in asked_aux_stems)
 
             has_separate_concepts_table = bool(
                 is_remuneration_query
@@ -2347,16 +2357,24 @@ class AiHorecaVectorStore:
                         r"(?i)ropa\s+de\s+trabajo|uniform(?:e|idad)",
                     ),
                     (
-                        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte",
-                        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte",
+                        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria",
+                        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria",
+                    ),
+                    (
+                        r"(?i)paga\s+[úu]nica",
+                        r"(?i)paga\s+[úu]nica",
+                    ),
+                    (
+                        r"(?i)plus\s+(?:de\s+)?transporte",
+                        r"(?i)plus\s+(?:de\s+)?transporte",
                     ),
                     (
                         r"(?i)asuntos?\s+propios?",
                         r"(?i)asuntos?\s+propios?",
                     ),
                     (
-                        r"(?i)d[íi]a\s+festivo|festivo\s+abonable|fiestas?\s+abonables",
-                        r"(?i)fiestas?\s+abonables|festivos?",
+                        r"(?i)d[íi]a\s+festivo|festivo\s+abonable|fiestas?\s+abonables|domingos?\s+y\s+festivos?",
+                        r"(?i)domingos?\s+y\s+festivos?|fiestas?\s+abonables|festivos?",
                     ),
                     (
                         r"(?i)plus\s+(?:de\s+)?(?:desplazamiento|distancia)",
@@ -2372,7 +2390,7 @@ class AiHorecaVectorStore:
                     ),
                     (
                         r"(?i)plus(?:es)?(?:\s+\w+){0,2}\s+(?:asistencia|puntualidad|productividad|domingos?)",
-                        r"(?i)puntualidad|productividad|asistencia",
+                        r"(?i)domingos?|puntualidad|productividad|asistencia",
                     ),
                 )
                 matched_specific_specs = [
@@ -2436,13 +2454,14 @@ class AiHorecaVectorStore:
                             terr_cands,
                         )
                     if len(selected) == before_spec:
-                        already_in_selected_body = any(
-                            _belongs_to_territory(s, terr_key)
+                        matching_selected = [
+                            s
+                            for s in selected
+                            if _belongs_to_territory(s, terr_key)
                             and _is_normative_text(s)
                             and bool(re.search(art_pat, f"{s.articulo} {s.text}"))
-                            for s in selected
-                        )
-                        if not already_in_selected_body:
+                        ]
+                        if not matching_selected:
                             _pick(
                                 lambda d, p=art_pat: _is_normative_text(d)
                                 and bool(re.search(p, d.text))
@@ -2454,6 +2473,31 @@ class AiHorecaVectorStore:
                                 _pick(
                                     lambda d, p=art_pat: _is_normative_text(d)
                                     and bool(re.search(p, d.text)),
+                                    1,
+                                    terr_cands,
+                                )
+                        else:
+                            # Si el único match en contexto procede de una parte (Parte X/Y) de un mega-artículo
+                            # cuyo título no nombra la materia buscada, permitimos traer 1 parte hermana no seleccionada
+                            # que aporte reglas cuantitativas sobre esa misma materia (p. ej. 30 días de vacaciones en Parte 3/3).
+                            base_part_re = re.compile(r"\s*\(Parte\s+\d+/\d+\)\s*$")
+                            selected_split_bases = {
+                                base_part_re.sub("", s.articulo).strip()
+                                for s in matching_selected
+                                if base_part_re.search(s.articulo)
+                                and not re.search(art_pat, s.articulo)
+                            }
+                            if selected_split_bases and _t_normative_count() < effective_article_quota:
+                                _pick(
+                                    lambda d, p=art_pat, bases=selected_split_bases: _is_normative_text(d)
+                                    and base_part_re.sub("", d.articulo).strip() in bases
+                                    and bool(re.search(p, d.text))
+                                    and bool(
+                                        re.search(
+                                            r"(?i)\b\d+(?:[.,]\d+)?\s*(?:d[íi]as?|horas?|mes(?:es)?|a[ñn]os?|%|€)",
+                                            d.text,
+                                        )
+                                    ),
                                     1,
                                     terr_cands,
                                 )
@@ -2907,7 +2951,12 @@ class AiHorecaVectorStore:
             )
 
             _pick_with_period_preference(
-                lambda d: d.tipo_contenido == "tabla_salarial",
+                lambda d: d.tipo_contenido == "tabla_salarial"
+                and (
+                    not self._is_auxiliary_concepts_table(d)
+                    or _t_euro_tbl_count() == 0
+                    or (asks_aux_concepts and _matches_asked_aux_terms(d))
+                ),
                 max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
             )
 
