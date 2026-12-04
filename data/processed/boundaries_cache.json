@@ -825,5 +825,41 @@
       2026
     ],
     "justificacion": "BOP de Burgos n.º 54 (19/03/2026), CVE BOPBUR-2026-01173, código REGCON 09000345011982: Acuerdo de la Comisión Paritaria de 20/02/2026 por el que se aprueban las Tablas Salariales y otros conceptos retributivos para 2026 (Art. 41 Paga del sector, Art. 42 Plus de transporte, Art. 43 Gastos de locomoción). Usa force_gemini_pages=[2, 3, 4] debido al mapeo ToUnicode corrupto de las tablas."
+  },
+  "convenio_avila.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "avila",
+    "start_page": 2,
+    "end_page": 31,
+    "start_marker": "CONVENIO COLECTIVO PROVINCIAL DE TRABAJO",
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOP de Ávila n.º 158 (18/08/2026), Anuncio 1678/26, código REGCON 05000065011982: Convenio Colectivo Provincial para la Actividad de Hostelería de Ávila (vigencia 01/01/2026-31/12/2026), texto íntegro consolidado (Arts. 1-45, Disposiciones Adicionales 1ª-3ª y Anexo I: Tablas Salariales de Ávila del año 2026 en págs. 30-31), omitiendo pág. 1 de resolución administrativa."
+  },
+  "convenio_segovia.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "segovia",
+    "start_page": 5,
+    "end_page": 53,
+    "start_marker": "TEXTO DEL CONVENIO COLECTIVO DE TRABAJO DE ÁMBITO",
+    "skip_pages": [
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51
+    ],
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOP de Segovia n.º 29 (08/03/2023), código REGCON 40000195011982: Convenio Colectivo de Trabajo de Ámbito Provincial para las Industrias de Hostelería de Segovia (vigencia 2022-2026). Incluye texto articulado y anexos en págs. 5-43 y Tablas Salariales de Segovia Año 2026 (+2%, último año de vigencia) en págs. 52-53, omitiendo resolución inicial de págs. 1-4, tablas caducadas 2022-2025 de págs. 44-51 y anuncios posteriores desde pág. 54."
   }
 }

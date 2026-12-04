@@ -5770,5 +5770,264 @@ class TestBurgosIngestionAndRetrieval(unittest.TestCase):
             self.assertNotEqual(_canonicalize_llm_province(ambig), "burgos", msg=ambig)
 
 
+class TestAvilaIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para el convenio colectivo de Ávila (BOP 158/2026)."""
+
+    def test_avila_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        rep = validate_document(PROCESSED_DATA_DIR / "convenio_avila.md", strict=True)
+        self.assertTrue(rep.passed, msg=rep.model_dump_json(indent=2))
+        self.assertEqual(rep.error_count, 0)
+        self.assertEqual(rep.warning_count, 0)
+        self.assertEqual(rep.chunks_count, 78)
+        self.assertEqual(rep.pdf_decimals_count, 56)
+        self.assertEqual(rep.md_decimals_count, 56)
+
+    def test_avila_chunks_and_retriever_selection(self) -> None:
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        chunks = [c for c in chunk_all_processed_documents() if c.source_file == "convenio_avila.md"]
+        self.assertEqual(len(chunks), 78)
+
+        def _to_doc(chunk, score: float) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="av-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH áreas funcionales y grupos profesionales",
+                source_file="aleh_vi_base_2023.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="av-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+        av_pool = [
+            _to_doc(c, 0.25 if any(k in c.articulo for k in ("Preámbulo", "Articulo 1.", "Artículo 2.", "Artículo 3.")) else 0.85)
+            for c in chunks
+        ] + estatal_stubs
+
+        sel_81 = store.rerank_and_select_by_territory(
+            candidates=av_pool,
+            query="Trabajo como cocinero en un hotel en Arévalo (Ávila). En 2026, ¿cuál es mi salario base mensual y anual, cuántas pagas extraordinarias tengo al año y cuándo se abonan, qué importe corresponde por manutención en especie y cuál es la cuantía anual de cada cuatrienio de antigüedad?",
+            territorios=["avila"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_81 = "\n".join(d.text for d in sel_81)
+        for val in ("1.270,51", "17.787,14", "dos gratificaciones extraordinarias", "2,55", "301,23"):
+            self.assertIn(val, txt_81)
+
+        sel_82 = store.rerank_and_select_by_territory(
+            candidates=av_pool,
+            query="Soy camarero en un restaurante en Arenas de San Pedro (Ávila). En 2026, ¿qué salario base mensual y anual me corresponde, cuál es la jornada máxima anual, el descanso semanal y los días de vacaciones, y cómo se retribuyen las horas extraordinarias y el plus de nocturnidad?",
+            territorios=["avila"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_82 = "\n".join(d.text for d in sel_82)
+        for val in ("1.270,51", "17.787,14", "1.792", "día y medio", "treinta días naturales", "25%"):
+            self.assertIn(val, txt_82)
+
+        from src.graph.nodes import AiHorecaGraphNodes, LegalCitation, LegalSynthesisSchema
+
+        aud_rep = AiHorecaGraphNodes._audit_numerical_and_citation_fidelity(
+            LegalSynthesisSchema(
+                jerarquia_normativa_aplicada="Convenio Colectivo de Hostelería de Ávila",
+                respuesta_final_markdown=(
+                    "Según el Art. 23.º y el Anexo I (17.787,14 € / 1.792 horas), "
+                    "el valor mínimo de la hora ordinaria/extra es 9,93 € brutos/hora."
+                ),
+                citas_normativas=[
+                    LegalCitation(
+                        capa_normativa="convenio_provincial",
+                        norma="Convenio Ávila",
+                        articulo_o_tabla="Art. 23.º",
+                        extracto_clave="1.792 horas",
+                    )
+                ],
+            ),
+            sel_82,
+            user_query="hora extra",
+            expected_territorio="avila",
+        )
+        self.assertEqual(aud_rep.unverified_numbers, [], msg=aud_rep.model_dump())
+        self.assertTrue(aud_rep.passed, msg=aud_rep.model_dump())
+
+    def test_avila_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Ávila",
+            "Arévalo",
+            "Arenas de San Pedro",
+            "Las Navas del Marqués",
+            "Candeleda",
+            "Sotillo de la Adrada",
+            "El Tiemblo",
+            "Cebreros",
+            "El Barco de Ávila",
+            "Piedrahíta",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "avila", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "avila", msg=loc)
+
+        for ambig in ("Sotillo", "Casillas", "Burguillos", "Navas", "Arenas"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "avila", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "avila", msg=ambig)
+
+
+class TestSegoviaIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para el convenio colectivo de Segovia (BOP 29/2023)."""
+
+    def test_segovia_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        rep = validate_document(PROCESSED_DATA_DIR / "convenio_segovia.md", strict=True)
+        self.assertTrue(rep.passed, msg=rep.model_dump_json(indent=2))
+        self.assertEqual(rep.error_count, 0)
+        self.assertEqual(rep.warning_count, 0)
+        self.assertEqual(rep.chunks_count, 111)
+        self.assertEqual(rep.pdf_decimals_count, 55)
+        self.assertEqual(rep.md_decimals_count, 55)
+
+    def test_segovia_chunks_and_retriever_selection(self) -> None:
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        chunks = [c for c in chunk_all_processed_documents() if c.source_file == "convenio_segovia.md"]
+        self.assertEqual(len(chunks), 111)
+
+        def _to_doc(chunk, score: float) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="sg-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH áreas funcionales y grupos profesionales",
+                source_file="aleh_vi_base_2023.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="sg-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+        sg_pool = [
+            _to_doc(c, 0.25 if any(k in c.articulo for k in ("Preámbulo", "Artículo 1.", "Art. 2.", "Art. 3.")) else 0.85)
+            for c in chunks
+        ] + estatal_stubs
+
+        sel_79 = store.rerank_and_select_by_territory(
+            candidates=sg_pool,
+            query="Trabajo como cocinero en un hotel en Cuéllar (Segovia). En 2026, ¿cuál es mi salario base mensual y anual, cuántas pagas extraordinarias tengo al año y cuándo se abonan, qué importe mensual en metálico corresponde por manutención y alojamiento y cuánto importa la paga por cumplir 10 años de antigüedad?",
+            territorios=["segovia"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_79 = "\n".join(d.text for d in sel_79)
+        for val in ("1.274,58", "17.844,16", "15 de julio", "47 euros", "15 euros", "10 años"):
+            self.assertIn(val, txt_79)
+
+        sel_80 = store.rerank_and_select_by_territory(
+            candidates=sg_pool,
+            query="Soy camarero en un restaurante en El Espinar (Segovia). En 2026, ¿qué salario base mensual y anual me corresponde, cuál es la jornada anual máxima, el descanso semanal y los días de vacaciones, y cómo se retribuyen las horas extraordinarias y la nocturnidad?",
+            territorios=["segovia"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_80 = "\n".join(d.text for d in sel_80)
+        for val in ("1.274,58", "17.844,16", "1.792", "día y medio", "treinta y un días naturales", "75%", "25%"):
+            self.assertIn(val, txt_80)
+
+    def test_segovia_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Segovia",
+            "Cuéllar",
+            "El Espinar",
+            "Real Sitio de San Ildefonso",
+            "Palazuelos de Eresma",
+            "Cantalejo",
+            "Nava de la Asunción",
+            "Carbonero el Mayor",
+            "Riaza",
+            "Sepúlveda",
+            "Pedraza",
+            "Coca",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "segovia", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "segovia", msg=loc)
+
+        for ambig in ("San Rafael", "La Granja", "San Ildefonso", "Nava", "Sierra"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "segovia", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "segovia", msg=ambig)
+
+
 if __name__ == "__main__":
     unittest.main()

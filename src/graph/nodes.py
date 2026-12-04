@@ -797,6 +797,66 @@ _CANONICAL_PROVINCE_MAP: dict[str, str] = {
     "la antilla": "huelva",
     "punta del moral": "huelva",
     "isla canela": "huelva",
+    "avila": "avila",
+    "abulense": "avila",
+    "arevalo": "avila",
+    "arenas de san pedro": "avila",
+    "las navas del marques": "avila",
+    "candeleda": "avila",
+    "sotillo de la adrada": "avila",
+    "el tiemblo": "avila",
+    "cebreros": "avila",
+    "la adrada": "avila",
+    "el barco de avila": "avila",
+    "piedrahita": "avila",
+    "el hoyo de pinares": "avila",
+    "madrigal de las altas torres": "avila",
+    "piedralaves": "avila",
+    "navaluenga": "avila",
+    "casavieja": "avila",
+    "mombeltran": "avila",
+    "el barraco": "avila",
+    "fontiveros": "avila",
+    "hoyos del espino": "avila",
+    "navarredonda de gredos": "avila",
+    "san esteban del valle": "avila",
+    "guisando": "avila",
+    "lanzahita": "avila",
+    "pedro bernardo": "avila",
+    "mijares": "avila",
+    "mingorria": "avila",
+    "solosancho": "avila",
+    "segovia": "segovia",
+    "segoviano": "segovia",
+    "cuellar": "segovia",
+    "el espinar": "segovia",
+    "real sitio de san ildefonso": "segovia",
+    "la granja de san ildefonso": "segovia",
+    "palazuelos de eresma": "segovia",
+    "cantalejo": "segovia",
+    "nava de la asuncion": "segovia",
+    "carbonero el mayor": "segovia",
+    "riaza": "segovia",
+    "sepulveda": "segovia",
+    "pedraza": "segovia",
+    "coca": "segovia",
+    "turegano": "segovia",
+    "ayllon": "segovia",
+    "valverde del majano": "segovia",
+    "san cristobal de segovia": "segovia",
+    "hontanares de eresma": "segovia",
+    "villacastin": "segovia",
+    "boceguillas": "segovia",
+    "navas de oro": "segovia",
+    "cantimpalos": "segovia",
+    "navalmanzano": "segovia",
+    "santa maria la real de nieva": "segovia",
+    "torrecaballeros": "segovia",
+    "trescasas": "segovia",
+    "pradena": "segovia",
+    "otero de herreros": "segovia",
+    "la lastrilla": "segovia",
+    "aguilafuente": "segovia",
     "cataluna": "catalunya",
 }
 
@@ -2711,6 +2771,10 @@ class AiHorecaGraphNodes:
             cls._normalize_number_token(m.group(0))
             for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", combined_corpus)
         }
+        for tm in re.finditer(r"\b([1-9]\d{0,2})\.(\d{3})\b(?!,\d)", combined_corpus):
+            int_val = int(tm.group(1) + tm.group(2))
+            if not (2000 <= int_val <= 2035):
+                norm_corpus_numbers.add(str(int_val))
         norm_query_numbers = {
             cls._normalize_number_token(m.group(0))
             for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", user_query)
@@ -2793,6 +2857,11 @@ class AiHorecaGraphNodes:
                         auto_derived_floats.add(round(base_hour, 2))
                         for rec in surcharge_multipliers:
                             auto_derived_floats.add(round(base_hour * rec, 2))
+                    if c_val >= 8000.0:
+                        base_hour_direct = c_val / div_val
+                        auto_derived_floats.add(round(base_hour_direct, 2))
+                        for rec in surcharge_multipliers:
+                            auto_derived_floats.add(round(base_hour_direct * rec, 2))
                 for m_div in monthly_divisors_in_corpus:
                     base_month_hour = c_val / m_div
                     auto_derived_floats.add(round(base_month_hour, 2))

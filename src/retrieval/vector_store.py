@@ -1648,7 +1648,9 @@ class AiHorecaVectorStore:
             else bool(requiere_tablas_salariales)
         )
         fetch_tables = requiere_tablas_salariales is not False
-        include_seniority_tables = bool(re.search(r"(?i)antig[üu]edad|trienio", query))
+        include_seniority_tables = bool(
+            re.search(r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?", query)
+        )
         role_stems = self._build_role_stems(role_context)
 
         clean_q = self._clean_intent_query(
@@ -1674,6 +1676,8 @@ class AiHorecaVectorStore:
             topic_boosts.append("revisión salarial ipc comisión paritaria cláusula garantía paga única plus transporte")
         if re.search(r"(?i)jornada|xornada|vacaci[óo]n|descanso", boost_surface):
             topic_boosts.append("jornada anual xornada laboral vacaciones vacacións descanso semanal")
+        if re.search(r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?", boost_surface):
+            topic_boosts.append("antigüedad trienio cuatrienio quinquenio bienio años de servicio")
         if re.search(r"(?i)economato", boost_surface):
             topic_boosts.append("cooperativas de consumo ayuda de economato extrasalarial")
         if re.search(r"(?i)\bmanutenci[óo]n\b", boost_surface):
@@ -2081,7 +2085,12 @@ class AiHorecaVectorStore:
             if requiere_tablas_salariales is None
             else bool(requiere_tablas_salariales)
         )
-        include_seniority_tables = bool(re.search(r"(?i)antig[üu]edad|trienio", clean_intent_q))
+        include_seniority_tables = bool(
+            re.search(
+                r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
+                clean_intent_q,
+            )
+        )
         if requiere_tablas_salariales is False:
             needs_tables = False
         elif requiere_tablas_salariales is True:
@@ -2371,6 +2380,10 @@ class AiHorecaVectorStore:
                         r"(?i)manutenci[óo]n",
                     ),
                     (
+                        r"(?i)(?:manutenci[óo]n\s+y\s+alojamiento|(?:plus|complemento|suplemento|importe|compensaci[óo]n|por)\s+(?:de\s+|sustitutorio\s+de\s+)?alojamiento)",
+                        r"(?i)\balojamiento\b",
+                    ),
+                    (
                         r"(?i)(?:plus|complemento)(?:\s+\w+){0,2}\s+formaci[óo]n",
                         r"(?i)formaci[óo]n",
                     ),
@@ -2421,6 +2434,10 @@ class AiHorecaVectorStore:
                     (
                         r"(?i)(?:gastos?\s+de\s+|plus\s+(?:de\s+)?)?locomoci[óo]n|kilometraje",
                         r"(?i)locomoci[óo]n|kilometraje",
+                    ),
+                    (
+                        r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
+                        r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
                     ),
                 )
                 matched_specific_specs = [
