@@ -46,7 +46,12 @@ from src.ingestion.pdf_ingestor import (
     _page_has_complex_table,
 )
 from src.ingestion.schemas import DocumentManifestEntry
-from src.ingestion.validator import _extract_table_header_years, validate_corpus, validate_document
+from src.ingestion.validator import (
+    _check_monetary_row_label_parity,
+    _extract_table_header_years,
+    validate_corpus,
+    validate_document,
+)
 from src.retrieval.chunker import (
     _canonicalize_territory,
     chunk_all_processed_documents,
@@ -848,6 +853,55 @@ class TestValidatorDefectTraps(unittest.TestCase):
         )
         self.assertFalse(rep.passed)
         self.assertIn("TABLE_LABEL_PARITY_LOSS", {i.code for i in rep.issues})
+
+    def test_table_label_parity_filters_pymupdf_vertical_span_fusions(self) -> None:
+        """Verifica que la validación de etiquetas filtra tokens fusionados verticales de sort=True sin dejar de exigir etiquetas reales."""
+        from unittest.mock import patch
+
+        pdf_sorted = "\n".join(
+            [
+                "I JEFE/A DE RECEPCIÓN 1.332,08 19.981,19",
+                "II RECEPCIONISTA 1.268,96 19.034,45",
+                "II COCINERO/A 1.268,96 19.034,45",
+                "II CAMARERO/A 1.268,96 19.034,45",
+                "III AYUDANTE/ACOCINA O CATERINGDE 1.229,59 18.443,78",
+                "III AYUDANTE/ACAMARERODE 1.229,59 18.443,78",
+                "III ADMINISTRATIVO/AAYUDANTEA 1.232,42 18.486,24",
+                "IV AUXILIAR DE RESTAURACIÓN MODERNA 1.202,51 18.037,72",
+            ]
+        )
+        pdf_unsorted = "\n".join(
+            [
+                "JEFE/A DE RECEPCIÓN",
+                "RECEPCIONISTA",
+                "COCINERO/A",
+                "CAMARERO/A",
+                "AYUDANTE/A DE COCINA O CATERING",
+                "AYUDANTE/A DE CAMARERO",
+                "AYUDANTEA ADMINISTRATIVO/A",
+                "AUXILIAR DE RESTAURACIÓN MODERNA",
+            ]
+        )
+        md_clean = (
+            "## TABLAS SALARIALES 2026\n\n"
+            "| GR. | CARGO | Salario Mensual | Salario Anual 2026 |\n"
+            "|---|---|---|---|\n"
+            "| I | JEFE/A DE RECEPCIÓN | 1.332,08 | 19.981,19 |\n"
+            "| II | RECEPCIONISTA | 1.268,96 | 19.034,45 |\n"
+            "| II | COCINERO/A | 1.268,96 | 19.034,45 |\n"
+            "| II | CAMARERO/A | 1.268,96 | 19.034,45 |\n"
+            "| III | AYUDANTE/A DE COCINA O CATERING | 1.229,59 | 18.443,78 |\n"
+            "| III | AYUDANTE/A DE CAMARERO | 1.229,59 | 18.443,78 |\n"
+            "| III | AYUDANTEA ADMINISTRATIVO/A | 1.232,42 | 18.486,24 |\n"
+            "| IV | AUXILIAR DE RESTAURACIÓN MODERNA | 1.202,51 | 18.037,72 |\n"
+        )
+
+        with patch(
+            "src.ingestion.validator._extract_manifest_pdf_text",
+            side_effect=lambda _p, _e, sort=False: pdf_sorted if sort else pdf_unsorted,
+        ):
+            issues = _check_monetary_row_label_parity(md_clean, Path(__file__), None)
+        self.assertEqual(issues, [])
 
 
 class TestRetrievalSelectionLogic(unittest.TestCase):
@@ -4584,6 +4638,323 @@ class TestHuelvaIngestionAndRetrieval(unittest.TestCase):
         mock_stop = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="STOP")])
         self.assertTrue(_has_recitation_finish_reason(mock_recitation))
         self.assertFalse(_has_recitation_finish_reason(mock_stop))
+
+
+class TestCastellonIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para ingesta, validación, aliases y recuperación de Castellón."""
+
+    def test_castellon_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        base_report = validate_document(PROCESSED_DATA_DIR / "convenio_castellon.md", strict=True)
+        tablas_report = validate_document(
+            PROCESSED_DATA_DIR / "convenio_castellon_tablas_2026.md", strict=True
+        )
+        self.assertTrue(base_report.passed, msg=base_report.model_dump_json(indent=2))
+        self.assertEqual(base_report.error_count, 0)
+        self.assertEqual(base_report.warning_count, 0)
+        self.assertEqual(base_report.chunks_count, 99)
+
+        self.assertTrue(tablas_report.passed, msg=tablas_report.model_dump_json(indent=2))
+        self.assertEqual(tablas_report.error_count, 0)
+        self.assertEqual(tablas_report.warning_count, 0)
+        self.assertEqual(tablas_report.chunks_count, 23)
+        self.assertEqual(tablas_report.pdf_decimals_count, 1971)
+        self.assertEqual(tablas_report.md_decimals_count, 1971)
+
+    def test_castellon_chunks_and_retriever_flags_2026(self) -> None:
+        from src.retrieval.schemas import RetrievedDocument
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        cache = json.loads(BOUNDARIES_CACHE_PATH.read_text(encoding="utf-8"))
+        base_chunks = chunk_markdown_document(
+            PROCESSED_DATA_DIR / "convenio_castellon.md", boundaries_cache=cache
+        )
+        tablas_chunks = chunk_markdown_document(
+            PROCESSED_DATA_DIR / "convenio_castellon_tablas_2026.md", boundaries_cache=cache
+        )
+        self.assertTrue(all(c.territorio == "castellon" for c in base_chunks + tablas_chunks))
+
+        def _to_doc(chunk, score: float = 1.0) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        monetary_2026 = [
+            _to_doc(c)
+            for c in tablas_chunks
+            if AiHorecaVectorStore._is_monetary_table(_to_doc(c))
+        ]
+        self.assertGreaterEqual(len(monetary_2026), 15)
+        for doc in monetary_2026:
+            self.assertEqual(AiHorecaVectorStore._extract_chunk_year(doc), 2026, msg=doc.articulo)
+
+        all_2026_text = "\n".join(c.text for c in tablas_chunks)
+        for val in ("1.268,85", "19.032,82", "1.267,31", "19.009,68", "44,42", "42,30", "42,31", "25,67", "18,65", "10,23"):
+            self.assertIn(val, all_2026_text)
+
+        base_arts = {c.articulo for c in base_chunks}
+        for required_art in (
+            "ARTÍCULO 10. JORNADA SEMANAL.",
+            "ARTÍCULO 13. DESCANSO SEMANAL.",
+            "ARTÍCULO 16. VACACIONES.",
+            "ARTÍCULO 19. COMPLEMENTO NOCTURNO.",
+            "ARTÍCULO 20.º PAGAS EXTRAORDINARIAS. –",
+        ):
+            self.assertTrue(
+                any(a.startswith(required_art) for a in base_arts),
+                msg=f"No encontrado {required_art} en {sorted(base_arts)[:10]}",
+            )
+
+        # Simulación determinista CPU de recuperación multi-tema (GD_63 y GD_64)
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        aleh_stub = RetrievedDocument(
+            chunk_id="aleh_stub_cs",
+            score=0.5,
+            rerank_score=0.5,
+            text="VI ALEH áreas funcionales y grupos profesionales",
+            source_file="aleh_vi_base_2023.md",
+            capa_normativa="aleh_estatal",
+            territorio="estatal",
+            subsector="hosteleria",
+            norma_titulo="VI ALEH",
+            tipo_contenido="articulo",
+            articulo="Artículo 12. Grupos profesionales.",
+            titulo_o_capitulo="ALEH",
+        )
+        et_stub = RetrievedDocument(
+            chunk_id="et_stub_cs",
+            score=0.5,
+            rerank_score=0.5,
+            text="Estatuto de los Trabajadores jornada y salario",
+            source_file="estatuto_trabajadores_consolidado.md",
+            capa_normativa="estatuto_trabajadores",
+            territorio="estatal",
+            subsector="general",
+            norma_titulo="ET",
+            tipo_contenido="articulo",
+            articulo="Artículo 34. Jornada.",
+            titulo_o_capitulo="ET",
+        )
+        cs_pool = [_to_doc(c, 0.85) for c in (base_chunks + tablas_chunks)] + [aleh_stub, et_stub]
+
+        sel_63 = store.rerank_and_select_by_territory(
+            candidates=cs_pool,
+            query="Trabajo como cocinero en un hotel de 4 estrellas en Benicàssim (Castellón) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuántas pagas extraordinarias tengo al año y cuándo se abonan, y qué importes mensuales corresponden en 2026 por plus de transporte, manutención, plus de idiomas y ropa de trabajo?",
+            territorios=["castellon"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina)",
+        )
+        arts_63 = {d.articulo for d in sel_63}
+        txt_63 = "\n".join(d.text for d in sel_63)
+        self.assertIn("ARTÍCULO 20.º PAGAS EXTRAORDINARIAS. –", arts_63)
+        self.assertIn("ARTÍCULO 21. MANUTENCIÓN, PLUS DE TRANSPORTE, IDIOMAS Y ALOJAMIENTO. (Parte 1/2)", arts_63)
+        self.assertIn("ARTÍCULO 28. ROPA DE TRABAJO.", arts_63)
+        self.assertIn("CONCEPTOS RETRIBUTIVOS DEL CONVENIO (MENSUAL)", arts_63)
+        for val in ("1.268,85", "19.032,82", "44,42", "42,30", "42,31", "25,67"):
+            self.assertIn(val, txt_63)
+
+        sel_64 = store.rerank_and_select_by_territory(
+            candidates=cs_pool,
+            query="Soy camarero en un restaurante de 2 tenedores en Peñíscola (Castellón) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuál es la jornada anual máxima y el descanso semanal, cuántos días de vacaciones tengo, y cómo se retribuyen y a cuánto ascienden en 2026 el complemento nocturno y las horas extraordinarias?",
+            territorios=["castellon"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+        )
+        arts_64 = {d.articulo for d in sel_64}
+        txt_64 = "\n".join(d.text for d in sel_64)
+        self.assertIn("ARTÍCULO 13. DESCANSO SEMANAL.", arts_64)
+        self.assertIn("ARTÍCULO 19. COMPLEMENTO NOCTURNO.", arts_64)
+        self.assertTrue(any(a.startswith("ARTÍCULO 10. JORNADA SEMANAL.") for a in arts_64))
+        self.assertTrue(any(a.startswith("ARTÍCULO 14. HORAS EXTRAORDINARIAS.") for a in arts_64))
+        self.assertTrue(any(a.startswith("ARTÍCULO 16. VACACIONES.") for a in arts_64))
+        for val in ("1.267,31", "19.009,68", "1.784", "18,65", "10,23"):
+            self.assertIn(val, txt_64)
+
+    def test_castellon_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Castellón",
+            "Castellón de la Plana",
+            "Benicàssim",
+            "Peñíscola",
+            "Vila-real",
+            "Burriana",
+            "Vinaròs",
+            "Benicarló",
+            "Oropesa del Mar",
+            "Morella",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "castellon", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "castellon", msg=loc)
+
+        for ambig in ("Oropesa", "Altura", "Navajas", "San Jorge"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "castellon", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "castellon", msg=ambig)
+
+
+class TestLugoIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para ingesta, validación, aliases y recuperación de Lugo."""
+
+    def test_lugo_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        base_report = validate_document(PROCESSED_DATA_DIR / "convenio_lugo.md", strict=True)
+        tablas_report = validate_document(
+            PROCESSED_DATA_DIR / "convenio_lugo_tablas_2024.md", strict=True
+        )
+        self.assertTrue(base_report.passed, msg=base_report.model_dump_json(indent=2))
+        self.assertEqual(base_report.error_count, 0)
+        self.assertEqual(base_report.warning_count, 0)
+        self.assertEqual(base_report.chunks_count, 53)
+
+        self.assertTrue(tablas_report.passed, msg=tablas_report.model_dump_json(indent=2))
+        self.assertEqual(tablas_report.error_count, 0)
+        self.assertEqual(tablas_report.warning_count, 0)
+        self.assertEqual(tablas_report.chunks_count, 17)
+        self.assertEqual(tablas_report.pdf_decimals_count, 538)
+        self.assertEqual(tablas_report.md_decimals_count, 538)
+
+    def test_lugo_chunks_and_retriever_flags_2025(self) -> None:
+        from src.retrieval.schemas import RetrievedDocument
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        cache = json.loads(BOUNDARIES_CACHE_PATH.read_text(encoding="utf-8"))
+        base_chunks = chunk_markdown_document(
+            PROCESSED_DATA_DIR / "convenio_lugo.md", boundaries_cache=cache
+        )
+        tablas_chunks = chunk_markdown_document(
+            PROCESSED_DATA_DIR / "convenio_lugo_tablas_2024.md", boundaries_cache=cache
+        )
+        self.assertTrue(all(c.territorio == "lugo" for c in base_chunks + tablas_chunks))
+
+        def _to_doc(chunk, score: float = 1.0) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        monetary_tabs = [
+            _to_doc(c)
+            for c in tablas_chunks
+            if AiHorecaVectorStore._is_monetary_table(_to_doc(c))
+        ]
+        self.assertEqual(len(monetary_tabs), 16)
+        for doc in monetary_tabs:
+            self.assertEqual(AiHorecaVectorStore._extract_chunk_year(doc), 2025, msg=doc.articulo)
+
+        all_tables_text = "\n".join(c.text for c in tablas_chunks)
+        for val in ("1.196,83", "62,92", "1.194,10", "32,40"):
+            self.assertIn(val, all_tables_text)
+        self.assertIn("3 y 2 Tazas/1ª y 2ª (Sal Base)", all_tables_text)
+
+        base_text = "\n".join(c.text for c in base_chunks)
+        for expected_snippet in ("1.800 horas", "30 dias naturais", "25%", "Santa Marta"):
+            self.assertIn(expected_snippet, base_text)
+
+        # Simulación determinista CPU de recuperación multi-tema (GD_65 y GD_66)
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        aleh_stub = RetrievedDocument(
+            chunk_id="aleh_stub_lu",
+            score=0.5,
+            rerank_score=0.5,
+            text="VI ALEH áreas funcionales y grupos profesionales",
+            source_file="aleh_vi_base_2023.md",
+            capa_normativa="aleh_estatal",
+            territorio="estatal",
+            subsector="hosteleria",
+            norma_titulo="VI ALEH",
+            tipo_contenido="articulo",
+            articulo="Artículo 12. Grupos profesionales.",
+            titulo_o_capitulo="ALEH",
+        )
+        et_stub = RetrievedDocument(
+            chunk_id="et_stub_lu",
+            score=0.5,
+            rerank_score=0.5,
+            text="Estatuto de los Trabajadores jornada y salario",
+            source_file="estatuto_trabajadores_consolidado.md",
+            capa_normativa="estatuto_trabajadores",
+            territorio="estatal",
+            subsector="general",
+            norma_titulo="ET",
+            tipo_contenido="articulo",
+            articulo="Artículo 34. Jornada.",
+            titulo_o_capitulo="ET",
+        )
+        lu_pool = [_to_doc(c, 0.85) for c in (base_chunks + tablas_chunks)] + [aleh_stub, et_stub]
+
+        sel_65 = store.rerank_and_select_by_territory(
+            candidates=lu_pool,
+            query="Trabajo como cocinero en un hotel de 4 estrellas en Ribadeo (Lugo) en 2026. ¿Qué convenio se aplica, cuál es mi salario base mensual y plus de convenio vigentes, y cuántas pagas extraordinarias anuales tengo (incluyendo Santa Marta)?",
+            territorios=["lugo"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina)",
+        )
+        arts_65 = {d.articulo for d in sel_65}
+        txt_65 = "\n".join(d.text for d in sel_65)
+        self.assertIn("Personal de cocina", arts_65)
+        self.assertTrue(any(a.startswith("Art. 3º.-") for a in arts_65))
+        self.assertTrue(any(a.startswith("Art. 11º.-") for a in arts_65))
+        self.assertTrue(any(a.startswith("Art. 12º.-") for a in arts_65))
+        for val in ("1.196,83", "62,92", "Santa Marta"):
+            self.assertIn(val, txt_65)
+
+        sel_66 = store.rerank_and_select_by_territory(
+            candidates=lu_pool,
+            query="Soy camarero en un restaurante de 2 tenedores en Viveiro (Lugo). ¿Cuál es mi salario base mensual y plus de convenio vigentes, cuál es la jornada laboral anual y el descanso semanal, cuántos días de vacaciones me corresponden, y cómo se retribuyen el trabajo nocturno y los días festivos?",
+            territorios=["lugo"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+        )
+        arts_66 = {d.articulo for d in sel_66}
+        txt_66 = "\n".join(d.text for d in sel_66)
+        self.assertTrue(any(a.startswith("Art. 15º.-") for a in arts_66))
+        self.assertTrue(any(a.startswith("Art. 17º.-") for a in arts_66))
+        self.assertTrue(any(a.startswith("Art. 18º.-") for a in arts_66))
+        self.assertTrue(any(a.startswith("Art. 20º.-") for a in arts_66))
+        for val in ("1.194,10", "32,40", "1.800", "25%"):
+            self.assertIn(val, txt_66)
+
+    def test_lugo_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Lugo",
+            "Ribadeo",
+            "Viveiro",
+            "Vilalba",
+            "Monforte de Lemos",
+            "Burela",
+            "Foz",
+            "Chantada",
+            "Guitiriz",
+            "Mondoñedo",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "lugo", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "lugo", msg=loc)
+
+        for ambig in ("Monforte", "Villalba", "Vivero", "Sarria", "Pol", "Cervo"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "lugo", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "lugo", msg=ambig)
 
 
 if __name__ == "__main__":

@@ -543,5 +543,71 @@
       2027
     ],
     "justificacion": "BOP de Huelva n.º 138 (16/07/2024), Anuncio 260107, expediente 21/01/0088/2024, código REGCON 21000585011981 (CSV BOPxs24138TxsDuV9DHUjAA44=): Convenio Colectivo del Sector de Industrias de Hostelería de la Provincia de Huelva 2024-2027. Págs. 1-2 son resolución administrativa; desde pág. 3 (a partir del start_marker, omitiendo el índice inicial) hasta pág. 25 figura el texto articulado escaneado (Arts. 1-37, Disposiciones Adicionales 1ª-2ª), Anexo I (Tablas Generales 2024-2027), Anexo II (Clases A-D) y Anexo III (Tablas de clasificación profesional rotadas 90 grados en págs. 23-25)."
+  },
+  "convenio_castellon.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "castellon",
+    "start_page": 1,
+    "end_page": 44,
+    "start_marker": "ARTÍCULO PRELIMINAR. PARTES FIRMANTES.",
+    "skip_pages": [
+      29,
+      30,
+      31,
+      32,
+      33
+    ],
+    "justificacion": "BOP de Castellón n.º 112 (18/09/2025), anuncio 03917-2025, código REGCON 12000225011967: Convenio Colectivo de Trabajo para el Sector de Industrias de Hostelería de la Provincia de Castellón 2025-2028. Recorta la resolución administrativa inicial de pág. 1 con start_marker hasta ARTÍCULO PRELIMINAR. PARTES FIRMANTES., conserva el texto articulado íntegro (Arts. 1-56) y los protocolos Anexos III-IV (págs. 34-44), y omite con skip_pages las págs. 29-33 correspondientes al Anexo I (tablas salariales 2025) y Anexo II (horas extras/festivos/nocturnidad y conceptos económicos 2025) por haber sido sustituidos íntegra y expresamente por el BOP n.º 32 (14/03/2026)."
+  },
+  "convenio_castellon_tablas_2026.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "castellon",
+    "start_page": 2,
+    "end_page": 7,
+    "start_marker": "ACTA DE LA REUNIÓN DE LA COMISIÓN NEGOCIADORA",
+    "force_gemini_pages": [
+      5,
+      6,
+      7
+    ],
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOP de Castellón n.º 32 (14/03/2026), anuncio 00915-2026, código REGCON 12000225011967: Acta de la Comisión Negociadora de 23/01/2026 (págs. 2-4) sobre subsanación del error material del Art. 17 (IPC + 0,75%) y aprobación de las Tablas Salariales de Castellón 2026 (+3,5% salarial en págs. 5-6 y tabla de hora extra, festivos 8 h y nocturnidad 2026 junto con fórmulas de cálculo y conceptos retributivos Art. 21/22/25/29 en págs. 6-7). Incluye force_gemini_pages=[5, 6, 7] por las tablas multipágina de 17-22 columnas."
+  },
+  "convenio_lugo.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "lugo",
+    "start_page": 1,
+    "end_page": 12,
+    "start_marker": "CONVENIO COLECTIVO DE HOSTELERÍA",
+    "justificacion": "BOP de Lugo n.º 190 (20/08/2022), anuncio R. 2338, código REGCON 27000325011982: Convenio Colectivo de Hostelería de la Provincia de Lugo 2021-2024 (prorrogado tácitamente y en ultraactividad en 2025-2026 conforme ao Art. 3º). Comienza tras el start_marker en pág. 1 omitiendo la resolución administrativa inicial y finaliza en la pág. 12 al término de la Disposición Final Segunda, excluyendo las tablas salariales 2021-2024 de págs. 13-18 (sustituidas por las revisadas en BOP n.º 51 de 03/03/2025) y los edictos municipales posteriores."
+  },
+  "convenio_lugo_tablas_2024.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "lugo",
+    "start_page": 2,
+    "end_page": 7,
+    "end_marker": "AYUNTAMIENTOS",
+    "force_gemini_pages": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "expected_years": [
+      2025
+    ],
+    "justificacion": "BOP de Lugo n.º 51 (03/03/2025), anuncio R. 0538, edición oficial en castellano (03-03-2025 spa.pdf, paridad decimal 542/542 verificada contra la edición gallega 03-03-2025.pdf), código REGCON 27000325011982: Acta de la Comisión Negociadora de 19/02/2025 (pág. 2) y Tablas Salariales Revisadas 2024 con vigencia efectiva desde 01/01/2025 (págs. 2-7, Secciones Primera a Sexta hasta end_marker 'R. 0538', excluyendo edictos municipales posteriores desde Baleira). Usa force_gemini_pages=[2..7] para preservar las cabeceras jerárquicas (S. Base / P. Conv.) de cada categoría hotelera/restauración."
   }
 }

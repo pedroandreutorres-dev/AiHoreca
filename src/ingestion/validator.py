@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Iterable, Optional
@@ -440,6 +441,12 @@ def _check_decimal_parity(
 _ROW_LABEL_WORD_RE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{5,}")
 
 
+def _fold_ascii_lower(text: str) -> str:
+    """Normaliza a minúsculas eliminando diacríticos para comparar etiquetas con independencia de tildes."""
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def _check_monetary_row_label_parity(
     md_text: str,
     pdf_path: Optional[Path],
@@ -450,6 +457,11 @@ def _check_monetary_row_label_parity(
         return []
 
     raw_pdf_text = _extract_manifest_pdf_text(pdf_path, manifest_entry, sort=True)
+    # En tablas con celdas multilínea, PyMuPDF sort=True puede fusionar spans verticales
+    # de columna/barra ('AYUDANTE/ACOCINA' -> 'acocina'); filtramos contra el léxico natural.
+    unsorted_pdf_text = _extract_manifest_pdf_text(pdf_path, manifest_entry, sort=False)
+    natural_pdf_words = set(_ROW_LABEL_WORD_RE.findall(_fold_ascii_lower(unsorted_pdf_text)))
+
     pdf_labels: set[str] = set()
     for line in raw_pdf_text.splitlines():
         if len(line.strip()) > 360:
@@ -459,14 +471,15 @@ def _check_monetary_row_label_parity(
             prefix = line[: decs[0].start()]
             if len(prefix.strip()) > 200:
                 continue
-            for word in _ROW_LABEL_WORD_RE.findall(prefix.lower()):
-                pdf_labels.add(word)
+            for word in _ROW_LABEL_WORD_RE.findall(_fold_ascii_lower(prefix)):
+                if not natural_pdf_words or word in natural_pdf_words:
+                    pdf_labels.add(word)
 
     if len(pdf_labels) < 10:
         return []
 
-    md_lower = md_text.lower()
-    present = {w for w in pdf_labels if w in md_lower}
+    md_folded = _fold_ascii_lower(md_text)
+    present = {w for w in pdf_labels if w in md_folded}
     recall = len(present) / len(pdf_labels)
     if recall >= 0.90:
         return []

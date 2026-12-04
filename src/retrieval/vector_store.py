@@ -1129,7 +1129,7 @@ class AiHorecaVectorStore:
 
     _DOC_SUBSECTOR_INCLUDE: dict[str, re.Pattern[str]] = {
         "hospedaje": re.compile(
-            r"\b(?:hote(?:is|l(?:es)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|pousadas?|hospedaje|alojamiento|h\s*[1-5]\*)\b"
+            r"\b(?:hote(?:is|l(?:es)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|pousadas?|hospedaje|alojamiento|h\s*[1-5]\*|[1-5]\s+estrellas?)\b"
         ),
         "apartamentos": re.compile(
             r"\b(?:apartamento(?:s)?|aptos?|camping(?:s)?|vivienda\s+vacacional|hoteis\s+apartamentos)\b"
@@ -1541,7 +1541,7 @@ class AiHorecaVectorStore:
         (
             "nocturnidad",
             r"(?i)nocturn",
-            "nocturnidad nocturnidade jornada nocturna xornada nocturna horas nocturnas recargo",
+            "nocturnidad nocturnidade jornada nocturna xornada nocturna horas nocturnas trabajo nocturno traballo nocturno complemento nocturno recargo",
         ),
         (
             "jornada",
@@ -1661,7 +1661,7 @@ class AiHorecaVectorStore:
         if re.search(r"(?i)horas?\s+extra|divisor\s+anual", boost_surface):
             topic_boosts.append("horas extraordinarias horas extras valor hora normal divisor anual")
         if re.search(r"(?i)nocturn", boost_surface):
-            topic_boosts.append("jornada nocturna xornada nocturna horas nocturnas nocturnidad nocturnidade")
+            topic_boosts.append("jornada nocturna xornada nocturna horas nocturnas trabajo nocturno traballo nocturno complemento nocturno nocturnidad nocturnidade")
         if re.search(r"(?i)\bipc\b|revisi[óo]n\s+salarial|paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte", boost_surface):
             topic_boosts.append("revisión salarial ipc comisión paritaria cláusula garantía paga única plus transporte")
         if re.search(r"(?i)jornada|xornada|vacaci[óo]n|descanso", boost_surface):
@@ -2311,8 +2311,8 @@ class AiHorecaVectorStore:
                         r"(?i)horas?\s+extra(?:ordinaria)?s?",
                     ),
                     (
-                        r"(?i)nocturnidad(?:e)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|de\s+10\s+(?:da|de\s+la)\s+noite|12\s+(?:da|de\s+la)\s+noite",
-                        r"(?i)nocturnidad(?:e)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|de\s+10\s+(?:da|de\s+la)\s+noite|12\s+(?:da|de\s+la)\s+noite",
+                        r"(?i)nocturnidad(?:e)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?|de\s+10\s+(?:da|de\s+la)\s+noite|12\s+(?:da|de\s+la)\s+noite",
+                        r"(?i)nocturnidad(?:e)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?|de\s+10\s+(?:da|de\s+la)\s+noite|12\s+(?:da|de\s+la)\s+noite",
                     ),
                     (
                         r"(?i)vacaci[óo]n(?:es|s)",
@@ -2365,6 +2365,10 @@ class AiHorecaVectorStore:
                     (
                         r"(?i)(?:desgaste\s+de\s+)?herramientas",
                         r"(?i)herramientas",
+                    ),
+                    (
+                        r"(?i)plus\s+(?:de\s+)?convenio",
+                        r"(?i)plus\s+(?:de\s+)?convenio",
                     ),
                 )
                 matched_specific_specs = [
@@ -2837,6 +2841,22 @@ class AiHorecaVectorStore:
                             and self._is_monetary_table(d)
                             and hours_extra_tbl_re.search(f"{d.titulo_o_capitulo} {d.articulo}")
                             and self._doc_matches_establishment_subsector(d, target_subsector)
+                            and self._matches_role_stem(d, role_stems),
+                            1,
+                        )
+                if len(selected) == before_he and role_stems:
+                    _pick_with_period_preference(
+                        lambda d: d.tipo_contenido == "tabla_salarial"
+                        and self._is_monetary_table(d)
+                        and hours_extra_tbl_re.search(f"{d.titulo_o_capitulo} {d.articulo}")
+                        and self._matches_primary_role_stem(d, role_stems),
+                        1,
+                    )
+                    if len(selected) == before_he:
+                        _pick_with_period_preference(
+                            lambda d: d.tipo_contenido == "tabla_salarial"
+                            and self._is_monetary_table(d)
+                            and hours_extra_tbl_re.search(f"{d.titulo_o_capitulo} {d.articulo}")
                             and self._matches_role_stem(d, role_stems),
                             1,
                         )
