@@ -1603,8 +1603,18 @@ class AiHorecaVectorStore:
         ),
         (
             "festivos",
-            r"(?i)d[íi]a\s+festivo|festivo\s+abonable|fiestas?\s+abonables",
+            r"(?i)\b(?:d[íi]as?\s+)?festiv[oa]s?\b|fiestas?\s+abonables",
             "fiestas abonables y no recuperables día festivo trabajado compensación en metálico",
+        ),
+        (
+            "lgtbi",
+            r"(?i)\blgtbi\+?\b|diversidad\s+sexogen[ée]rica|igualdad\s+y\s+no\s+discriminaci[óo]n",
+            "medidas para la igualdad y no discriminación personas LGTBI protocolo acoso RD 1026/2024",
+        ),
+        (
+            "bocadillo",
+            r"(?i)\bbocadillo\b|pausa\s+(?:en\s+|de\s+)?(?:la\s+)?jornada",
+            "descanso de bocadillo veinte minutos trabajo efectivo distribución diaria jornada",
         ),
         (
             "desplazamiento",
@@ -2408,8 +2418,16 @@ class AiHorecaVectorStore:
                         r"(?i)asuntos?\s+propios?",
                     ),
                     (
-                        r"(?i)d[íi]a\s+festivo|festivo\s+abonable|fiestas?\s+abonables|domingos?\s+y\s+festivos?",
+                        r"(?i)\b(?:d[íi]as?\s+)?festiv[oa]s?\b|fiestas?\s+abonables|domingos?\s+y\s+festivos?",
                         r"(?i)domingos?\s+y\s+festivos?|fiestas?\s+abonables|festivos?",
+                    ),
+                    (
+                        r"(?i)\blgtbi\+?\b|rd\s*1026/2024",
+                        r"(?i)\blgtbi\+?\b|rd\s*1026/2024|diversidad\s+sexogen[ée]rica",
+                    ),
+                    (
+                        r"(?i)\bbocadillo\b|pausa\s+(?:en\s+|de\s+)?(?:la\s+)?jornada",
+                        r"(?i)distribuci[óo]n\s+(?:diaria|de\s+la\s+jornada)|\bbocadillo\b",
                     ),
                     (
                         r"(?i)plus\s+(?:de\s+)?(?:desplazamiento|distancia)",
@@ -2482,6 +2500,15 @@ class AiHorecaVectorStore:
                         _pick(
                             lambda d, p=art_pat: _is_normative_text(d)
                             and bool(re.search(p, d.articulo)),
+                            1,
+                            terr_cands,
+                        )
+                    if len(selected) == before_spec:
+                        _pick(
+                            lambda d, p=art_pat: _is_normative_text(d)
+                            and not re.search(r"(?i)ámbito|preámbulo|comisi[óo]n\s+paritaria|inaplicaci[óo]n", d.articulo)
+                            and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo)
+                            and bool(re.search(p, d.text.split("\n\n", 1)[-1])),
                             1,
                             terr_cands,
                         )

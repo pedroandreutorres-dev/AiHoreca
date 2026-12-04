@@ -6029,5 +6029,246 @@ class TestSegoviaIngestionAndRetrieval(unittest.TestCase):
             self.assertNotEqual(_canonicalize_llm_province(ambig), "segovia", msg=ambig)
 
 
+class TestZamoraIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para el convenio colectivo de Zamora (BOP 67/2022)."""
+
+    def test_zamora_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        rep = validate_document(PROCESSED_DATA_DIR / "convenio_zamora.md", strict=True)
+        self.assertTrue(rep.passed, msg=rep.model_dump_json(indent=2))
+        self.assertEqual(rep.error_count, 0)
+        self.assertEqual(rep.warning_count, 0)
+        self.assertEqual(rep.chunks_count, 56)
+        self.assertEqual(rep.pdf_decimals_count, 4)
+        self.assertEqual(rep.md_decimals_count, 52)
+
+    def test_zamora_chunks_and_retriever_selection(self) -> None:
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        chunks = [c for c in chunk_all_processed_documents() if c.source_file == "convenio_zamora.md"]
+        self.assertEqual(len(chunks), 56)
+
+        def _to_doc(chunk, score: float) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="za-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH áreas funcionales y grupos profesionales",
+                source_file="aleh_vi_base_2023.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="za-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+        za_pool = [
+            _to_doc(c, 0.25 if any(k in c.articulo for k in ("Preámbulo", "Artículo 1.", "Art. 2.", "Art. 3.")) else 0.85)
+            for c in chunks
+        ] + estatal_stubs
+
+        sel_83 = store.rerank_and_select_by_territory(
+            candidates=za_pool,
+            query="Trabajo como cocinero en un hotel en Benavente (Zamora). En 2026, ¿cuál es mi salario base mensual y anual, cuántas pagas extraordinarias tengo al año y cuándo se abonan, cómo se calcula la antigüedad para contratados desde agosto de 2014 y cómo funciona la manutención?",
+            territorios=["zamora"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_83 = "\n".join(d.text for d in sel_83)
+        for val in ("1.212,31", "16.972,34", "15 de Julio", "1 de agosto de 2014", "14,00 a 16,00"):
+            self.assertIn(val, txt_83)
+
+        sel_84 = store.rerank_and_select_by_territory(
+            candidates=za_pool,
+            query="Soy camarero en un restaurante en Puebla de Sanabria (Zamora). En 2026, ¿qué salario base mensual y anual me corresponde, cuál es la jornada laboral semanal, el descanso semanal, los días de vacaciones y asuntos propios para fijos, y cómo se compensan los festivos trabajados y la nocturnidad?",
+            territorios=["zamora"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_84 = "\n".join(d.text for d in sel_84)
+        for val in ("1.212,31", "16.972,34", "cuarenta", "día y medio", "34 días naturales", "3 días", "75 por", "25 por"):
+            self.assertIn(val, txt_84)
+
+    def test_zamora_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Zamora",
+            "Benavente",
+            "Morales del Vino",
+            "Villaralbo",
+            "Villalpando",
+            "Puebla de Sanabria",
+            "Fermoselle",
+            "Bermillo de Sayago",
+            "Alcañices",
+            "Fuentesaúco",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "zamora", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "zamora", msg=loc)
+
+        for ambig in ("Toro", "Morales", "Sanabria", "Vega", "Fuentes"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "zamora", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "zamora", msg=ambig)
+
+
+class TestPalenciaIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para el convenio colectivo de Palencia (BOP 6/2023 + BOP 32/2026)."""
+
+    def test_palencia_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        for fn, expected_chunks, expected_pdf_dec, expected_md_dec in (
+            ("convenio_palencia.md", 67, 10, 84),
+            ("convenio_palencia_modificacion_2026.md", 6, 21, 21),
+        ):
+            rep = validate_document(PROCESSED_DATA_DIR / fn, strict=True)
+            self.assertTrue(rep.passed, msg=f"{fn}: {rep.model_dump_json(indent=2)}")
+            self.assertEqual(rep.error_count, 0, msg=fn)
+            self.assertEqual(rep.warning_count, 0, msg=fn)
+            self.assertEqual(rep.chunks_count, expected_chunks, msg=fn)
+            self.assertEqual(rep.pdf_decimals_count, expected_pdf_dec, msg=fn)
+            self.assertEqual(rep.md_decimals_count, expected_md_dec, msg=fn)
+
+    def test_palencia_chunks_and_retriever_selection(self) -> None:
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        all_chunks = chunk_all_processed_documents()
+        pa_chunks = [
+            c
+            for c in all_chunks
+            if c.source_file in {"convenio_palencia.md", "convenio_palencia_modificacion_2026.md"}
+        ]
+        self.assertEqual(len(pa_chunks), 73)
+
+        def _to_doc(chunk, score: float) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="pa-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH áreas funcionales y grupos profesionales",
+                source_file="aleh_vi_base_2023.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="pa-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+        pa_pool = [
+            _to_doc(c, 0.25 if any(k in c.articulo for k in ("Preámbulo", "Artículo 1.", "Art. 2.", "Art. 3.")) else 0.85)
+            for c in pa_chunks
+        ] + estatal_stubs
+
+        sel_85 = store.rerank_and_select_by_territory(
+            candidates=pa_pool,
+            query="Trabajo como cocinero en un hotel en Aguilar de Campoo (Palencia). En 2026, ¿qué salario base mensual y anual me corresponde (y aplica distinción por categoría de establecimiento?), cuántas pagas extraordinarias hay y cuándo se pagan, cuánto es el plus de manutención en 2026 y qué plus compensatorio de formación existe?",
+            territorios=["palencia"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_85 = "\n".join(d.text for d in sel_85)
+        for val in ("1.385,21", "19.392,94", "15 de julio", "49,50", "25 euros"):
+            self.assertIn(val, txt_85)
+
+        sel_86 = store.rerank_and_select_by_territory(
+            candidates=pa_pool,
+            query="Soy camarero en un restaurante en Venta de Baños (Palencia). En 2026, ¿cuál es mi salario base mensual y anual, la jornada anual y semanal (incluyendo el descanso de bocadillo), los días de vacaciones, cómo se pagan los festivos no disfrutados y la nocturnidad, y si el convenio incorpora medidas LGTBI?",
+            territorios=["palencia"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_86 = "\n".join(d.text for d in sel_86)
+        for val in ("1.256,06", "17.584,87", "1.796 horas", "20 minutos", "treinta y un días", "85,00", "25%", "LGTBI"):
+            self.assertIn(val, txt_86)
+
+    def test_palencia_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Palencia",
+            "Aguilar de Campoo",
+            "Guardo",
+            "Venta de Baños",
+            "Villamuriel de Cerrato",
+            "Saldaña",
+            "Carrión de los Condes",
+            "Cervera de Pisuerga",
+            "Herrera de Pisuerga",
+            "Frómista",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "palencia", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "palencia", msg=loc)
+
+        for ambig in ("Dueñas", "Herrera", "Cervera", "Paredes", "Cisneros"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "palencia", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "palencia", msg=ambig)
+
+
 if __name__ == "__main__":
     unittest.main()
