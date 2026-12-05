@@ -936,5 +936,35 @@
     "start_marker": "CONVENIO O ACUERDO: HOSTELERÍA (INDUSTRIA)",
     "expected_years": [],
     "justificacion": "BOP de Palencia n.º 32 (16/03/2026), edicto 511, código REGCON 34000265011981: Acta de la Comisión Negociadora de 09/10/2025 por la que se incorpora la Disposición Final Decimotercera sobre medidas LGTBI (RD 1026/2024) y se subsanan categorías de las tablas 2025 al SMI de 1.184,00 euros/mes (págs. 12-15)."
+  },
+  "convenio_soria.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "soria",
+    "start_page": 1,
+    "end_page": 23,
+    "start_marker": "CONVENIO COLECTIVO DE TRABAJO PARA LAS INDUSTRIAS DE HOSTELERÍA",
+    "expected_years": [
+      2026,
+      2027,
+      2028,
+      2029
+    ],
+    "justificacion": "BOP de Soria n.º 105 (09/09/2026), edicto 1664, CVE BOPSO-105-09092026, código REGCON 42000085011981: Convenio Colectivo de Trabajo para las Industrias de Hostelería de la Provincia de Soria (vigencia 01/01/2026-31/12/2029). Texto articulado único para todo el sector, Disposición Transitoria Primera y tablas salariales 2026, 2027, 2028 (definitivas) y 2029 (provisionales) en págs. 17-23, sin modificaciones posteriores hasta 04/12/2026."
+  },
+  "convenio_toledo.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "toledo",
+    "start_page": 1,
+    "end_page": 24,
+    "start_marker": "CONVENIO COLECTIVO PROVINCIAL DE HOSTELERÍA DE TOLEDO",
+    "expected_years": [
+      2026,
+      2027
+    ],
+    "justificacion": "BOP de Toledo n.º 196 (13/10/2026), Anuncio 4579, código REGCON 45000235011981: Convenio Colectivo Provincial de Hostelería de Toledo 2026-2027 (articulado Arts. 1-62 con protocolo LGTBI RD 1026/2024 en Art. 62, Disposiciones Adicionales y Anexos I-VI incluyendo tabla única de puestos, grupos de establecimientos A-D, tablas S1 2026 en Anexo IV, S2 2026 en Anexo V y 2027 en Anexo VI), sin correcciones ni modificaciones posteriores hasta 04/12/2026."
   }
 }

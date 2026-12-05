@@ -811,16 +811,22 @@ class AiHorecaVectorStore:
                 if 0 < len(dedicated_tables) < len(win_docs):
                     win_docs = dedicated_tables
             if len(win_docs) > 1:
-                definitive = [
-                    d
-                    for d in win_docs
-                    if re.search(
-                        r"(?i)\bdefinitiv[ao]s\b",
-                        f"{d.titulo_o_capitulo} {d.articulo} {d.text[:300]}",
-                    )
-                ]
-                if 0 < len(definitive) < len(win_docs):
-                    win_docs = definitive
+                def _pick_definitive(group: list[RetrievedDocument]) -> list[RetrievedDocument]:
+                    if len(group) <= 1:
+                        return group
+                    definitive = [
+                        d
+                        for d in group
+                        if re.search(
+                            r"(?i)\bdefinitiv[ao]s\b",
+                            f"{d.titulo_o_capitulo} {d.articulo} {d.text[:300]}",
+                        )
+                    ]
+                    return definitive if 0 < len(definitive) < len(group) else group
+
+                aux_docs = [d for d in win_docs if cls._is_auxiliary_concepts_table(d)]
+                base_docs = [d for d in win_docs if not cls._is_auxiliary_concepts_table(d)]
+                win_docs = _pick_definitive(base_docs) + _pick_definitive(aux_docs)
             return {d.chunk_id for d in win_docs}
 
         if not explicit_years:
@@ -1364,7 +1370,7 @@ class AiHorecaVectorStore:
         surface = f"{doc.titulo_o_capitulo} {doc.articulo} {body_head}"
         return bool(
             re.search(
-                r"(?i)\b(?:otros\s+conceptos|outros\s+conceptos|conceptos\s+econ[óo]micos\s+no\s+incluidos|complementos\s+salariales\s+y\s+extrasalariales|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]os?\s+extraordinarios?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|manutenci[óo]n|seguro\s+colectivo)\b",
+                r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos\s+econ[óo]micos\s+no\s+incluidos|complementos\s+salariales\s+y\s+extrasalariales|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]os?\s+extraordinarios?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|vestuario|manutenci[óo]n|seguro\s+colectivo)\b",
                 surface,
             )
         )
@@ -1382,6 +1388,8 @@ class AiHorecaVectorStore:
             return False
         surface = f"{doc.titulo_o_capitulo} {doc.articulo}"
         if not include_seniority_tables and ("antigüedad" in surface.lower() or "antiguedad" in surface.lower()):
+            return False
+        if re.search(r"(?i)\bper[íi]odos?\s+de\s+prueba\b", surface):
             return False
         if doc.tipo_contenido == "tabla_salarial":
             return bool(

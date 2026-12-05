@@ -6270,5 +6270,309 @@ class TestPalenciaIngestionAndRetrieval(unittest.TestCase):
             self.assertNotEqual(_canonicalize_llm_province(ambig), "palencia", msg=ambig)
 
 
+class TestSoriaIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para el convenio colectivo de Soria 2026-2029 (BOP 105/2026)."""
+
+    def test_soria_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        rep = validate_document(PROCESSED_DATA_DIR / "convenio_soria.md", strict=True)
+        self.assertTrue(rep.passed, msg=f"convenio_soria.md: {rep.model_dump_json(indent=2)}")
+        self.assertEqual(rep.error_count, 0)
+        self.assertEqual(rep.warning_count, 0)
+        self.assertEqual(rep.chunks_count, 64)
+        self.assertEqual(rep.pdf_decimals_count, 238)
+        self.assertEqual(rep.md_decimals_count, 238)
+
+    def test_soria_chunks_and_retriever_selection(self) -> None:
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        all_chunks = chunk_all_processed_documents()
+        so_chunks = [c for c in all_chunks if c.source_file == "convenio_soria.md"]
+        self.assertEqual(len(so_chunks), 64)
+
+        so_full_text = "\n".join(c.text for c in so_chunks)
+        for val in ("1.298,44", "18.178,16", "39,24", "28,60"):
+            self.assertIn(val, so_full_text)
+
+        def _to_doc(chunk, score: float) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="so-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH áreas funcionales y grupos profesionales",
+                source_file="aleh_vi_base_2023.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="so-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+
+        q87 = "Trabajo como cocinero en un hotel en Almazán (Soria). En 2026, ¿qué salario base mensual y anual me corresponde, cuántas pagas extraordinarias hay y cuándo se abonan, cómo se calcula la antigüedad para contratados desde 2015, cuánto es la manutención en 2026 y qué plus compensatorio de formación existe?"
+        q87_targets = ("Artículo 12.", "Artículo 15.", "Artículo 16.", "Artículo 31.", "Artículo 39.")
+        so_pool_87 = [
+            _to_doc(
+                c,
+                0.25
+                if any(k in c.articulo for k in ("Preámbulo", "Artículo 1.", "Artículo 2.", "Artículo 3."))
+                else (0.90 if any(k in c.articulo for k in q87_targets) else 0.80),
+            )
+            for c in so_chunks
+        ] + estatal_stubs
+
+        sel_87 = store.rerank_and_select_by_territory(
+            candidates=so_pool_87,
+            query=q87,
+            territorios=["soria"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_87 = "\n".join(d.text for d in sel_87)
+        for val in ("1.298,44", "18.178,16", "1 de julio", "23 de diciembre", "39,24", "20 euros", "25%"):
+            self.assertIn(val, txt_87)
+
+        q88 = "Soy camarero en un restaurante en El Burgo de Osma (Soria). En 2026, ¿cuál es mi salario base mensual y anual, la jornada anual y semanal, el descanso semanal, los días de vacaciones, cómo se compensan los festivos trabajados, la nocturnidad y cuánto es la indemnización por ropa de trabajo en 2026?"
+        q88_targets = ("Artículo 6.", "Artículo 7.", "Artículo 8.", "Artículo 18.", "Artículo 27.", "ÁREA FUNCIONAL TERCERA")
+        so_pool_88 = [
+            _to_doc(
+                c,
+                0.25
+                if any(k in c.articulo for k in ("Preámbulo", "Artículo 1.", "Artículo 2.", "Artículo 3."))
+                else (0.90 if any(k in c.articulo for k in q88_targets) else 0.80),
+            )
+            for c in so_chunks
+        ] + estatal_stubs
+
+        sel_88 = store.rerank_and_select_by_territory(
+            candidates=so_pool_88,
+            query=q88,
+            territorios=["soria"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_88 = "\n".join(d.text for d in sel_88)
+        for val in ("1.298,44", "18.178,16", "1.780", "31 días", "25%", "28,60"):
+            self.assertIn(val, txt_88)
+
+    def test_soria_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Soria",
+            "Almazán",
+            "El Burgo de Osma",
+            "Ólvega",
+            "Ágreda",
+            "San Esteban de Gormaz",
+            "San Leonardo de Yagüe",
+            "Covaleda",
+            "Golmayo",
+            "Medinaceli",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "soria", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "soria", msg=loc)
+
+        for ambig in ("El Burgo", "San Esteban", "San Leonardo", "Arcos", "Berlanga"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "soria", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "soria", msg=ambig)
+
+
+class TestToledoIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para el convenio colectivo de Toledo 2026-2027 (BOP 196/2026)."""
+
+    def test_toledo_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        rep = validate_document(PROCESSED_DATA_DIR / "convenio_toledo.md", strict=True)
+        self.assertTrue(rep.passed, msg=f"convenio_toledo.md: {rep.model_dump_json(indent=2)}")
+        self.assertEqual(rep.error_count, 0)
+        self.assertEqual(rep.warning_count, 0)
+        self.assertEqual(rep.chunks_count, 96)
+        self.assertEqual(rep.pdf_decimals_count, 555)
+        self.assertEqual(rep.md_decimals_count, 555)
+
+    def test_toledo_chunks_and_retriever_selection(self) -> None:
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore, RetrievedDocument
+
+        all_chunks = chunk_all_processed_documents()
+        to_chunks = [c for c in all_chunks if c.source_file == "convenio_toledo.md"]
+        self.assertEqual(len(to_chunks), 96)
+
+        anexo_v_chunks = [c for c in to_chunks if "ANEXO V —" in c.titulo_o_capitulo]
+        self.assertTrue(anexo_v_chunks)
+        anexo_v_text = "\n".join(c.text for c in anexo_v_chunks)
+        for val in ("1.289,89", "1.278,74", "33,50", "4,18", "80,01", "8,77"):
+            self.assertIn(val, anexo_v_text)
+        for c in anexo_v_chunks:
+            self.assertNotIn("ANEXO IV", c.titulo_o_capitulo)
+            self.assertNotIn("ANEXO VI", c.titulo_o_capitulo)
+
+        def _to_doc(chunk, score: float) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=chunk.chunk_id,
+                score=score,
+                rerank_score=score,
+                text=chunk.text,
+                source_file=chunk.source_file,
+                capa_normativa=chunk.capa_normativa,
+                territorio=chunk.territorio,
+                subsector=chunk.subsector,
+                norma_titulo=chunk.norma_titulo,
+                tipo_contenido=chunk.tipo_contenido,
+                articulo=chunk.articulo,
+                titulo_o_capitulo=chunk.titulo_o_capitulo,
+            )
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        estatal_stubs = [
+            RetrievedDocument(
+                chunk_id="to-aleh-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH áreas funcionales y grupos profesionales",
+                source_file="aleh_vi_base_2023.md",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ALEH VI",
+                tipo_contenido="articulo",
+                articulo="Artículo 17.",
+                titulo_o_capitulo="ALEH",
+            ),
+            RetrievedDocument(
+                chunk_id="to-et-stub",
+                score=0.5,
+                rerank_score=0.5,
+                text="Estatuto de los Trabajadores jornada",
+                source_file="estatuto_trabajadores_consolidado.md",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                subsector="general",
+                norma_titulo="ET",
+                tipo_contenido="articulo",
+                articulo="Artículo 34. Jornada.",
+                titulo_o_capitulo="ET",
+            ),
+        ]
+
+        q89 = "Trabajo como cocinero en un hotel de 4 estrellas en Talavera de la Reina (Toledo). En el segundo semestre de 2026 (diciembre 2026), ¿qué grupo de establecimiento y nivel salarial me corresponde, cuál es mi salario base mensual, el plus convenio y el plus de transporte, cuántas pagas extraordinarias tengo y cómo funciona la manutención?"
+        to_pool_89 = [
+            _to_doc(
+                c,
+                0.25
+                if any(k in c.articulo for k in ("Preámbulo", "Artículo 1.", "Artículo 2.", "Artículo 3."))
+                else (
+                    0.90
+                    if any(
+                        k in c.articulo
+                        for k in ("Artículo 41.", "Artículo 42.", "Artículo 45.", "Artículo 47.")
+                    )
+                    else 0.85
+                ),
+            )
+            for c in to_chunks
+        ] + estatal_stubs
+
+        sel_89 = store.rerank_and_select_by_territory(
+            candidates=to_pool_89,
+            query=q89,
+            territorios=["toledo"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_89 = "\n".join(d.text for d in sel_89)
+        for val in ("1.289,89", "33,50", "4,18", "Hoteles de 4 estrellas", "Cocinero"):
+            self.assertIn(val, txt_89)
+
+        q90 = "Soy camarero en un restaurante de 2 tenedores en Illescas (Toledo). En diciembre de 2026, ¿qué grupo de establecimiento, nivel salarial y salario base mensual me corresponden, cuál es la jornada anual, cómo se compensan los festivos trabajados y la nocturnidad, y si el convenio incorpora protocolo LGTBI?"
+        to_pool_90 = [
+            _to_doc(
+                c,
+                0.25
+                if any(k in c.articulo for k in ("Preámbulo", "Artículo 1.", "Artículo 2.", "Artículo 3."))
+                else (
+                    0.90
+                    if any(
+                        k in c.articulo
+                        for k in (
+                            "Artículo 26.",
+                            "Artículo 32.",
+                            "Artículo 43.",
+                            "Artículo 62.",
+                        )
+                    )
+                    else 0.85
+                ),
+            )
+            for c in to_chunks
+        ] + estatal_stubs
+
+        sel_90 = store.rerank_and_select_by_territory(
+            candidates=to_pool_90,
+            query=q90,
+            territorios=["toledo"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_90 = "\n".join(d.text for d in sel_90)
+        for val in ("1.278,74", "1.788", "80,01", "8,77", "LGTBI", "Restaurantes de 3 y 2 tenedores"):
+            self.assertIn(val, txt_90)
+
+    def test_toledo_municipality_aliases(self) -> None:
+        from src.graph.nodes import _canonicalize_llm_province
+
+        for loc in (
+            "Toledo",
+            "Talavera de la Reina",
+            "Illescas",
+            "Seseña",
+            "Torrijos",
+            "Ocaña",
+            "Fuensalida",
+            "Sonseca",
+            "Quintanar de la Orden",
+            "Bargas",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "toledo", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "toledo", msg=loc)
+
+        for ambig in ("Quintanar", "Talavera", "Puebla", "Corral", "Mora"):
+            self.assertNotEqual(_canonicalize_territory(ambig), "toledo", msg=ambig)
+            self.assertNotEqual(_canonicalize_llm_province(ambig), "toledo", msg=ambig)
+
+
 if __name__ == "__main__":
     unittest.main()
