@@ -224,8 +224,7 @@
     ],
     "expected_years": [
       2025,
-      2026,
-      2027
+      2026
     ],
     "justificacion": "BOP de Santa Cruz de Tenerife n.º 108 (09/09/2026), REGCON 38000905011981: Acta de la Comisión Paritaria de 31/07/2026 (págs. 9-11, omitiendo pág. 8 de lista de asistentes) por la que se aplica la cláusula de revisión por IPC de Canarias (ISTAC 3,4%, diferencial +0,4%) a la Clasificación 3D Restauración y Ocio, junto con las tablas salariales definitivas revisadas 2025-2026 (págs. 12-13) y vigentes 2026-2027 con +3% (págs. 14-15)."
   },
@@ -660,8 +659,7 @@
     ],
     "expected_years": [
       2025,
-      2026,
-      2027
+      2026
     ],
     "justificacion": "BOP de Huesca n.º 199 (16/10/2026), anuncio 4562, CSV BOPH-2026-199020, código REGCON 22000175012004: Convenio Colectivo Provincial para las Industrias de Hostelería y Turismo de Huesca 2025, 2026 y 2027. Excluye la resolución de inscripción de pág. 1 mediante start_marker y conserva articulado completo (Arts. 1-46, DT 1ª, DF 1ª-5ª en págs. 2-26), Anexo I de clasificación profesional en dos columnas (págs. 27-29) y Anexo I de tablas salariales 2025, 2026 y 2027 en 6 subtablas horizontales de tres años (pág. 30). Incluye force_gemini_pages=[27, 28, 29, 30]."
   },
@@ -966,5 +964,74 @@
       2027
     ],
     "justificacion": "BOP de Toledo n.º 196 (13/10/2026), Anuncio 4579, código REGCON 45000235011981: Convenio Colectivo Provincial de Hostelería de Toledo 2026-2027 (articulado Arts. 1-62 con protocolo LGTBI RD 1026/2024 en Art. 62, Disposiciones Adicionales y Anexos I-VI incluyendo tabla única de puestos, grupos de establecimientos A-D, tablas S1 2026 en Anexo IV, S2 2026 en Anexo V y 2027 en Anexo VI), sin correcciones ni modificaciones posteriores hasta 04/12/2026."
+  },
+  "convenio_ciudad_real.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "ciudad_real",
+    "start_page": 1,
+    "end_page": 23,
+    "start_marker": "CONVENIO COLECTIVO DE LA HOSTELERÍA",
+    "expected_years": [
+      2025,
+      2026
+    ],
+    "justificacion": "BOP de Ciudad Real n.º 133 (15/07/2026), Anuncio 2289, CVE KtyW7nv/moLNHHf0UBk4, código REGCON 13000215011982: Convenio Colectivo de la Hostelería de la provincia de Ciudad Real 2025-2027 (texto articulado, Anexo I, Anexo II niveles salariales por área funcional y Anexo III tablas salariales 2025 definitiva y 2026 provisional +3,5%), sin modificaciones posteriores tras la subsanación BOP 157/2026 hasta 05/12/2026."
+  },
+  "convenio_ciudad_real_correccion_erratas.pdf": {
+    "doc_type": "correccion_erratas",
+    "doc_role": "erratas",
+    "layout": "single_column",
+    "territorio": "ciudad_real",
+    "start_page": 1,
+    "end_page": 2,
+    "expected_years": [],
+    "justificacion": "BOP de Ciudad Real n.º 157 (18/08/2026), Anuncio 2669, código REGCON 13000215011982: Corrección de error del artículo 39 (referencia al Anexo III de tablas salariales) del Convenio Colectivo de Hostelería de Ciudad Real 2025-2027."
+  },
+  "convenio_albacete.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "albacete",
+    "start_page": 1,
+    "end_page": 22,
+    "start_marker": "Convenio Colectivo de Hostelería de la provincia de Albacete",
+    "expected_years": [
+      2025
+    ],
+    "justificacion": "BOP de Albacete n.º 109 (19/09/2025), Edicto 18.975, código REGCON 02000285011981: Convenio Colectivo de Hostelería de la provincia de Albacete para el año 2025 (en ultraactividad plena en 2026 tras denuncia registrada el 06/12/2025 conforme al Art. 4; Arts. 1-70, Anexo I categorías y niveles, Anexo II grupos A y B, Anexo III tablas S1/S2 2025 y Anexo IV Protocolo LGTBI)."
+  },
+  "convenio_albacete_errata_1_2025.pdf": {
+    "doc_type": "correccion_erratas",
+    "doc_role": "erratas",
+    "layout": "single_column",
+    "territorio": "albacete",
+    "start_page": 1,
+    "end_page": 1,
+    "expected_years": [],
+    "justificacion": "BOP de Albacete n.º 121 (17/10/2025), Edicto 21.010, código REGCON 02000285011981: Rectificación del nivel retributivo de Ayudante Equipo Catering (de IV a V) en el Anexo I del Convenio Colectivo de Hostelería de Albacete."
+  },
+  "convenio_albacete_errata_2_2025.pdf": {
+    "doc_type": "correccion_erratas",
+    "doc_role": "erratas",
+    "layout": "single_column",
+    "territorio": "albacete",
+    "start_page": 1,
+    "end_page": 1,
+    "expected_years": [],
+    "justificacion": "BOP de Albacete n.º 143 (10/12/2025), Edicto 25.834, código REGCON 02000285011981: Rectificación de los niveles retributivos de Telefonista y Camarero/a de Pisos (de IV a V) en el Anexo I del Convenio Colectivo de Hostelería de Albacete."
+  },
+  "convenio_albacete_tablas_2025.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "albacete",
+    "start_page": 1,
+    "end_page": 2,
+    "expected_years": [
+      2025
+    ],
+    "justificacion": "BOP de Albacete n.º 38 (30/03/2026), Edicto 6.450, código REGCON 02000285011981 (Exp. 02/01/0017/2026): Tabla salarial definitiva para el período 01/07/2025-31/12/2025 (+0,15% adicional sobre provisionales tras cierre IPC diciembre 2025 al 2,9%, aplicable en 2026 por ultraactividad)."
   }
 }

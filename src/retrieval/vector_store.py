@@ -1411,7 +1411,16 @@ class AiHorecaVectorStore:
                 )
             )
         if doc.tipo_contenido == "anexo_o_disposicion":
-            body_head = doc.text.split("\n\n", 1)[-1][:350]
+            body_text = doc.text.split("\n\n", 1)[-1]
+            body_head = body_text[:350]
+            has_cls_items = "|" in body_text or bool(
+                re.search(
+                    r"(?i)\b(?:cociner|camarer|recepcionist|ayudante|gobernant|estrellas?|tenedores?|llaves?|campings?|hostales?|pensiones?|casas\s+rurales|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivel\s+(?:[ivx]+|[1-6]))\b",
+                    body_text,
+                )
+            )
+            if not has_cls_items:
+                return False
             return bool(
                 re.search(
                     r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
