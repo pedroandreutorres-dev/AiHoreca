@@ -151,6 +151,7 @@ _BULLETIN_HEADER_NOISE = re.compile(
     r"n[úu]m\.?\s*\d+\s+.*?\bp[áa]g\.?\s*\d+$|"
     r"b\.?\s*o\.?\s*p\.?\s+de\s+guadalajara,?\s+n\.?[º°o]\.?\s*\d+\s+fecha:|"
     r"bolet[íi]n\s+oficial\s+de\s+la\s+provincia\s+de\s+guadalajara$|"
+    r"diario\s+oficial\s+de\s+extremadura$|"
     r"sede\s+electr[óo]nica:\s*https://boletin\.dguadalajara\.es\b|"
     r"cod\.?\s*verificaci[óo]n:\s*[0-9a-f]{24,64}$|"
     r"bop$|"

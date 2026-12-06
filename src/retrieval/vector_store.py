@@ -1370,7 +1370,7 @@ class AiHorecaVectorStore:
         surface = f"{doc.titulo_o_capitulo} {doc.articulo} {body_head}"
         return bool(
             re.search(
-                r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos\s+econ[óo]micos\s+no\s+incluidos|complementos\s+salariales\s+y\s+extrasalariales|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]os?\s+extraordinarios?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|vestuario|manutenci[óo]n|seguro\s+colectivo)\b",
+                r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos\s+econ[óo]micos\s+(?:no\s+incluidos|adicionales)|complementos\s+salariales\s+y\s+extrasalariales|pluses\s+salariales\s+y\s+extrasalariales|tabla\s+de\s+pluses|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]os?\s+extraordinarios?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|vestuario|manutenci[óo]n|seguro\s+colectivo)\b",
                 surface,
             )
         )
@@ -2330,7 +2330,7 @@ class AiHorecaVectorStore:
             )
             asks_aux_concepts = bool(
                 re.search(
-                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturnidad|domingos?|festivos?|formaci[óo]n|calzado|idiomas?)|complemento\s+(?:lineal(?:\s+de(?:l)?\s+convenio)?|de\s+(?:calzado|formaci[óo]n))|mantenimiento\s+de\s+ropa|limpieza\s+de\s+uniformes?|compensaci[óo]n\s+(?:en\s+met[áa]lico\s+)?de\s+ropa|paga\s+de\s+octubre|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|calzado|herramientas|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
+                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturnidad|nocturno|domingos?|festivos?|formaci[óo]n|calzado|idiomas?)|plus\s+nocturno|horas?\s+nocturnas?|salario\s+en\s+especie|complemento\s+(?:lineal(?:\s+de(?:l)?\s+convenio)?|de\s+(?:calzado|formaci[óo]n))|mantenimiento\s+de\s+ropa|limpieza\s+de\s+uniformes?|compensaci[óo]n\s+(?:en\s+met[áa]lico\s+)?de\s+ropa|paga\s+de\s+octubre|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|calzado|herramientas|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
                     clean_intent_q,
                 )
             )
@@ -2343,7 +2343,7 @@ class AiHorecaVectorStore:
                     else tok[:6].lower()
                 )
                 for tok in re.findall(
-                    r"(?i)(?:complemento\s+lineal(?:\s+de(?:l)?\s+convenio)?|plus(?:\s+de)?\s+convenio|cultural|transporte|asistencia|puntualidad|productividad|vestuario|ropa|nocturn|manutenci|calzad|uniform|formaci|idioma|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
+                    r"(?i)(?:complemento\s+lineal(?:\s+de(?:l)?\s+convenio)?|plus(?:\s+de)?\s+convenio|cultural|transporte|asistencia|puntualidad|productividad|vestuario|ropa|nocturn|manutenci|especie|calzad|uniform|formaci|idioma|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
                     clean_intent_q,
                 )
             ]
@@ -2500,6 +2500,18 @@ class AiHorecaVectorStore:
                     (
                         r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
                         r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
+                    ),
+                    (
+                        r"(?i)plus(?:es)?\s+(?:[úu]nico\s+)?extrasalarial(?:es)?",
+                        r"(?i)plus(?:\s+[úu]nico)?\s+extrasalarial|percepciones?\s+extrasalariales?",
+                    ),
+                    (
+                        r"(?i)movilidad\s+sostenible|ley\s+9/2025",
+                        r"(?i)movilidad\s+sostenible",
+                    ),
+                    (
+                        r"(?i)\bsmi\b|salario\s+m[íi]nimo\s+interprofesional",
+                        r"(?i)\bsmi\b|salario\s+m[íi]nimo|garant[íi]a\s+smi",
                     ),
                 )
                 matched_specific_specs = [

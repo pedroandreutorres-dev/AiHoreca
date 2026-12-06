@@ -1071,5 +1071,55 @@
       2026
     ],
     "justificacion": "BOP de Guadalajara n.º 34 (19/02/2026), Anuncio 462, código REGCON 19000155011981: Acta de la Comisión Negociadora de 05/02/2026 con Tablas Salariales Definitivas del 2025 (actualizadas por IPC, subsumiendo el Anuncio 2366 de 04/08/2025) y Tablas Salariales Provisionales del 2026 (Anexo I-A y I-B y complementos Art. 24/28), sin inscripciones ni erratas posteriores hasta 06/12/2026."
+  },
+  "convenio_badajoz.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "badajoz",
+    "start_page": 1,
+    "end_page": 37,
+    "skip_pages": [
+      38
+    ],
+    "start_marker": "CONVENIO COLECTIVO PROVINCIAL DE HOSTELERÍA",
+    "expected_years": [],
+    "justificacion": "DOE n.º 17 (27/01/2025), págs. 5438-5475, Resolución de 13/01/2025 (2025060132), código REGCON 06000295011981: Convenio Colectivo Provincial de Hostelería de Badajoz 2024-2026 (texto completo y Anexo de correspondencias ALEH). Se omite la pág. 38 (tabla salarial inicial 2024 sustituida por DOE n.º 95 de 20/05/2026)."
+  },
+  "convenio_badajoz_tablas_2026.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "badajoz",
+    "start_page": 1,
+    "end_page": 6,
+    "force_gemini_pages": [
+      4,
+      5,
+      6
+    ],
+    "expected_years": [
+      2025,
+      2026
+    ],
+    "justificacion": "DOE n.º 95 (20/05/2026), págs. 21784-21789, Resolución de 08/05/2026 (2026061210), código REGCON 06000295011981 (Exp. 06/01/0033/2026): Acta de 24/03/2026 con Tablas Salariales Definitivas 2025 (+2,9% IPC), Provisionales 2026 (+2,35%), Tabla de Pluses actualizada y Disposición Adicional Tercera de garantía hasta el SMI vigente, sin erratas ni modificaciones posteriores hasta 06/12/2026."
+  },
+  "convenio_caceres.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "caceres",
+    "start_page": 1,
+    "end_page": 37,
+    "force_gemini_pages": [
+      35,
+      36,
+      37
+    ],
+    "expected_years": [
+      2026,
+      2027
+    ],
+    "justificacion": "DOE n.º 152 (07/08/2026), págs. 34824-34860, Resolución de 29/07/2026 (2026062040), código REGCON 10000155011982 (Exp. 10/01/0059/2026): Convenio Colectivo Provincial de Hostelería de Cáceres 2026-2028 (texto completo Arts. 1-41 incl. medidas LGTBI RD 1026/2024 y movilidad sostenible, Disposición Adicional Primera SMI, Anexo I correspondencias y Clasificación de Categorías, y Anexo II Tablas Salariales Definitivas 2026 y Provisionales 2027), sin modificaciones ni erratas posteriores hasta 06/12/2026."
   }
 }
