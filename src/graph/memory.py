@@ -400,9 +400,7 @@ class SessionMemoryStore:
                 "[INTERACCION_SIN_CONSULTA_BBDD] Invitó al usuario a plantear una consulta laboral concreta de hostelería."
             )
         elif route == "ask_clarification":
-            if state.get("es_comparativa_global"):
-                requested_slot = "selección de provincias para comparativa interprovincial"
-            elif not new_territorio and not new_cat_aleh:
+            if not new_territorio and not new_cat_aleh:
                 requested_slot = "provincia y puesto de trabajo"
             elif new_territorio and not new_cat_aleh:
                 requested_slot = "puesto de trabajo"

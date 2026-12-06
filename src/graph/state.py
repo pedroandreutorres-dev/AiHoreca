@@ -298,6 +298,43 @@ class LegalSynthesisSchema(BaseModel):
     )
 
 
+class TerritoryComparisonRow(BaseModel):
+    """Fila estructurada verificable de una comparativa interprovincial para síntesis Map-Reduce sin tope."""
+
+    territorio: str = Field(
+        description="Clave canónica del territorio o nombre del convenio comparado (ej. 'madrid', 'leon')."
+    )
+    norma: str = Field(
+        description="Nombre oficial abreviado del convenio o norma aplicada (ej. 'Convenio de Hostelería de Madrid')."
+    )
+    articulo_o_tabla: str = Field(
+        description="Artículo, disposición o anexo/tabla exacta citada (ej. 'Art. 24, Anexo I - Tablas 2026')."
+    )
+    resumen_regla_o_calculo: str = Field(
+        description=(
+            "Síntesis concisa de la regla, fórmula, recargo o importe en € / €/hora bruto extraído literalmente "
+            "de los fragmentos del territorio (con matices clave o categorías aplicables)."
+        )
+    )
+    cifras_clave: list[str] = Field(
+        default_factory=list,
+        description="Cifras literales clave (€, %, días, horas) extraídas directamente de los fragmentos del territorio.",
+    )
+    calculos_derivados: list[DerivedCalculation] = Field(
+        default_factory=list,
+        description="Cálculos aritméticos trazables realizados para este territorio con su fórmula y operandos base.",
+    )
+
+
+class BatchComparisonExtractionSchema(BaseModel):
+    """Esquema estructurado ligero para fase Map de lotes en comparativas masivas interprovinciales."""
+
+    filas: list[TerritoryComparisonRow] = Field(
+        default_factory=list,
+        description="Lista de filas comparativas verificadas, una por cada territorio incluido en el lote.",
+    )
+
+
 class AuditReport(BaseModel):
     """Resultado determinista del Guardrail de Salida (Nodo 5)."""
 

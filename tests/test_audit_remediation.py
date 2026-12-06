@@ -18,10 +18,21 @@ from src.graph.memory import SessionMemoryStore
 from src.graph.nodes import (
     _MODEL_COOLDOWN_UNTIL,
     _NOT_FOUND_COOLDOWN_SECONDS,
+    ALL_TERRITORIES_SENTINEL,
+    MASSIVE_COMPARISON_BATCH_THRESHOLD,
     AiHorecaGraphNodes,
     _call_structured_llm,
+    _canonical_indexed_territories,
+    _collapse_multiprovincial_territories,
 )
-from src.graph.state import LegalGraphState, QueryAnalysisSchema, SessionContextSlots
+from src.graph.state import (
+    BatchComparisonExtractionSchema,
+    LegalGraphState,
+    QueryAnalysisSchema,
+    SessionContextSlots,
+    TerritoryComparisonRow,
+)
+from src.retrieval.schemas import RetrievedDocument
 
 
 class TestAuditRemediation(unittest.TestCase):
@@ -92,39 +103,76 @@ class TestAuditRemediation(unittest.TestCase):
     # Punto 1: Comparativas globales e indiferencia provincial
     # -------------------------------------------------------------------------
     def test_global_comparison_detection_and_pedagogical_baseline(self) -> None:
-        """Verifica que 'de cada provincia' o 'da igual la provincia' ofrece el suelo del ET y pide 2-4 provincias."""
-        queries = [
-            "Hazme una tabla comparativa con los dias de vacaciones d ecada provincia",
+        """Verifica expansión sin tope a todos los convenios indexados en comparativas globales y clarificación solo de puesto."""
+        canonical_all = _canonical_indexed_territories(self.nodes.indexed_territories)
+        self.assertGreaterEqual(len(canonical_all), 35)
+        self.assertIn("catalunya", canonical_all)
+        self.assertNotIn("barcelona", canonical_all)
+
+        # 1) Comparativa global SIN necesidad de puesto (ej. vacaciones): entra directo a parallel_retrieve sin tope
+        for q in (
+            "Hazme una tabla comparativa con los dias de vacaciones de cada provincia",
             "Da igual en que provincia trabaje. Te he pedido una tabla comparativa",
             "Quiero comparar todas las provincias de hostelería",
-        ]
-        for q in queries:
+        ):
+            mock_no_role = QueryAnalysisSchema(
+                intent="HOSPITALITY_CORE",
+                motivo_clasificacion="Comparativa global sin puesto requerido",
+                provincias_detectadas_en_turno_actual=[],
+                cambio_de_puesto_en_turno_actual=False,
+                requiere_consulta_normativa_bbdd=True,
+                requiere_convenio_provincial=True,
+                requiere_puesto_o_categoria=False,
+                es_comparativa_global=True,
+                consulta_autocontenida_resuelta=q,
+                query_busqueda_hibrida="vacaciones comparativa convenio",
+            )
             state: LegalGraphState = {
-                "session_id": "ses-test-global-comp",
+                "session_id": "ses-test-global-comp-no-role",
                 "query": q,
                 "session_slots": SessionContextSlots().model_dump(),
                 "conversation_history": [],
-                "es_comparativa_global": True,
-                "territorio_normalizado": None,
-                "requiere_convenio_provincial": True,
-                "requiere_consulta_normativa_bbdd": True,
             }
-            clarif_res = self.nodes.ask_clarification_node(state)
-            body = clarif_res["final_response"]
+            with patch("src.graph.nodes._call_structured_llm", return_value=(mock_no_role, "mock_model")):
+                res = self.nodes.analyze_and_route_node(state)
+            self.assertEqual(res["route_decision"], "parallel_retrieve")
+            self.assertEqual(res["territorio_normalizado"], ALL_TERRITORIES_SENTINEL)
+            self.assertEqual(res["territorios_normalizados"], canonical_all)
+            self.assertTrue(res["es_comparativa_global"])
 
-            # Debe explicar la estructura de 50+ convenios
-            self.assertTrue("50 convenios" in body or "más de 50" in body)
-            # Debe citar el suelo estatal del Estatuto de los Trabajadores
-            self.assertIn("Art. 38.1 ET", body)
-            self.assertIn("30 días naturales", body)
-            self.assertIn("Art. 34.1 ET", body)
-            self.assertIn("40 horas semanales", body)
-            self.assertIn("Art. 31 ET", body)
-            self.assertIn("VI ALEH", body)
-            # Debe invitar a seleccionar libremente las provincias a comparar
-            self.assertIn("qué provincias o territorios deseas comparar", body)
-            # NO debe repetir el template rígido de trabajador individual
-            self.assertNotIn("necesito saber en qué provincia trabajas", body.lower())
+        # 2) Comparativa global CON puesto requerido (Turno 1 auditoría): resuelve territorios y pide SOLO el puesto
+        q_role = "Hazme una comparativa de a cuanto se paga cada hora extra normal, y nocturna, en cada provincia"
+        mock_with_role = QueryAnalysisSchema(
+            intent="HOSPITALITY_CORE",
+            motivo_clasificacion="Comparativa global que requiere puesto",
+            provincias_detectadas_en_turno_actual=[],
+            cambio_de_puesto_en_turno_actual=False,
+            requiere_consulta_normativa_bbdd=True,
+            requiere_convenio_provincial=True,
+            requiere_puesto_o_categoria=True,
+            es_comparativa_global=True,
+            consulta_autocontenida_resuelta=q_role,
+            query_busqueda_hibrida="hora extra normal nocturna tabla salarial",
+        )
+        state_role: LegalGraphState = {
+            "session_id": "ses-test-global-comp-with-role",
+            "query": q_role,
+            "session_slots": SessionContextSlots().model_dump(),
+            "conversation_history": [],
+        }
+        with patch("src.graph.nodes._call_structured_llm", return_value=(mock_with_role, "mock_model")):
+            res_role = self.nodes.analyze_and_route_node(state_role)
+        self.assertEqual(res_role["route_decision"], "ask_clarification")
+        self.assertEqual(res_role["territorio_normalizado"], ALL_TERRITORIES_SENTINEL)
+        self.assertEqual(res_role["territorios_normalizados"], canonical_all)
+
+        clarif_res = self.nodes.ask_clarification_node({**state_role, **res_role})
+        body = clarif_res["final_response"]
+        self.assertIn("Puesto de Trabajo Requerido", body)
+        self.assertIn("sin tope de provincias", body)
+        self.assertIn("reglas o porcentajes generales", body)
+        self.assertNotIn("qué provincias o territorios deseas comparar", body.lower())
+        self.assertNotIn("necesito saber en qué provincia trabajas", body.lower())
 
     # -------------------------------------------------------------------------
     # Punto 2: Cuarentena 24h para modelos con 404 NOT_FOUND
@@ -1557,6 +1605,218 @@ Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut 
         self.assertEqual(used, "m-synth-backup")
         self.assertEqual(tried, ["m-primary", "m-synth-backup"])
         _MODEL_COOLDOWN_UNTIL.clear()
+
+    def test_global_comparison_turn2_todas_las_provincias_dedup_and_memory(self) -> None:
+        """Verifica Turno 2: 'Todas las provincias' rompe el bucle, deduplica Cataluña y guarda slot real."""
+        sid = "ses-test-global-turn2"
+        self.mem.delete_session(sid)
+        try:
+            canonical_all = _canonical_indexed_territories(self.nodes.indexed_territories)
+            mock_t2 = QueryAnalysisSchema(
+                intent="HOSPITALITY_CORE",
+                motivo_clasificacion="Desbloqueo ámbito global",
+                provincias_detectadas_en_turno_actual=["catalunya", "barcelona", "girona", "madrid"],
+                cambio_de_puesto_en_turno_actual=False,
+                requiere_consulta_normativa_bbdd=True,
+                requiere_convenio_provincial=True,
+                requiere_puesto_o_categoria=True,
+                es_comparativa_global=True,
+                consulta_autocontenida_resuelta="Comparativa de horas extra en todas las provincias",
+                query_busqueda_hibrida="hora extra tabla salarial",
+            )
+            state_t2: LegalGraphState = {
+                "session_id": sid,
+                "query": "Todas las provincias",
+                "session_slots": SessionContextSlots(
+                    active_territorio=ALL_TERRITORIES_SENTINEL,
+                    pending_clarification_query="Comparativa de horas extra en cada provincia",
+                ).model_dump(),
+                "conversation_history": [],
+            }
+            with patch("src.graph.nodes._call_structured_llm", return_value=(mock_t2, "mock_model")):
+                res_t2 = self.nodes.analyze_and_route_node(state_t2)
+            # Debe colapsar catalunya+barcelona+girona a ['catalunya', 'madrid'] sin duplicados
+            self.assertEqual(res_t2["territorios_normalizados"], ["catalunya", "madrid"])
+            self.assertEqual(res_t2["route_decision"], "ask_clarification")
+
+            # Si el LLM devuelve [] ante "Todas las provincias", Python expande al universo completo canónico
+            mock_t2_empty = mock_t2.model_copy(update={"provincias_detectadas_en_turno_actual": []})
+            with patch("src.graph.nodes._call_structured_llm", return_value=(mock_t2_empty, "mock_model")):
+                res_t2_all = self.nodes.analyze_and_route_node(state_t2)
+            self.assertEqual(res_t2_all["territorio_normalizado"], ALL_TERRITORIES_SENTINEL)
+            self.assertEqual(res_t2_all["territorios_normalizados"], canonical_all)
+
+            clarif_t2 = self.nodes.ask_clarification_node({**state_t2, **res_t2_all})
+            self.assertIn("Puesto de Trabajo Requerido", clarif_t2["final_response"])
+            self.assertNotIn("qué provincias o territorios deseas comparar", clarif_t2["final_response"].lower())
+
+            full_state_t2: LegalGraphState = {**state_t2, **res_t2_all, **clarif_t2}
+            slots_after = self.mem.save_turn_and_update_slots(sid, full_state_t2)
+            self.assertEqual(slots_after.active_territorio, ALL_TERRITORIES_SENTINEL)
+            turns = self.mem.get_full_turns(sid)
+            self.assertIn("Solicitó puesto de trabajo al usuario", turns[-1].assistant_summary)
+            self.assertNotIn("selección de provincias", turns[-1].assistant_summary)
+        finally:
+            self.mem.delete_session(sid)
+
+    def test_ui_list_collapse_and_no_global_contagion_when_narrowed(self) -> None:
+        """Verifica colapso de subprovincias sin clave padre, separadores UI y no-contagio desde effective_query."""
+        collapsed = _collapse_multiprovincial_territories(
+            ["madrid", "barcelona", "girona", "tarragona", "lleida", "leon"],
+            self.nodes.indexed_territories,
+        )
+        self.assertEqual(collapsed, ["madrid", "catalunya", "leon"])
+        # Una subprovincia aislada sigue conservando su clave si el usuario solo pidió Barcelona
+        single = _collapse_multiprovincial_territories(["barcelona", "madrid"], self.nodes.indexed_territories)
+        self.assertEqual(single, ["barcelona", "madrid"])
+
+        # Turno acotado explícito tras historial global: effective_query menciona 'todas las provincias',
+        # pero el turno actual seleccionó solo ['madrid', 'leon'] -> no debe expandirse ni contagiarse is_global_comp
+        mock_subset = QueryAnalysisSchema(
+            intent="HOSPITALITY_CORE",
+            motivo_clasificacion="Subconjunto explícito",
+            provincias_detectadas_en_turno_actual=["Madrid · Cataluña (Barcelona, Girona, Tarragona, Lleida)"],
+            cambio_de_puesto_en_turno_actual=False,
+            requiere_consulta_normativa_bbdd=True,
+            requiere_convenio_provincial=True,
+            requiere_puesto_o_categoria=False,
+            es_comparativa_global=False,
+            consulta_autocontenida_resuelta="Comparar vacaciones en todas las provincias seleccionadas: Madrid y Cataluña",
+            query_busqueda_hibrida="vacaciones madrid catalunya",
+        )
+        state_sub: LegalGraphState = {
+            "session_id": "ses-test-no-contagion",
+            "query": "Solo Madrid y Cataluña (Barcelona, Girona, Tarragona, Lleida)",
+            "session_slots": SessionContextSlots(active_territorio=ALL_TERRITORIES_SENTINEL).model_dump(),
+            "conversation_history": [],
+        }
+        with patch("src.graph.nodes._call_structured_llm", return_value=(mock_subset, "mock_model")):
+            res_sub = self.nodes.analyze_and_route_node(state_sub)
+        self.assertEqual(res_sub["territorios_normalizados"], ["madrid", "catalunya"])
+        self.assertFalse(res_sub["es_comparativa_global"])
+        self.assertEqual(res_sub["route_decision"], "parallel_retrieve")
+
+    def test_rerank_and_select_by_territory_no_cap_beyond_20_chunks(self) -> None:
+        """Verifica que comparativas amplias (>6 territorios) conservan TODOS los territorios sin tope de 20 chunks."""
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        terrs = [f"prov_{i:02d}" for i in range(1, 16)]  # 15 territorios
+        candidates: list[RetrievedDocument] = []
+        for idx, t in enumerate(terrs):
+            score_base = 0.95 - (idx * 0.01)
+            candidates.append(
+                RetrievedDocument(
+                    chunk_id=f"{t}_art",
+                    source_file=f"convenio_{t}.md",
+                    norma_titulo=f"Convenio {t}",
+                    capa_normativa="convenio_provincial",
+                    territorio=t,
+                    titulo_o_capitulo="Cap. Retribución",
+                    articulo="Art. 20",
+                    tipo_contenido="articulo",
+                    text="Las horas extraordinarias se abonan con un recargo del 50%.",
+                    score=score_base,
+                    rerank_score=score_base,
+                    matched_territorio=t,
+                )
+            )
+            candidates.append(
+                RetrievedDocument(
+                    chunk_id=f"{t}_tbl",
+                    source_file=f"convenio_{t}.md",
+                    norma_titulo=f"Convenio {t}",
+                    capa_normativa="convenio_provincial",
+                    territorio=t,
+                    titulo_o_capitulo="Anexo I",
+                    articulo="Anexo I - Tablas Salariales 2026",
+                    tipo_contenido="tabla_salarial",
+                    text="| Puesto | Mensual |\n| --- | --- |\n| Camarero/a | 1.300,00 € |",
+                    score=score_base - 0.005,
+                    rerank_score=score_base - 0.005,
+                    matched_territorio=t,
+                )
+            )
+
+        selected = vs.rerank_and_select_by_territory(
+            candidates=candidates,
+            query="¿Cuánto se paga la hora extra de camarero en estas 15 provincias?",
+            territorios=terrs,
+            use_cohere_rerank=False,
+            role_context="Camarero/a",
+            requiere_tablas_salariales=True,
+        )
+        covered = {d.territorio for d in selected if d.capa_normativa == "convenio_provincial"}
+        self.assertEqual(covered, set(terrs))
+        self.assertGreater(len(selected), 20)
+
+    def test_synthesize_response_map_reduce_massive_comparison(self) -> None:
+        """Verifica síntesis paralela Map-Reduce por lotes y auditoría Nodo 5 aprobada para 10 territorios."""
+        terrs = [f"prov_{i:02d}" for i in range(1, 11)]  # 10 > MASSIVE_COMPARISON_BATCH_THRESHOLD (6)
+        self.assertGreater(len(terrs), MASSIVE_COMPARISON_BATCH_THRESHOLD)
+
+        docs: list[RetrievedDocument] = [
+            RetrievedDocument(
+                chunk_id=f"doc_{t}",
+                source_file=f"convenio_{t}.md",
+                norma_titulo=f"Convenio {t}",
+                capa_normativa="convenio_provincial",
+                territorio=t,
+                titulo_o_capitulo="Cap. Jornada",
+                articulo="Art. 18",
+                tipo_contenido="articulo",
+                text="Las horas extras se retribuyen con el 75% de recargo sobre 1.780 horas anuales.",
+                score=0.9,
+                rerank_score=0.9,
+                matched_territorio=t,
+            )
+            for t in terrs
+        ]
+
+        batch_calls: list[list[str]] = []
+
+        def _fake_map_llm(**kwargs):
+            prompt = kwargs["prompt"]
+            import json as _json
+            import re as _re
+
+            m = _re.search(r"TERRITORIOS DE ESTE LOTE \(\d+\): (\[.*?\])", prompt)
+            batch_terrs = _json.loads(m.group(1)) if m else []
+            batch_calls.append(batch_terrs)
+            rows = [
+                TerritoryComparisonRow(
+                    territorio=tk,
+                    norma=f"Convenio de {tk.upper()}",
+                    articulo_o_tabla="Art. 18",
+                    resumen_regla_o_calculo="Recargo del 75% sobre hora ordinaria (jornada 1.780 h/año).",
+                    cifras_clave=["75%", "1.780"],
+                )
+                for tk in batch_terrs
+            ]
+            return BatchComparisonExtractionSchema(filas=rows), "mock-gemini-synth"
+
+        state: LegalGraphState = {
+            "query": "Compara el recargo de horas extra en 10 provincias",
+            "effective_query": "Comparar recargo de horas extra",
+            "territorio_normalizado": ",_".join(terrs),
+            "territorios_normalizados": terrs,
+            "retrieved_docs": docs,
+            "conversation_history": [],
+            "condiciones_activas": {},
+            "aspectos_a_resolver": ["recargo horas extra"],
+            "audit_retry_count": 0,
+        }
+        with patch("src.graph.nodes._call_structured_llm", side_effect=_fake_map_llm):
+            synth_res = self.nodes.synthesize_response_node(state)
+
+        self.assertEqual(len(batch_calls), 2)
+        self.assertTrue(synth_res["models_used"]["synthesize_response"].startswith("map_reduce(2x):"))
+        for tk in terrs:
+            self.assertIn(tk.replace("_", " ").title(), synth_res["final_response"])
+
+        audit_res = self.nodes.audit_output_node({**state, **synth_res})
+        self.assertTrue(audit_res["audit_report"]["passed"], audit_res["audit_report"]["warnings"])
+        self.assertEqual(audit_res["audit_report"]["unverified_numbers"], [])
 
 
 if __name__ == "__main__":

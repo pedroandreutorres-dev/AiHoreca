@@ -2014,37 +2014,45 @@ class AiHorecaVectorStore:
 
         effective_rerank_query = (rerank_query or query).strip()
         if self._will_use_cohere(use_cohere_rerank):
+            cohere_batch_size = 80
+            doc_batches = [
+                unique_candidates[i : i + cohere_batch_size]
+                for i in range(0, len(unique_candidates), cohere_batch_size)
+            ]
+            reranked_all: list[RetrievedDocument] = []
             t_rerank = time.perf_counter()
             try:
                 co_client = cohere.ClientV2(api_key=os.getenv("COHERE_API_KEY", "").strip())
-                rerank_resp = co_client.rerank(
-                    model=COHERE_RERANK_MODEL,
-                    query=effective_rerank_query,
-                    documents=[c.text for c in unique_candidates],
-                    top_n=len(unique_candidates),
-                )
-                elapsed_rerank_ms = round((time.perf_counter() - t_rerank) * 1000, 1)
-                meta = getattr(rerank_resp, "meta", None)
-                billed = getattr(meta, "billed_units", None)
-                search_units = int(getattr(billed, "search_units", None) or 1)
-                if usage_out is not None:
-                    usage_out.append(
-                        {
-                            "step": "rerank_cohere",
-                            "provider": "cohere_rerank",
-                            "model": COHERE_RERANK_MODEL,
-                            "status": "ok",
-                            "api_calls": 1,
-                            "search_units": search_units,
-                            "docs_reranked": len(unique_candidates),
-                            "latency_ms": elapsed_rerank_ms,
-                        }
+                for batch_idx, batch_docs in enumerate(doc_batches, start=1):
+                    t_batch = time.perf_counter()
+                    rerank_resp = co_client.rerank(
+                        model=COHERE_RERANK_MODEL,
+                        query=effective_rerank_query,
+                        documents=[c.text for c in batch_docs],
+                        top_n=len(batch_docs),
                     )
-                reranked_all: list[RetrievedDocument] = []
-                for item in rerank_resp.results:
-                    doc = unique_candidates[item.index].model_copy()
-                    doc.rerank_score = float(item.relevance_score)
-                    reranked_all.append(doc)
+                    elapsed_rerank_ms = round((time.perf_counter() - t_batch) * 1000, 1)
+                    meta = getattr(rerank_resp, "meta", None)
+                    billed = getattr(meta, "billed_units", None)
+                    search_units = int(getattr(billed, "search_units", None) or 1)
+                    if usage_out is not None:
+                        usage_out.append(
+                            {
+                                "step": "rerank_cohere" if len(doc_batches) == 1 else f"rerank_cohere_batch_{batch_idx}",
+                                "provider": "cohere_rerank",
+                                "model": COHERE_RERANK_MODEL,
+                                "status": "ok",
+                                "api_calls": 1,
+                                "search_units": search_units,
+                                "docs_reranked": len(batch_docs),
+                                "latency_ms": elapsed_rerank_ms,
+                            }
+                        )
+                    for item in rerank_resp.results:
+                        doc = batch_docs[item.index].model_copy()
+                        doc.rerank_score = float(item.relevance_score)
+                        reranked_all.append(doc)
+                reranked_all.sort(key=lambda d: d.rerank_score or 0.0, reverse=True)
                 candidates = reranked_all
             except Exception as exc:
                 elapsed_rerank_ms = round((time.perf_counter() - t_rerank) * 1000, 1)
@@ -2128,6 +2136,10 @@ class AiHorecaVectorStore:
                 or include_seniority_tables
             )
 
+        is_massive_comp = len(norm_territorios) > 6
+        effective_table_quota = (
+            (2 if needs_tables else 0) if is_massive_comp else (QUOTA_PROVINCIAL_TABLES if needs_tables else 0)
+        )
         if len(norm_territorios) == 1:
             total_budget = (
                 final_top_k
@@ -2138,11 +2150,15 @@ class AiHorecaVectorStore:
                 if not needs_tables:
                     return [d for d in candidates if d.tipo_contenido != "tabla_salarial"][:total_budget]
                 return candidates[:total_budget]
+        elif is_massive_comp:
+            compact_art_quota = 2
+            per_terr_cap = compact_art_quota + effective_table_quota
+            total_budget = len(norm_territorios) * per_terr_cap + QUOTA_ALEH_CHUNKS + QUOTA_ESTATUTO_CHUNKS
         else:
             per_terr_table_quota = QUOTA_PROVINCIAL_TABLES if needs_tables else 0
             per_terr_quota = QUOTA_PROVINCIAL_ARTICLES + per_terr_table_quota
             total_budget = min(
-                20,
+                24,
                 max(
                     final_top_k if needs_tables else (len(norm_territorios) * per_terr_quota + 3),
                     len(norm_territorios) * per_terr_quota + QUOTA_ALEH_CHUNKS + QUOTA_ESTATUTO_CHUNKS,
@@ -2352,11 +2368,18 @@ class AiHorecaVectorStore:
                 - (1 if needs_dual_cls_tables else 0)
                 - (1 if (has_separate_extra_pay_table or has_separate_concepts_table) else 0),
             )
+            if is_massive_comp:
+                effective_article_quota = min(effective_article_quota, 2)
 
             def _is_normative_text(doc: RetrievedDocument) -> bool:
                 return doc.tipo_contenido in ("articulo", "anexo_o_disposicion")
 
-            terr_budget = active_budget
+            terr_budget = (
+                min(active_budget, len(selected) + effective_article_quota + effective_table_quota)
+                if is_massive_comp
+                else active_budget
+            )
+            active_budget = terr_budget
             needed_table_slots = (
                 (1 if prov_euro_tables else 0)
                 + (
@@ -2370,7 +2393,7 @@ class AiHorecaVectorStore:
                 )
             )
             if needs_tables and needed_table_slots > 0:
-                active_budget = max(len(selected) + 1, terr_budget - needed_table_slots)
+                active_budget = max(len(selected) + 1, terr_budget - min(needed_table_slots, effective_table_quota))
             if is_remuneration_query:
                 extra_pay_art_pat = r"(?i)gratificaci[óo]n(?:es|s)?\s+extraordinarias?|pagas?\s+extra(?:ordinaria)?s?"
                 specific_patterns: tuple[tuple[str, str], ...] = (
@@ -2842,7 +2865,7 @@ class AiHorecaVectorStore:
                     1,
                 )
 
-            if _t_tbl_count() < QUOTA_PROVINCIAL_TABLES:
+            if _t_tbl_count() < effective_table_quota:
                 if target_subsector:
                     _pick(
                         lambda d: self._is_classification_level_table(d, include_seniority_tables)
@@ -2964,7 +2987,7 @@ class AiHorecaVectorStore:
                                 f"{d.titulo_o_capitulo} {d.articulo} {d.text[:350]}",
                             )
                         ),
-                        max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
+                        max(0, effective_table_quota - _t_tbl_count()),
                         terr_cands,
                     )
 
@@ -3007,7 +3030,7 @@ class AiHorecaVectorStore:
                         1,
                     )
 
-            if has_separate_hours_extra_table and _t_tbl_count() < QUOTA_PROVINCIAL_TABLES:
+            if has_separate_hours_extra_table and _t_tbl_count() < effective_table_quota:
                 before_he = len(selected)
                 if target_subsector and role_stems:
                     _pick_with_period_preference(
@@ -3051,22 +3074,22 @@ class AiHorecaVectorStore:
                         1,
                     )
 
-            if _t_tbl_count() < QUOTA_PROVINCIAL_TABLES and target_subsector and role_stems:
+            if _t_tbl_count() < effective_table_quota and target_subsector and role_stems:
                 _pick_with_period_preference(
                     lambda d: d.tipo_contenido == "tabla_salarial"
                     and self._is_monetary_table(d)
                     and not self._is_auxiliary_concepts_table(d)
                     and self._doc_matches_establishment_subsector(d, target_subsector)
                     and self._matches_primary_role_stem(d, role_stems),
-                    max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
+                    max(0, effective_table_quota - _t_tbl_count()),
                 )
 
-            if _t_tbl_count() < QUOTA_PROVINCIAL_TABLES and target_subsector:
+            if _t_tbl_count() < effective_table_quota and target_subsector:
                 _pick_with_period_preference(
                     lambda d: d.tipo_contenido == "tabla_salarial"
                     and not self._is_auxiliary_concepts_table(d)
                     and self._doc_matches_establishment_subsector(d, target_subsector),
-                    max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
+                    max(0, effective_table_quota - _t_tbl_count()),
                 )
 
             _pick_with_period_preference(
@@ -3082,7 +3105,7 @@ class AiHorecaVectorStore:
                     )
                     or self._doc_matches_area(d, area_pattern)
                 ),
-                max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
+                max(0, effective_table_quota - _t_tbl_count()),
             )
 
             _has_area_tbl = bool(
@@ -3113,7 +3136,7 @@ class AiHorecaVectorStore:
                         )
                     )
                 ),
-                max(0, QUOTA_PROVINCIAL_TABLES - _t_tbl_count()),
+                max(0, effective_table_quota - _t_tbl_count()),
             )
 
             if target_subsector and any(
@@ -3152,9 +3175,10 @@ class AiHorecaVectorStore:
                 )
 
         if norm_territorios:
-            active_budget = max(1, total_budget - reserved_state_slots)
+            base_active_budget = max(1, total_budget - reserved_state_slots)
             try:
                 for terr_key in norm_territorios:
+                    active_budget = base_active_budget
                     _select_for_territory(terr_key)
             finally:
                 active_budget = total_budget

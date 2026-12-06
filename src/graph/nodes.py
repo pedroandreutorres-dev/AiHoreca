@@ -19,6 +19,7 @@ Implementa:
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import json
 import logging
@@ -43,6 +44,7 @@ from src.config import (
 from src.graph.memory import SessionMemoryStore
 from src.graph.state import (
     AuditReport,
+    BatchComparisonExtractionSchema,
     DerivedCalculation,
     LegalCitation,
     LegalGraphState,
@@ -50,6 +52,7 @@ from src.graph.state import (
     QueryAnalysisSchema,
     RouteDecision,
     SessionContextSlots,
+    TerritoryComparisonRow,
 )
 from src.retrieval.schemas import RetrievedDocument
 from src.retrieval.vector_store import AiHorecaVectorStore
@@ -81,6 +84,10 @@ _GLOBAL_COMPARISON_RE = re.compile(
 AUTONOMOUS_COMMUNITY_EXPANSION: dict[str, list[str]] = {
     "catalunya": ["barcelona", "girona", "tarragona", "lleida", "catalunya"],
 }
+
+ALL_TERRITORIES_SENTINEL = "todas_las_provincias"
+MASSIVE_COMPARISON_BATCH_THRESHOLD = 6
+MASSIVE_COMPARISON_BATCH_SIZE = 5
 
 # Normalización canónica de variantes ortográficas/cooficiales de nombres de provincia devueltos por el LLM
 _CANONICAL_PROVINCE_MAP: dict[str, str] = {
@@ -1135,11 +1142,94 @@ _INSULAR_SUBTERRITORIES: dict[str, str] = {
 
 
 def _pretty_territory_label(territory_id: str) -> str:
-    """Convierte un identificador canónico de territorio en etiqueta legible."""
-    key = territory_id.lower().strip()
+    """Convierte un identificador canónico de territorio (o ámbito múltiple) en etiqueta legible."""
+    key = (territory_id or "").lower().strip()
+    if not key:
+        return ""
+    if key == ALL_TERRITORIES_SENTINEL:
+        return "todos los convenios indexados"
+    if "," in key:
+        parts = [p.strip(" _") for p in key.split(",") if p.strip(" _")]
+        return _format_territory_scope_label(territory_id, parts)
     if key in _PRETTY_TERRITORY_LABELS:
         return _PRETTY_TERRITORY_LABELS[key]
     return key.replace("_", " ").title()
+
+
+def _canonical_indexed_territories(indexed_territories: set[str]) -> list[str]:
+    """Devuelve los identificadores canónicos de convenios indexados deduplicando autonomías multiprovinciales."""
+    if not indexed_territories:
+        return []
+    subprovinces_covered: set[str] = set()
+    canonical: list[str] = []
+    for comm, provs in AUTONOMOUS_COMMUNITY_EXPANSION.items():
+        if comm in indexed_territories:
+            canonical.append(comm)
+            subprovinces_covered.update(p for p in provs if p != comm)
+    for terr in sorted(indexed_territories):
+        if terr in AUTONOMOUS_COMMUNITY_EXPANSION or terr in subprovinces_covered:
+            continue
+        canonical.append(terr)
+    return sorted(dict.fromkeys(canonical))
+
+
+def _collapse_multiprovincial_territories(
+    provs: list[str],
+    indexed_territories: Optional[set[str]] = None,
+) -> list[str]:
+    """Colapsa convenios autonómicos repetidos con sus subprovincias (o >=2 subprovincias del mismo convenio)."""
+    if not provs:
+        return []
+    deduped = list(dict.fromkeys(p for p in provs if p))
+    result = list(deduped)
+    for comm, members in AUTONOMOUS_COMMUNITY_EXPANSION.items():
+        if indexed_territories is not None and comm not in indexed_territories:
+            continue
+        subprovs = [m for m in members if m != comm]
+        present_subs = [p for p in result if p in subprovs]
+        has_comm = comm in result
+        if (has_comm and present_subs) or len(present_subs) >= 2:
+            collapsed: list[str] = []
+            inserted = False
+            member_set = set(members)
+            for item in result:
+                if item in member_set:
+                    if not inserted:
+                        collapsed.append(comm)
+                        inserted = True
+                else:
+                    collapsed.append(item)
+            result = collapsed
+    return result
+
+
+def _format_territory_scope_label(
+    territorio_norm: Optional[str],
+    territorios_list: Optional[list[str]] = None,
+    indexed_territories: Optional[set[str]] = None,
+) -> str:
+    """Formatea de forma compacta un territorio único, un subconjunto o la totalidad de convenios indexados."""
+    terrs = [t for t in (territorios_list or []) if t]
+    t_norm = (territorio_norm or "").strip().lower()
+    canonical_count = len(_canonical_indexed_territories(indexed_territories)) if indexed_territories else len(terrs)
+    if t_norm == ALL_TERRITORIES_SENTINEL or (
+        indexed_territories and terrs and set(_canonical_indexed_territories(indexed_territories)).issubset(set(terrs))
+    ):
+        return (
+            f"todos los convenios indexados ({canonical_count} convenios)"
+            if canonical_count > 0
+            else "todos los convenios indexados"
+        )
+    if not terrs and t_norm:
+        terrs = [p.strip(" _") for p in t_norm.split(",") if p.strip(" _")]
+    if not terrs:
+        return "Ámbito estatal"
+    if len(terrs) == 1:
+        return _pretty_territory_label(terrs[0])
+    if len(terrs) <= 5:
+        labels = [_pretty_territory_label(t) for t in terrs]
+        return ", ".join(labels[:-1]) + f" y {labels[-1]}"
+    return f"{len(terrs)} territorios seleccionados"
 
 
 def _format_supported_territories_display(
@@ -1513,9 +1603,11 @@ class AiHorecaGraphNodes:
             "   - `requiere_puesto_o_categoria`: Marca `True` cuando para responder la pregunta con exactitud sea imprescindible saber el puesto o categoría profesional del trabajador "
             "(ej. consultar cuál es su sueldo/salario base, calcular el precio de su hora extra, nivel salarial o periodo de prueba según grupo profesional). "
             "Si la consulta incluye varias preguntas y al menos una de ellas depende del puesto (ej. pregunta por el sueldo Y por las pagas extras), marca `True`. "
-            "Marca `False` únicamente cuando TODA la consulta sea general del convenio o estatuto y aplique igual a todos los puestos (ej. cuántos días de vacaciones anuales corresponden, cuántas pagas extras hay al año, jornada máxima anual o días de permiso por mudanza/matrimonio).\n"
+            "Marca `False` cuando TODA la consulta sea general del convenio o estatuto y aplique igual a todos los puestos (ej. vacaciones anuales, pagas extras, jornada máxima anual, permisos generales) "
+            "o cuando el usuario pida expresamente únicamente las **reglas, fórmulas o porcentajes generales** sin concretar importes por categoría.\n"
             "   - `es_comparativa_global`: Marca `True` si el usuario solicita una comparativa general o abierta entre todas las provincias "
-            "('de cada provincia', 'todas las provincias', 'qué provincia paga más') o si indica explícitamente que no trabaja en una provincia concreta o que 'da igual la provincia'.\n\n"
+            "('de cada provincia', 'todas las provincias', 'qué provincia paga más') o si indica explícitamente que no trabaja en una provincia concreta o que 'da igual la provincia'. "
+            "En esos casos de solicitud abierta sobre todas las provincias (sin enumerar un subconjunto acotado), deja `provincias_detectadas_en_turno_actual = []` porque el sistema expandirá automáticamente todos los convenios indexados.\n\n"
             "4. TRADUCTOR DE OFICIOS COLOQUIALES AL VI ALEH (PROHIBIDO ADIVINAR EL PUESTO POR EL TIPO DE NEGOCIO):\n"
             "   - **REGLA ESTRICTA**: Si el usuario solo menciona el tipo de establecimiento ('trabaja en un bar', 'en un restaurante', 'en un hotel', 'en una cafetería') pero **NO especifica qué puesto u oficio desempeña** (ni consta en `SLOTS ACTIVOS DE LA SESIÓN`), DEBES dejar `oficio_coloquial_detectado = null` y `categoria_profesional_aleh = null`. Jamás des por hecho ni inventes un puesto.\n"
             "   - Cuando el usuario SÍ indique un puesto u oficio (en el turno actual o heredado de los slots de la sesión), mapéalo a su denominación técnica en el VI ALEH:\n"
@@ -1557,13 +1649,28 @@ class AiHorecaGraphNodes:
             thinking_level="minimal",
         )
 
-        # 1. Resolución de Provincias (list[str]) con Precedencia Temporal Estricta (Turno Actual > Slots):
+        # 1. Resolución de Provincias (list[str]) con Precedencia Temporal Estricta (Turno Actual > Slots) y Comparativas Sin Tope:
+        canonical_all = _canonical_indexed_territories(self.indexed_territories)
+
         def _parse_prov_items(raw_items: list[str]) -> list[str]:
             out_provs: list[str] = []
             seen_p: set[str] = set()
             for item in raw_items:
-                for tok in re.split(r"[,/|]|\s+y\s+", str(item or "")):
+                item_norm = _normalize_text(str(item or "")).strip(" _")
+                if item_norm == ALL_TERRITORIES_SENTINEL:
+                    for c_terr in canonical_all:
+                        if c_terr not in seen_p:
+                            seen_p.add(c_terr)
+                            out_provs.append(c_terr)
+                    continue
+                for tok in re.split(r"[,/|·;()]|\s+y\s+", str(item or "")):
                     canon = _canonicalize_llm_province(tok.strip(" _"))
+                    if canon == ALL_TERRITORIES_SENTINEL:
+                        for c_terr in canonical_all:
+                            if c_terr not in seen_p:
+                                seen_p.add(c_terr)
+                                out_provs.append(c_terr)
+                        continue
                     if canon and canon not in seen_p:
                         seen_p.add(canon)
                         out_provs.append(canon)
@@ -1575,18 +1682,50 @@ class AiHorecaGraphNodes:
             aviso_geo,
         ):
             aviso_geo = None
-        current_turn_provs = _parse_prov_items(list(analysis.provincias_detectadas_en_turno_actual or []))
+
+        current_turn_provs = _collapse_multiprovincial_territories(
+            _parse_prov_items(list(analysis.provincias_detectadas_en_turno_actual or [])),
+            self.indexed_territories,
+        )
+        is_global_request_in_turn = bool(
+            getattr(analysis, "es_comparativa_global", False)
+            or _GLOBAL_COMPARISON_RE.search(query)
+        )
+        is_all_indexed = False
         if current_turn_provs:
-            candidate_provs = current_turn_provs
+            if canonical_all and set(canonical_all).issubset(set(current_turn_provs)):
+                candidate_provs = list(canonical_all)
+                is_all_indexed = True
+            else:
+                candidate_provs = current_turn_provs
+        elif is_global_request_in_turn and analysis.intent != "OUT_OF_SCOPE" and not aviso_geo:
+            candidate_provs = list(canonical_all)
+            is_all_indexed = bool(canonical_all)
         elif aviso_geo:
             # Topónimo homónimo sin coincidencia en el territorio activo: nunca heredar silenciosamente
             candidate_provs = []
         else:
-            candidate_provs = _parse_prov_items([slots.active_territorio] if slots.active_territorio else [])
+            raw_slot_terr = (slots.active_territorio or "").strip()
+            if raw_slot_terr.lower() == ALL_TERRITORIES_SENTINEL:
+                candidate_provs = list(canonical_all)
+                is_all_indexed = bool(canonical_all)
+            else:
+                candidate_provs = _collapse_multiprovincial_territories(
+                    _parse_prov_items([raw_slot_terr] if raw_slot_terr else []),
+                    self.indexed_territories,
+                )
+                if canonical_all and candidate_provs and set(canonical_all).issubset(set(candidate_provs)):
+                    candidate_provs = list(canonical_all)
+                    is_all_indexed = True
+
         raw_prov: Optional[str] = (
             None
             if not candidate_provs
-            else (candidate_provs[0] if len(candidate_provs) == 1 else ",_".join(candidate_provs))
+            else (
+                ALL_TERRITORIES_SENTINEL
+                if is_all_indexed
+                else (candidate_provs[0] if len(candidate_provs) == 1 else ",_".join(candidate_provs))
+            )
         )
 
         intent = analysis.intent
@@ -1638,11 +1777,7 @@ class AiHorecaGraphNodes:
         )
         missing_prov = bool(analysis.requiere_convenio_provincial and not territorio_norm)
         missing_role = bool(analysis.requiere_puesto_o_categoria and not cat_aleh_resuelta)
-        is_global_comp = bool(
-            getattr(analysis, "es_comparativa_global", False)
-            or _GLOBAL_COMPARISON_RE.search(query)
-            or _GLOBAL_COMPARISON_RE.search(effective_query)
-        )
+        is_global_comp = bool(is_all_indexed)
 
         if intent in ("OUT_OF_SCOPE", "UNSUPPORTED_PROVINCE"):
             requiere_bbdd = False
@@ -1822,11 +1957,6 @@ class AiHorecaGraphNodes:
             else "\n".join(supported_bullets)
         )
 
-        is_global_comp = bool(
-            state.get("es_comparativa_global")
-            or _GLOBAL_COMPARISON_RE.search(state.get("query", ""))
-            or _GLOBAL_COMPARISON_RE.search(state.get("effective_query", ""))
-        )
         direct_conv_reply = (state.get("respuesta_conversacional_directa") or "").strip()
         aviso_geo = (state.get("aviso_ambiguedad_geografica") or "").strip()
 
@@ -1837,7 +1967,12 @@ class AiHorecaGraphNodes:
             else:
                 profile_parts: list[str] = []
                 if terr:
-                    profile_parts.append(f"territorio **{_pretty_territory_label(terr)}**")
+                    scope_label = _format_territory_scope_label(
+                        terr,
+                        state.get("territorios_normalizados"),
+                        self.indexed_territories,
+                    )
+                    profile_parts.append(f"territorio **{scope_label}**")
                 if oficio or cat_aleh:
                     profile_parts.append(f"puesto **{oficio or cat_aleh}**")
                 profile_note = (
@@ -1857,25 +1992,6 @@ class AiHorecaGraphNodes:
                     f"{territories_block}"
                 )
                 warn_msg = "Cortocircuito conversacional activado (sin pregunta normativa concreta: 0 llamadas a BBDD)."
-        elif is_global_comp:
-            msg = (
-                "### Comparativa Interprovincial y Suelo Normativo Estatal (Hostelería)\n\n"
-                "En el sector de hostelería y turismo en España **no existe un convenio colectivo estatal único que fije los salarios, jornadas ni vacaciones**, "
-                "sino una estructura descentralizada compuesta por **más de 50 convenios colectivos provinciales y autonómicos independientes**, "
-                "cada uno acordado en su propia mesa de negociación colectiva.\n\n"
-                "#### 1. Mínimos Legales Comunes: Estatuto de los Trabajadores (ET) y VI ALEH\n"
-                "Con independencia de la provincia o territorio donde se presten servicios, todo profesional de hostelería cuenta con el siguiente suelo normativo indisponible:\n"
-                "- **Vacaciones (Art. 38.1 ET)**: Mínimo legal estatal de **30 días naturales** al año (los convenios provinciales pueden igualar o mejorar esta duración, por ejemplo fijando días laborables o festivos adicionales, pero nunca rebajarla).\n"
-                "- **Jornada máxima (Art. 34.1 ET)**: Límite general de **40 horas semanales** de promedio en cómputo anual (~1.826 horas anuales). La mayoría de convenios provinciales de hostelería mejoran este tope situándolo habitualmente entre 1.770 h y 1.800 h al año.\n"
-                "- **Pagas extraordinarias (Art. 31 ET)**: Mínimo de **dos gratificaciones extraordinarias** al año (verano y Navidad), con opción a una 3ª paga pactada en numerosos convenios provinciales.\n"
-                "- **Descanso semanal (Art. 37.1 ET)**: Mínimo de **día y medio ininterrumpido** semanal (acumulable en periodos de hasta 14 días).\n"
-                "- **Clasificación y régimen disciplinario**: Homogeneizado a nivel estatal por el **VI Acuerdo Laboral Estatal de Hostelería (ALEH VI)** (Áreas Funcionales y Grupos Profesionales del I al III).\n\n"
-                "#### 2. Cómo generar una tabla comparativa exacta y contrastada\n"
-                "Para poder contrastar las cláusulas y tablas oficiales vigentes en una tabla comparativa detallada, **indícame qué provincias o territorios deseas comparar** (puedes elegir las que quieras de entre las disponibles actualmente):\n\n"
-                f"{territories_block}\n\n"
-                "*(Por ejemplo: «Compara las vacaciones y la jornada anual entre **Madrid**, **Barcelona**, **Baleares** y **Álava**» o cualquier combinación de las anteriores)*."
-            )
-            warn_msg = "Gatekeeper contextual ofreció el suelo estatutario estatal (ET) y solicitó seleccionar las provincias deseadas para la comparativa interprovincial."
         elif missing_prov and missing_role:
             geo_note = f"\n\n> **Desambiguación geográfica:** {aviso_geo}" if aviso_geo else ""
             msg = (
@@ -1889,20 +2005,38 @@ class AiHorecaGraphNodes:
             )
             warn_msg = "Gatekeeper contextual detuvo la consulta por falta de provincia y puesto de trabajo."
         elif missing_role and not missing_prov:
-            terr_pretty = _pretty_territory_label(terr or "")
-            msg = (
-                f"### Puesto de Trabajo Requerido (Convenio de Hostelería — {terr_pretty})\n\n"
-                f"He registrado que el centro de trabajo se encuentra en la provincia/territorio de **{terr_pretty}**.\n\n"
-                "Sin embargo, para calcular el **sueldo exacto o las condiciones retributivas** sin adivinar datos, "
-                "**necesito saber qué puesto u oficio desempeña** dentro del establecimiento.\n\n"
-                "En un establecimiento de hostelería coexisten distintos Grupos Profesionales y niveles salariales según la función:\n"
-                "- **Sala / Barra:** Camarero/a (Grupo II), Ayudante de camarero/a (Grupo III), Barman/Sumiller.\n"
-                "- **Cocina:** Jefe/a de cocina (Grupo I), Cocinero/a (Grupo II), Ayudante de cocina / Pinche (Grupo III).\n"
-                "- **Limpieza / Servicios auxiliares:** Auxiliar de limpieza / Friegaplatos (Grupo III), Camarero/a de pisos.\n\n"
-                "**¿Cuál es su puesto o categoría profesional?** *(Respóndeme directamente con el puesto y calcularé al instante su tabla salarial aplicable en "
-                f"{terr_pretty}).*"
+            terrs_list = list(state.get("territorios_normalizados") or [])
+            scope_label = _format_territory_scope_label(terr, terrs_list, self.indexed_territories)
+            is_multi_scope = (
+                (terr or "").strip().lower() == ALL_TERRITORIES_SENTINEL
+                or len(terrs_list) > 1
+                or ("," in (terr or ""))
             )
-            warn_msg = f"Gatekeeper contextual detuvo la consulta en {terr_pretty} por falta de puesto/categoría profesional."
+            if is_multi_scope:
+                msg = (
+                    f"### Puesto de Trabajo Requerido (Comparativa — {scope_label})\n\n"
+                    f"He registrado el ámbito territorial solicitado: **{scope_label}** (sin tope de provincias).\n\n"
+                    "Como la consulta solicita importes o cálculos que dependen de la categoría retributiva, "
+                    "**necesito saber qué puesto u oficio deseas comparar** para calcular las cifras exactas sin asumir datos:\n\n"
+                    "- **Sala / Barra:** Camarero/a (Grupo II), Ayudante de camarero/a (Grupo III), Barman/Sumiller.\n"
+                    "- **Cocina:** Jefe/a de cocina (Grupo I), Cocinero/a (Grupo II), Ayudante de cocina / Pinche (Grupo III).\n"
+                    "- **Limpieza / Pisos / Recepción:** Auxiliar de limpieza / Friegaplatos (Grupo III), Camarero/a de pisos, Recepcionista.\n\n"
+                    "**¿Qué puesto o categoría profesional quieres que compare?** *(También puedes responderme pidiendo **solo las reglas o porcentajes generales** sin concretar puesto y generaré la comparativa completa).*"
+                )
+            else:
+                msg = (
+                    f"### Puesto de Trabajo Requerido (Convenio de Hostelería — {scope_label})\n\n"
+                    f"He registrado que el centro de trabajo se encuentra en la provincia/territorio de **{scope_label}**.\n\n"
+                    "Sin embargo, para calcular el **sueldo exacto o las condiciones retributivas** sin adivinar datos, "
+                    "**necesito saber qué puesto u oficio desempeña** dentro del establecimiento.\n\n"
+                    "En un establecimiento de hostelería coexisten distintos Grupos Profesionales y niveles salariales según la función:\n"
+                    "- **Sala / Barra:** Camarero/a (Grupo II), Ayudante de camarero/a (Grupo III), Barman/Sumiller.\n"
+                    "- **Cocina:** Jefe/a de cocina (Grupo I), Cocinero/a (Grupo II), Ayudante de cocina / Pinche (Grupo III).\n"
+                    "- **Limpieza / Servicios auxiliares:** Auxiliar de limpieza / Friegaplatos (Grupo III), Camarero/a de pisos.\n\n"
+                    "**¿Cuál es su puesto o categoría profesional?** *(Respóndeme directamente con el puesto y calcularé al instante su tabla salarial aplicable en "
+                    f"{scope_label}, o indícame si buscas solo las **reglas o porcentajes generales** sin concretar categoría).*"
+                )
+            warn_msg = f"Gatekeeper contextual detuvo la consulta en {scope_label} por falta de puesto/categoría profesional."
         elif aviso_geo:
             msg = (
                 "### Desambiguación Territorial Requerida\n\n"
@@ -2247,7 +2381,7 @@ class AiHorecaGraphNodes:
 
         t_verify0 = time.perf_counter()
         hop = int(state.get("retrieval_hop") or 0)
-        if hop < 1 and territorios:
+        if hop < 1 and territorios and len(territorios) <= MASSIVE_COMPARISON_BATCH_THRESHOLD:
             missing_refs = self._extract_missing_cross_refs(
                 selected_docs=selected_docs,
                 territorios=territorios,
@@ -2423,6 +2557,46 @@ class AiHorecaGraphNodes:
         today = date.today()
         current_year = today.year
 
+        territorios_norm = list(state.get("territorios_normalizados") or [])
+        preferred_synth_model = GEMINI_REASONING_MODEL
+        if retry_count > 0 and prev_audit and not prev_audit.get("passed", True):
+            warnings_joined = " ".join(str(w) for w in (prev_audit.get("warnings") or []))
+            if prev_audit.get("unverified_numbers") or any(
+                k in warnings_joined
+                for k in ("Error aritmético", "Inconsistencia", "Columnas comparativas", "cifras")
+            ):
+                preferred_synth_model = GEMINI_AUDIT_RETRY_MODEL
+
+        synth_fallbacks = list(
+            dict.fromkeys(
+                m
+                for m in (
+                    GEMINI_AUDIT_RETRY_MODEL,
+                    *(
+                        x
+                        for x in GEMINI_FALLBACK_MODELS
+                        if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL)
+                    ),
+                    GEMINI_LITE_MODEL,
+                )
+                if m in GEMINI_FALLBACK_MODELS or m in (GEMINI_AUDIT_RETRY_MODEL, GEMINI_LITE_MODEL)
+            )
+        )
+        aviso_geo = (state.get("aviso_ambiguedad_geografica") or "").strip()
+
+        if len(territorios_norm) > MASSIVE_COMPARISON_BATCH_THRESHOLD:
+            return self._synthesize_massive_comparison_map_reduce(
+                state=state,
+                territorios_norm=territorios_norm,
+                docs=docs,
+                preferred_synth_model=preferred_synth_model,
+                synth_fallbacks=synth_fallbacks,
+                today=today,
+                current_year=current_year,
+                aviso_geo=aviso_geo,
+                t0=t0,
+            )
+
         context_blocks: list[str] = []
         for idx, doc in enumerate(docs, start=1):
             score_val = doc.rerank_score if doc.rerank_score is not None else doc.score
@@ -2492,7 +2666,6 @@ class AiHorecaGraphNodes:
                 "INSTRUCCIÓN DE REPARACIÓN: Elimina o corrige inmediatamente toda cifra no respaldada literalmente por los fragmentos recuperados o por un cálculo explícito en `calculos_derivados` cuyos operandos figuren en dichos fragmentos, y asegura citas explícitas a artículo/anexo."
             )
 
-        aviso_geo = (state.get("aviso_ambiguedad_geografica") or "").strip()
         aviso_geo_block = (
             f"\nCONTEXTO DE DESAMBIGUACIÓN TERRITORIAL (el sistema insertará automáticamente la nota oficial al principio; NO la repitas ni redactes otra nota de desambiguación al inicio): {aviso_geo}\n"
             if aviso_geo
@@ -2515,30 +2688,6 @@ class AiHorecaGraphNodes:
             "\nRECORDATORIO DE VERIFICACIÓN: Contrasta cualquier fecha, plazo o cifra mencionada en el historial exclusivamente contra los FRAGMENTOS NORMATIVOS anteriores (descartando y rectificando explícitamente lo que no conste textualmente) y, si el convenio provincial no regula el punto consultado, cita los artículos o capítulos concretos del convenio revisados."
         )
 
-        preferred_synth_model = GEMINI_REASONING_MODEL
-        if retry_count > 0 and prev_audit and not prev_audit.get("passed", True):
-            warnings_joined = " ".join(str(w) for w in (prev_audit.get("warnings") or []))
-            if prev_audit.get("unverified_numbers") or any(
-                k in warnings_joined
-                for k in ("Error aritmético", "Inconsistencia", "Columnas comparativas", "cifras")
-            ):
-                preferred_synth_model = GEMINI_AUDIT_RETRY_MODEL
-
-        synth_fallbacks = list(
-            dict.fromkeys(
-                m
-                for m in (
-                    GEMINI_AUDIT_RETRY_MODEL,
-                    *(
-                        x
-                        for x in GEMINI_FALLBACK_MODELS
-                        if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL)
-                    ),
-                    GEMINI_LITE_MODEL,
-                )
-                if m in GEMINI_FALLBACK_MODELS or m in (GEMINI_AUDIT_RETRY_MODEL, GEMINI_LITE_MODEL)
-            )
-        )
         step_usage: list[dict[str, Any]] = []
         step_name = f"synthesize_retry_{retry_count}" if retry_count > 0 else "synthesize_response"
         synthesis, model_used = _call_structured_llm(
@@ -2580,6 +2729,244 @@ class AiHorecaGraphNodes:
             "node_timings_ms": timings,
             "models_used": models_used,
             "usage_events": step_usage,
+        }
+
+    def _synthesize_massive_comparison_map_reduce(
+        self,
+        state: LegalGraphState,
+        territorios_norm: list[str],
+        docs: list[RetrievedDocument],
+        preferred_synth_model: str,
+        synth_fallbacks: list[str],
+        today: date,
+        current_year: int,
+        aviso_geo: str,
+        t0: float,
+    ) -> LegalGraphState:
+        """Síntesis Map-Reduce paralela por lotes para comparativas de N territorios sin tope ni truncamientos."""
+        raw_query = state.get("query", "")
+        effective_query = state.get("effective_query") or raw_query
+        cat_aleh = state.get("categoria_profesional_aleh")
+        area_aleh = state.get("area_funcional_aleh")
+        condiciones_activas = state.get("condiciones_activas") or {}
+        aspectos_a_resolver = state.get("aspectos_a_resolver") or []
+        retry_count = int(state.get("audit_retry_count") or 0)
+        prev_audit = state.get("audit_report") or {}
+
+        unique_terrs = list(dict.fromkeys(t.strip().lower() for t in territorios_norm if t and t.strip()))
+        state_docs = [
+            d for d in docs if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal")
+        ]
+        state_ctx_blocks = [
+            f"[{d.norma_titulo} | {d.articulo}]\n{d.text[:1400]}"
+            for d in state_docs[:3]
+        ]
+        state_ctx_str = "\n\n".join(state_ctx_blocks) if state_ctx_blocks else "Sin fragmentos estatales adjuntos."
+
+        batches = [
+            unique_terrs[i : i + MASSIVE_COMPARISON_BATCH_SIZE]
+            for i in range(0, len(unique_terrs), MASSIVE_COMPARISON_BATCH_SIZE)
+        ]
+
+        batch_system_instruction = (
+            "Eres un Asesor Jurídico-Laboral Senior especializado en Hostelería en España.\n"
+            "Extrae exactamente UNA fila (`TerritoryComparisonRow`) por cada territorio del lote usando "
+            "ESTRICTA y EXCLUSIVAMENTE los FRAGMENTOS NORMATIVOS recuperados para ese territorio (y el suelo estatal adjunto solo si el convenio provincial no regula ese punto).\n"
+            "REGLAS:\n"
+            f"- Año en curso por defecto: {current_year}. Prioriza las tablas o incrementos pactados vigentes más recientes.\n"
+            "- Si el usuario pide cuantías en `€` / `€/hora` y los fragmentos permiten calcularlas para el puesto/condiciones indicados, "
+            "calcula el importe numérico en `€` bruto (sin dejar fórmulas sin resolver) y regístralo en `calculos_derivados` con `formula_aplicada` aritmética pura y `operandos_base_del_corpus` literales.\n"
+            "- Si la tabla distingue varias categorías/clases de establecimiento, resume brevemente el rango o cada opción sin inventar una.\n"
+            "- Si los fragmentos de un territorio no regulan el concepto consultado, indica exactamente qué artículos revisaste y señala que no consta en los fragmentos recuperados sin inventar cifras.\n"
+            "- Mantén cada `resumen_regla_o_calculo` conciso, claro y en una sola línea legible para tabla Markdown."
+        )
+
+        retry_note = ""
+        if retry_count > 0 and prev_audit and not prev_audit.get("passed", True):
+            retry_note = (
+                f"\n⚠️ REINTENTO TRAS AUDITORÍA: elimina cualquier cifra no respaldada literalmente por los fragmentos del territorio "
+                f"(no verificadas previas: {prev_audit.get('unverified_numbers') or []}) y cita artículo/tabla exacta."
+            )
+
+        def _process_batch(
+            batch_idx: int, batch_terrs: list[str]
+        ) -> tuple[int, list[str], list[TerritoryComparisonRow], str, list[dict[str, Any]]]:
+            terr_blocks: list[str] = []
+            for t_key in batch_terrs:
+                t_docs = [d for d in docs if self._doc_matches_territory_key(d, t_key)]
+                if not t_docs:
+                    terr_blocks.append(f"=== TERRITORIO: {t_key} ({_pretty_territory_label(t_key)}) ===\n(Sin fragmentos provinciales recuperados)")
+                    continue
+                frag_lines = []
+                for idx_d, d in enumerate(t_docs, start=1):
+                    frag_lines.append(
+                        f"-- Fragmento {idx_d} | NORMA: {d.norma_titulo} | SECCIÓN: {d.titulo_o_capitulo} | "
+                        f"ARTÍCULO/TABLA: {d.articulo} | TIPO: {d.tipo_contenido} --\n{d.text}"
+                    )
+                terr_blocks.append(
+                    f"=== TERRITORIO: {t_key} ({_pretty_territory_label(t_key)}) ===\n"
+                    + "\n\n".join(frag_lines)
+                )
+
+            prompt = (
+                f"FECHA ACTUAL DEL SISTEMA: {today.strftime('%d/%m/%Y')} (AÑO EN CURSO: {current_year})\n"
+                f"CONSULTA OBJETIVO: {effective_query}\n"
+                f"MENSAJE ORIGINAL: {raw_query}\n"
+                f"PUESTO / CATEGORÍA VI ALEH: {cat_aleh or 'No especificado (reglas generales)'} | Área: {area_aleh or 'N/A'}\n"
+                f"CONDICIONES ACTIVAS: {json.dumps(condiciones_activas, ensure_ascii=False)}\n"
+                f"ASPECTOS A RESOLVER: {json.dumps(aspectos_a_resolver, ensure_ascii=False)}\n"
+                f"TERRITORIOS DE ESTE LOTE ({len(batch_terrs)}): {json.dumps(batch_terrs, ensure_ascii=False)}\n\n"
+                f"SUELO ESTATAL DE REFERENCIA (ET / VI ALEH):\n{state_ctx_str}\n\n"
+                f"FRAGMENTOS POR TERRITORIO DEL LOTE:\n"
+                + "\n\n".join(terr_blocks)
+                + retry_note
+            )
+            local_usage: list[dict[str, Any]] = []
+            step_lbl = (
+                f"synthesize_map_batch_{batch_idx}_retry_{retry_count}"
+                if retry_count > 0
+                else f"synthesize_map_batch_{batch_idx}"
+            )
+            try:
+                parsed, m_used = _call_structured_llm(
+                    prompt=prompt,
+                    schema=BatchComparisonExtractionSchema,
+                    preferred_model=preferred_synth_model,
+                    system_instruction=batch_system_instruction,
+                    temperature=0.0,
+                    usage_out=local_usage,
+                    step_name=step_lbl,
+                    timeout_ms=25000,
+                    fallback_models=synth_fallbacks,
+                )
+                return batch_idx, batch_terrs, list(parsed.filas or []), m_used, local_usage
+            except Exception as exc:
+                logger.warning("Fallo en lote Map #%d (%s): %s", batch_idx, batch_terrs, exc)
+                fallback_rows = [
+                    TerritoryComparisonRow(
+                        territorio=t_key,
+                        norma=f"Convenio de {_pretty_territory_label(t_key)}",
+                        articulo_o_tabla="No disponible",
+                        resumen_regla_o_calculo="No se pudo extraer la síntesis de este lote por indisponibilidad temporal del modelo.",
+                    )
+                    for t_key in batch_terrs
+                ]
+                return batch_idx, batch_terrs, fallback_rows, f"{preferred_synth_model}:error", local_usage
+
+        batch_results: list[tuple[int, list[str], list[TerritoryComparisonRow], str, list[dict[str, Any]]]] = []
+        max_workers = min(4, max(1, len(batches)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [
+                pool.submit(_process_batch, b_idx + 1, b_terrs)
+                for b_idx, b_terrs in enumerate(batches)
+            ]
+            for fut in futures:
+                batch_results.append(fut.result())
+
+        batch_results.sort(key=lambda item: item[0])
+
+        rows_by_terr: dict[str, TerritoryComparisonRow] = {}
+        all_usage: list[dict[str, Any]] = []
+        models_seen: list[str] = []
+        for _, batch_terrs, batch_rows, b_model, b_usage in batch_results:
+            all_usage.extend(b_usage)
+            if b_model and b_model not in models_seen:
+                models_seen.append(b_model)
+            batch_set = set(batch_terrs)
+            for row in batch_rows:
+                raw_t = _normalize_text(row.territorio).strip()
+                canon_t = _canonicalize_llm_province(raw_t) or raw_t.replace(" ", "_")
+                matched_key = canon_t if canon_t in batch_set else None
+                if matched_key is None:
+                    for cand_t in batch_terrs:
+                        pretty_norm = _normalize_text(_pretty_territory_label(cand_t))
+                        if cand_t == raw_t or pretty_norm == raw_t or cand_t in raw_t or pretty_norm in raw_t:
+                            matched_key = cand_t
+                            break
+                if matched_key and matched_key not in rows_by_terr:
+                    rows_by_terr[matched_key] = row
+
+        ordered_terrs = sorted(unique_terrs, key=lambda t: _normalize_text(_pretty_territory_label(t)))
+
+        def _clean_cell(val: str) -> str:
+            return re.sub(r"\s+", " ", (val or "").replace("|", "/")).strip()
+
+        md_rows: list[str] = []
+        citas_list: list[LegalCitation] = []
+        seen_citas: set[tuple[str, str]] = set()
+        cifras_list: list[str] = []
+        seen_cifras: set[str] = set()
+        calcs_list: list[DerivedCalculation] = []
+
+        for t_key in ordered_terrs:
+            row = rows_by_terr.get(t_key)
+            if row is None:
+                row = TerritoryComparisonRow(
+                    territorio=t_key,
+                    norma=f"Convenio de {_pretty_territory_label(t_key)}",
+                    articulo_o_tabla="Fragmentos recuperados",
+                    resumen_regla_o_calculo="No consta regulación específica en los fragmentos recuperados para este criterio.",
+                )
+            t_label = _pretty_territory_label(t_key)
+            norma_clean = _clean_cell(row.norma) or f"Convenio de {t_label}"
+            art_clean = _clean_cell(row.articulo_o_tabla) or "Articulado"
+            res_clean = _clean_cell(row.resumen_regla_o_calculo)
+            md_rows.append(f"| **{t_label}** | {norma_clean} ({art_clean}) | {res_clean} |")
+
+            cite_key = (norma_clean, art_clean)
+            if cite_key not in seen_citas:
+                seen_citas.add(cite_key)
+                citas_list.append(
+                    LegalCitation(
+                        norma=norma_clean,
+                        capa_normativa="convenio_provincial",
+                        articulo_o_tabla=art_clean,
+                        extracto_clave=res_clean[:120],
+                    )
+                )
+            for cf in row.cifras_clave:
+                cf_s = str(cf or "").strip()
+                if cf_s and cf_s not in seen_cifras:
+                    seen_cifras.add(cf_s)
+                    cifras_list.append(cf_s)
+            calcs_list.extend(row.calculos_derivados or [])
+
+        scope_title = _format_territory_scope_label(
+            state.get("territorio_normalizado"),
+            ordered_terrs,
+            self.indexed_territories,
+        )
+        role_header = f"**Puesto / Categoría de referencia:** {cat_aleh}\n\n" if cat_aleh else ""
+        final_md = (
+            f"### Comparativa Interprovincial ({len(ordered_terrs)} convenios — {scope_title})\n\n"
+            f"{role_header}"
+            "| Territorio | Norma y Artículo/Tabla | Regla / Cuantía Aplicable |\n"
+            "| :--- | :--- | :--- |\n"
+            + "\n".join(md_rows)
+            + f"\n\n*Nota de cobertura:* Comparativa generada directamente sobre los **{len(ordered_terrs)}** convenios colectivos indexados en este turno; cuando figuran cuantías económicas, corresponden a importes **brutos** según texto oficial citado."
+        )
+        if aviso_geo:
+            final_md = f"> **Nota de desambiguación territorial:** {aviso_geo}\n\n{final_md}"
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        timings = dict(state.get("node_timings_ms") or {})
+        timings["synthesize_response"] = round(float(timings.get("synthesize_response", 0.0)) + elapsed_ms, 1)
+        models_used = dict(state.get("models_used") or {})
+        models_used["synthesize_response"] = f"map_reduce({len(batches)}x):{'|'.join(models_seen) or preferred_synth_model}"
+
+        return {
+            "jerarquia_normativa_aplicada": (
+                f"Comparativa paralela Map-Reduce sobre {len(ordered_terrs)} convenios provinciales/autonómicos "
+                "y suelo estatal supletorio (ET / VI ALEH) conforme al Art. 3.3 ET."
+            ),
+            "citas_normativas": [c.model_dump() for c in citas_list],
+            "cifras_y_datos_criticos": cifras_list,
+            "calculos_derivados": [c.model_dump() for c in calcs_list],
+            "final_response": final_md,
+            "audit_needs_retry": False,
+            "node_timings_ms": timings,
+            "models_used": models_used,
+            "usage_events": all_usage,
         }
 
     def audit_output_node(self, state: LegalGraphState) -> LegalGraphState:
@@ -3241,11 +3628,11 @@ class AiHorecaGraphNodes:
 
         warnings: list[str] = []
         territory_consistent = True
-        if expected_territorio:
+        if expected_territorio and expected_territorio != ALL_TERRITORIES_SENTINEL:
             raw_exp_tokens = [
-                _canonicalize_llm_province(t)
-                for t in re.split(r"[,/|]|\s+y\s+", expected_territorio.replace("_", " "))
-                if t.strip()
+                _canonicalize_llm_province(t.strip(" _").replace("_", " "))
+                for t in re.split(r"[,/|]|\s+y\s+", expected_territorio)
+                if t.strip(" _")
             ]
             valid_terrs = {t for t in raw_exp_tokens if t}
             for t in list(valid_terrs):
