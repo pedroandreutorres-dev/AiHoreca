@@ -1423,7 +1423,7 @@ class AiHorecaVectorStore:
                 return False
             return bool(
                 re.search(
-                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
+                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
                     f"{surface} {body_head}",
                 )
                 or (
@@ -2284,8 +2284,8 @@ class AiHorecaVectorStore:
             has_establishment_cls = any(
                 self._is_classification_level_table(d, include_seniority_tables)
                 and re.search(
-                    r"(?i)\b(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n)\s+de\s+(?:los\s+)?(?:establecimientos|empresas)\b|\b(?:estrellas|tenedores)\b",
-                    f"{d.titulo_o_capitulo} {d.articulo} {d.text[:500]}",
+                    r"(?i)\b(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+de\s+(?:los\s+)?(?:establecimientos|empresas)\b|\b(?:estrellas|tenedores)\b",
+                    f"{d.titulo_o_capitulo} {d.articulo} {d.text[:1500]}",
                 )
                 for d in terr_cands
             )
@@ -2330,16 +2330,20 @@ class AiHorecaVectorStore:
             )
             asks_aux_concepts = bool(
                 re.search(
-                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturnidad|domingos?|festivos?)|mantenimiento\s+de\s+ropa|paga\s+de\s+octubre|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|herramientas|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
+                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturnidad|domingos?|festivos?|formaci[óo]n|calzado|idiomas?)|complemento\s+(?:lineal(?:\s+de(?:l)?\s+convenio)?|de\s+(?:calzado|formaci[óo]n))|mantenimiento\s+de\s+ropa|limpieza\s+de\s+uniformes?|compensaci[óo]n\s+(?:en\s+met[áa]lico\s+)?de\s+ropa|paga\s+de\s+octubre|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|calzado|herramientas|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
                     clean_intent_q,
                 )
             )
             asked_aux_stems = [
-                "plus convenio"
-                if re.fullmatch(r"(?i)plus(?:\s+de)?\s+convenio", tok)
-                else tok[:6].lower()
+                "complemento lineal"
+                if re.fullmatch(r"(?i)complemento\s+lineal(?:\s+de(?:l)?\s+convenio)?", tok)
+                else (
+                    "plus convenio"
+                    if re.fullmatch(r"(?i)plus(?:\s+de)?\s+convenio", tok)
+                    else tok[:6].lower()
+                )
                 for tok in re.findall(
-                    r"(?i)(?:plus(?:\s+de)?\s+convenio|cultural|transporte|asistencia|puntualidad|productividad|vestuario|ropa|nocturn|manutenci|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
+                    r"(?i)(?:complemento\s+lineal(?:\s+de(?:l)?\s+convenio)?|plus(?:\s+de)?\s+convenio|cultural|transporte|asistencia|puntualidad|productividad|vestuario|ropa|nocturn|manutenci|calzad|uniform|formaci|idioma|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
                     clean_intent_q,
                 )
             ]
@@ -2937,11 +2941,28 @@ class AiHorecaVectorStore:
                         and self._is_classification_level_table(s, include_seniority_tables)
                     }
                     if selected_cls_sections:
+                        estab_cls_re = re.compile(
+                            r"(?i)\b(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+de\s+(?:los\s+)?(?:establecimientos|empresas)\b|\b(?:estrellas|tenedores)\b"
+                        )
                         if target_tier is not None:
                             _pick(
                                 lambda d: self._is_classification_level_table(d, include_seniority_tables)
                                 and (d.titulo_o_capitulo.strip(), d.tipo_contenido) not in selected_cls_sections
                                 and self._doc_matches_establishment_tier(d, target_tier[0], target_tier[1]),
+                                1,
+                                terr_cands,
+                            )
+                        cls_count_est = sum(
+                            1
+                            for s in selected
+                            if _belongs_to_territory(s, terr_key)
+                            and self._is_classification_level_table(s, include_seniority_tables)
+                        )
+                        if cls_count_est < 2:
+                            _pick(
+                                lambda d: self._is_classification_level_table(d, include_seniority_tables)
+                                and (d.titulo_o_capitulo.strip(), d.tipo_contenido) not in selected_cls_sections
+                                and bool(estab_cls_re.search(f"{d.titulo_o_capitulo} {d.articulo} {d.text[:1500]}")),
                                 1,
                                 terr_cands,
                             )

@@ -147,6 +147,13 @@ _BULLETIN_HEADER_NOISE = re.compile(
     r"firmado\s+por\s+.*\s+el\s+\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2}$|"
     r"el\s+documento\s+consta\s+de\s+\d+\s+p[áa]gina/s\.\s*p[áa]gina\s+\d+\s+de\s+\d+$|"
     r"anuncio\s+n[úu]mero\s+\d+$|"
+    r"b\s+o\s+l\s+e\s+t\s+i\s+n\s+o\s+f\s+i\s+c\s+i\s+a\s+l\s+d\s+e\s+l\s+a\s+p\s+r\s+o\s+v\s+i\s+n\s+c\s+i\s+a\s+d\s+e\s+c\s+u\s+e\s+n\s+c\s+a$|"
+    r"n[úu]m\.?\s*\d+\s+.*?\bp[áa]g\.?\s*\d+$|"
+    r"b\.?\s*o\.?\s*p\.?\s+de\s+guadalajara,?\s+n\.?[º°o]\.?\s*\d+\s+fecha:|"
+    r"bolet[íi]n\s+oficial\s+de\s+la\s+provincia\s+de\s+guadalajara$|"
+    r"sede\s+electr[óo]nica:\s*https://boletin\.dguadalajara\.es\b|"
+    r"cod\.?\s*verificaci[óo]n:\s*[0-9a-f]{24,64}$|"
+    r"bop$|"
     r"\d{1,2}\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro)\s+\d{4}$"
     r").*$"
 )

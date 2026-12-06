@@ -1033,5 +1033,43 @@
       2025
     ],
     "justificacion": "BOP de Albacete n.º 38 (30/03/2026), Edicto 6.450, código REGCON 02000285011981 (Exp. 02/01/0017/2026): Tabla salarial definitiva para el período 01/07/2025-31/12/2025 (+0,15% adicional sobre provisionales tras cierre IPC diciembre 2025 al 2,9%, aplicable en 2026 por ultraactividad)."
+  },
+  "convenio_cuenca.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "cuenca",
+    "start_page": 1,
+    "end_page": 24,
+    "start_marker": "CONVENIO COLECTIVO DE HOSTELERIA PROVINCIA DE CUENCA",
+    "expected_years": [
+      2025,
+      2026
+    ],
+    "justificacion": "BOP de Cuenca n.º 126 (04/11/2026), Anuncio 2543, código REGCON 16000125011981: Convenio Colectivo de Hostelería Provincia de Cuenca 2025-2028 (articulado Arts. 1-62 con protocolo LGTBI RD 1026/2024 en Disposición Adicional, Anexo I niveles salariales, Anexo II grupos de establecimientos A y B, Anexo III tablas salariales 2025 definitiva y 2026 provisional +4%, y Anexo IV tabla de antigüedad consolidada), sin modificaciones ni erratas posteriores hasta 06/12/2026."
+  },
+  "convenio_guadalajara.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "guadalajara",
+    "start_page": 3,
+    "end_page": 42,
+    "start_marker": "Capítulo I.",
+    "expected_years": [],
+    "justificacion": "BOP de Guadalajara n.º 140 (23/07/2025), Anuncio 2257, código REGCON 19000155011981: Convenio Colectivo del Sector de la Hostelería de la provincia de Guadalajara 2025-2026 (texto íntegro Arts. 1-48, Disposiciones Finales con medidas LGTBI RD 1026/2024, Anexo I grupos A y B, Anexo II niveles retributivos y Anexo IV grados de parentesco). Tablas salariales sustituidas y actualizadas por BOP n.º 34 de 19/02/2026."
+  },
+  "convenio_guadalajara_tablas_2026.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "guadalajara",
+    "start_page": 1,
+    "end_page": 4,
+    "expected_years": [
+      2025,
+      2026
+    ],
+    "justificacion": "BOP de Guadalajara n.º 34 (19/02/2026), Anuncio 462, código REGCON 19000155011981: Acta de la Comisión Negociadora de 05/02/2026 con Tablas Salariales Definitivas del 2025 (actualizadas por IPC, subsumiendo el Anuncio 2366 de 04/08/2025) y Tablas Salariales Provisionales del 2026 (Anexo I-A y I-B y complementos Art. 24/28), sin inscripciones ni erratas posteriores hasta 06/12/2026."
   }
 }
