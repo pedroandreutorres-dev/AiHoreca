@@ -1143,7 +1143,7 @@ class AiHorecaVectorStore:
 
     _DOC_SUBSECTOR_INCLUDE: dict[str, re.Pattern[str]] = {
         "hospedaje": re.compile(
-            r"\b(?:hote(?:is|l(?:es)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|pousadas?|hospedaje|alojamiento|h\s*[1-5]\*|[1-5]\s+estrellas?)\b"
+            r"\b(?:hote(?:is|l(?:es|er[oa]s)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|pousadas?|hospedaje|alojamiento|h\s*[1-5]\*|[1-5]\s+estrellas?)\b"
         ),
         "apartamentos": re.compile(
             r"\b(?:apartamento(?:s)?|aptos?|camping(?:s)?|vivienda\s+vacacional|hoteis\s+apartamentos)\b"
@@ -1259,15 +1259,28 @@ class AiHorecaVectorStore:
                 parts = [p.strip() for p in s.strip("|").split("|")]
                 header_cols = " | ".join(parts[1:]) if len(parts) > 1 else s
                 break
+        body_after_norm = doc.text.split("\n\n", 1)[-1]
+        pre_table_intro = body_after_norm.split("\n|", 1)[0]
         intro_lines = [
             ln.strip()
-            for ln in doc.text.splitlines()
+            for ln in (
+                doc.text.splitlines()
+                if "|" in body_after_norm
+                else []
+            )
             if ln.strip().startswith(("##", "###"))
             or re.match(r"(?i)^(?:[IVXLCDM]{1,5}\s*[.\-–—]+|\d+\s*[.\-–—)])\s+", ln.strip())
         ]
         surface = f"{doc.titulo_o_capitulo} | {doc.articulo} | {header_cols}".lower()
-        if not cls._DOC_SUBSECTOR_INCLUDE[subsector].search(surface) and intro_lines:
-            surface = f"{surface} | {' | '.join(intro_lines)}".lower()
+        if not cls._DOC_SUBSECTOR_INCLUDE[subsector].search(surface):
+            extra_parts: list[str] = list(intro_lines)
+            if re.search(
+                r"(?i)\b(?:aplicaci[óo]n\s+(?:exclusiva\s+)?(?:a|para)\s+(?:las?\s+)?empresas|empresas?\s+hoteler[oa]s?|establecimientos?\s+(?:de\s+)?hospedaje|subsector\s+(?:de\s+)?alojamiento)\b",
+                pre_table_intro[:350],
+            ):
+                extra_parts.append(pre_table_intro[:350])
+            if extra_parts:
+                surface = f"{surface} | {' | '.join(extra_parts)}".lower()
         if not cls._DOC_SUBSECTOR_INCLUDE[subsector].search(surface):
             return False
         if subsector == "restauracion":
@@ -2545,6 +2558,10 @@ class AiHorecaVectorStore:
                         r"(?i)domingos?\s+y\s+festivos?|fiestas?\s+abonables|festivos?",
                     ),
                     (
+                        r"(?i)\bdomingos?\b",
+                        r"(?i)plus\s+(?:de\s+)?compensaci[óo]n|domingos?\s+trabajados?|domingos?\s+y\s+festivos?",
+                    ),
+                    (
                         r"(?i)\blgtbi\+?\b|rd\s*1026/2024",
                         r"(?i)\blgtbi\+?\b|rd\s*1026/2024|diversidad\s+sexogen[ée]rica",
                     ),
@@ -2638,6 +2655,18 @@ class AiHorecaVectorStore:
                         _pick(
                             lambda d: _is_normative_text(d)
                             and bool(re.search(extra_pay_art_pat, d.text)),
+                            1,
+                            terr_cands,
+                        )
+                    if asks_extra_pay and _t_normative_count() < effective_article_quota:
+                        _pick(
+                            lambda d: _is_normative_text(d)
+                            and bool(
+                                re.search(
+                                    r"(?i)paga\s+(?:de\s+(?:beneficios|octubre|septiembre|marzo)|del\s+sector)",
+                                    d.articulo,
+                                )
+                            ),
                             1,
                             terr_cands,
                         )
@@ -3172,6 +3201,16 @@ class AiHorecaVectorStore:
                         and _matches_asked_aux_terms(d)
                         and self._doc_matches_establishment_subsector(d, target_subsector)
                         and self._matches_role_stem(d, role_stems),
+                        1,
+                    )
+                if len(selected) == before_aux and target_subsector:
+                    _pick_with_period_preference(
+                        lambda d: d.tipo_contenido == "tabla_salarial"
+                        and self._is_monetary_table(d)
+                        and self._is_auxiliary_concepts_table(d)
+                        and not hours_extra_tbl_re.search(f"{d.titulo_o_capitulo} {d.articulo}")
+                        and _matches_asked_aux_terms(d)
+                        and self._doc_matches_establishment_subsector(d, target_subsector),
                         1,
                     )
                 if len(selected) == before_aux:

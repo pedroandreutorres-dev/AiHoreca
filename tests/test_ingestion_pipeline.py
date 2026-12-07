@@ -7824,7 +7824,7 @@ class TestValenciaVizcayaMurciaIngestionAndRetrieval(unittest.TestCase):
             role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
         )
         txt_110 = "\n".join(d.text for d in sel_110)
-        for val in ("1.284,43", "15,20", "112,47", "66,96", "25,78"):
+        for val in ("1.284,43", "15,20", "112,47", "55,81", "27,51", "9,18"):
             self.assertIn(val, txt_110)
 
         q111 = "Soy camarero en un restaurante de 2 tenedores en Torrent (Valencia). Con las tablas de 2025 vigentes, ¿qué nivel retributivo, salario base mensual y valor de hora extra me corresponden, cuál es la jornada anual y los días de vacaciones, cómo se retribuye el trabajo nocturno y qué opciones existen para compensar los festivos trabajados?"
