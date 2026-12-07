@@ -43,6 +43,7 @@ from src.ingestion.pdf_ingestor import (
     _is_coofficial_non_spanish_text,
     _is_scanned_page,
     _normalize_spanish_thousands,
+    _normalize_unicode_spaces,
     _page_has_complex_table,
 )
 from src.ingestion.schemas import DocumentManifestEntry
@@ -7498,6 +7499,420 @@ class TestCaceresIngestionAndRetrieval(unittest.TestCase):
         for ambig in ("Coria", "Valencia", "Moraleja", "Sierra", "Vera"):
             self.assertNotEqual(_canonicalize_territory(ambig), "caceres", msg=ambig)
             self.assertNotEqual(_canonicalize_llm_province(ambig), "caceres", msg=ambig)
+
+
+def _chunk_to_retrieved_doc(chunk: LegalChunk, score: float) -> RetrievedDocument:
+    """Convierte un LegalChunk local en RetrievedDocument para pruebas CPU sin Qdrant."""
+    return RetrievedDocument(
+        chunk_id=chunk.chunk_id,
+        score=score,
+        rerank_score=score,
+        text=chunk.text,
+        source_file=chunk.source_file,
+        capa_normativa=chunk.capa_normativa,
+        territorio=chunk.territorio,
+        subsector=chunk.subsector,
+        norma_titulo=chunk.norma_titulo,
+        tipo_contenido=chunk.tipo_contenido,
+        articulo=chunk.articulo,
+        titulo_o_capitulo=chunk.titulo_o_capitulo,
+    )
+
+
+def _estatal_retrieval_stubs(prefix: str) -> list[RetrievedDocument]:
+    """Genera stubs mínimos de ALEH VI y ET para pruebas de selección multiterreno."""
+    return [
+        RetrievedDocument(
+            chunk_id=f"{prefix}-aleh-stub",
+            score=0.5,
+            rerank_score=0.5,
+            text="VI ALEH áreas funcionales y grupos profesionales",
+            source_file="aleh_vi_base_2023.md",
+            capa_normativa="aleh_estatal",
+            territorio="estatal",
+            subsector="general",
+            norma_titulo="ALEH VI",
+            tipo_contenido="articulo",
+            articulo="Artículo 17.",
+            titulo_o_capitulo="ALEH",
+        ),
+        RetrievedDocument(
+            chunk_id=f"{prefix}-et-stub",
+            score=0.5,
+            rerank_score=0.5,
+            text="Estatuto de los Trabajadores jornada",
+            source_file="estatuto_trabajadores_consolidado.md",
+            capa_normativa="estatuto_trabajadores",
+            territorio="estatal",
+            subsector="general",
+            norma_titulo="ET",
+            tipo_contenido="articulo",
+            articulo="Artículo 34. Jornada.",
+            titulo_o_capitulo="ET",
+        ),
+    ]
+
+
+class TestLaRiojaIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para La Rioja (Alojamientos 2026-2028 y Restauración en ultraactividad)."""
+
+    def test_la_rioja_unicode_normalization_and_split_routing(self) -> None:
+        self.assertEqual(
+            _normalize_unicode_spaces("Nivel\uffffProfesional\uffffII"),
+            "Nivel Profesional II",
+        )
+        split = AiHorecaVectorStore.get_split_subsector_territories()
+        self.assertTrue({"guipuzcoa", "la_rioja"}.issubset(split), msg=f"split={split}")
+
+        self.assertEqual(
+            AiHorecaVectorStore._extract_query_agreement_subsector(
+                "Trabajo como cocinero en un hotel de 4 estrellas en Logroño."
+            ),
+            "alojamiento",
+        )
+        self.assertEqual(
+            AiHorecaVectorStore._extract_query_agreement_subsector(
+                "Soy camarero en un restaurante en Calahorra (La Rioja)."
+            ),
+            "restauracion",
+        )
+
+        flt_aloj = AiHorecaVectorStore._build_filter(
+            capa_normativa="convenio_provincial",
+            provincia="la_rioja",
+            subsector="alojamiento",
+        )
+        self.assertIsNotNone(flt_aloj)
+        keys_aloj = {c.key: getattr(c.match, "value", None) for c in (flt_aloj.must or [])}
+        self.assertEqual(keys_aloj.get("provincias_aplicables"), "la_rioja")
+        self.assertEqual(keys_aloj.get("subsector"), "alojamiento")
+
+        flt_rest = AiHorecaVectorStore._build_filter(
+            capa_normativa="convenio_provincial",
+            provincia="Logroño",
+            subsector="restauracion",
+        )
+        self.assertIsNotNone(flt_rest)
+        keys_rest = {c.key: getattr(c.match, "value", None) for c in (flt_rest.must or [])}
+        self.assertEqual(keys_rest.get("provincias_aplicables"), "la_rioja")
+        self.assertEqual(keys_rest.get("subsector"), "restauracion")
+
+    def test_la_rioja_md_validates_strict_with_zero_errors_and_warnings(self) -> None:
+        for fn, expected_chunks in (
+            ("convenio_la_rioja_alojamientos.md", 57),
+            ("convenio_la_rioja_restauracion.md", 47),
+        ):
+            rep = validate_document(PROCESSED_DATA_DIR / fn, strict=True)
+            self.assertTrue(rep.passed, msg=f"{fn}: {rep.model_dump_json(indent=2)}")
+            self.assertEqual(rep.error_count, 0, msg=fn)
+            self.assertEqual(rep.warning_count, 0, msg=fn)
+            self.assertEqual(rep.chunks_count, expected_chunks, msg=fn)
+
+    def test_la_rioja_chunks_and_retriever_selection(self) -> None:
+        all_chunks = chunk_all_processed_documents()
+        aloj_chunks = [c for c in all_chunks if c.source_file == "convenio_la_rioja_alojamientos.md"]
+        rest_chunks = [c for c in all_chunks if c.source_file == "convenio_la_rioja_restauracion.md"]
+        self.assertEqual(len(aloj_chunks), 57)
+        self.assertEqual(len(rest_chunks), 47)
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        stubs = _estatal_retrieval_stubs("lr")
+
+        q104 = "Trabajo como cocinero en un hotel de 4 estrellas en Logroño (La Rioja). En 2026, ¿qué nivel profesional y salario base mensual y anual me corresponden, cuántas pagas extraordinarias hay al año, cuál es la jornada anual y los días de vacaciones, cuánto se paga por nocturnidad y festivos trabajados, y qué prevé el convenio sobre Plan LGTBI?"
+        pool_104 = [
+            _chunk_to_retrieved_doc(
+                c,
+                0.25
+                if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3."))
+                else (
+                    0.90
+                    if any(k in c.articulo for k in ("Artículo 9.", "Artículo 11.", "Artículo 13.", "Artículo 14.", "Artículo 17.", "Artículo 35."))
+                    else 0.85
+                ),
+            )
+            for c in aloj_chunks
+        ] + stubs
+        sel_104 = store.rerank_and_select_by_territory(
+            candidates=pool_104,
+            query=q104,
+            territorios=["la_rioja"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_104 = "\n".join(d.text for d in sel_104)
+        for val in ("1.758,95", "24.625,30", "1.760", "70", "10,00", "LGTBI"):
+            self.assertIn(val, txt_104)
+
+        q105 = "Soy camarero en un restaurante en Calahorra (La Rioja). Con el convenio vigente en ultraactividad en 2026, ¿qué nivel profesional y salario base mensual y anual me corresponden, en cuántas pagas se abona, cuál es la jornada laboral anual, los días de vacaciones, el complemento de nocturnidad y el plus de transporte?"
+        pool_105 = [
+            _chunk_to_retrieved_doc(
+                c,
+                0.25
+                if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3."))
+                else (
+                    0.90
+                    if any(k in c.articulo for k in ("Artículo 10.", "Artículo 13.", "Artículo 14.", "Artículo 15.", "Artículo 18."))
+                    else 0.85
+                ),
+            )
+            for c in rest_chunks
+        ] + stubs
+        sel_105 = store.rerank_and_select_by_territory(
+            candidates=pool_105,
+            query=q105,
+            territorios=["la_rioja"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_105 = "\n".join(d.text for d in sel_105)
+        for val in ("1.341,84", "18.785,76", "1.780", "20%", "2,05", "1,61"):
+            self.assertIn(val, txt_105)
+
+    def test_la_rioja_municipality_aliases(self) -> None:
+        for loc in (
+            "La Rioja",
+            "Logroño",
+            "Calahorra",
+            "Arnedo",
+            "Haro",
+            "Alfaro",
+            "Nájera",
+            "Santo Domingo de la Calzada",
+            "Lardero",
+        ):
+            self.assertEqual(_canonicalize_territory(loc), "la_rioja", msg=loc)
+            self.assertEqual(_canonicalize_llm_province(loc), "la_rioja", msg=loc)
+
+
+class TestCeutaAndMelillaIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para Ceuta (2025-2029) y Melilla (hasta 2028)."""
+
+    def test_ceuta_and_melilla_md_validate_strict_with_zero_errors(self) -> None:
+        for fn, expected_chunks in (
+            ("convenio_ceuta.md", 74),
+            ("convenio_melilla.md", 71),
+        ):
+            rep = validate_document(PROCESSED_DATA_DIR / fn, strict=True)
+            self.assertTrue(rep.passed, msg=f"{fn}: {rep.model_dump_json(indent=2)}")
+            self.assertEqual(rep.error_count, 0, msg=fn)
+            self.assertEqual(rep.warning_count, 0, msg=fn)
+            self.assertEqual(rep.chunks_count, expected_chunks, msg=fn)
+
+    def test_ceuta_and_melilla_chunks_and_retriever_selection(self) -> None:
+        all_chunks = chunk_all_processed_documents()
+        ce_chunks = [c for c in all_chunks if c.source_file == "convenio_ceuta.md"]
+        ml_chunks = [c for c in all_chunks if c.source_file == "convenio_melilla.md"]
+        self.assertEqual(len(ce_chunks), 74)
+        self.assertEqual(len(ml_chunks), 71)
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        stubs = _estatal_retrieval_stubs("cm")
+
+        q106 = "Trabajo como cocinero en un hotel en Ceuta. En 2026, ¿qué nivel salarial me corresponde, cuánto es el salario base mensual, el plus de residencia, el plus de transporte y el plus de vinculación, cuántas pagas extraordinarias se perciben al año y cuánto es la bolsa de vacaciones?"
+        pool_ce = [
+            _chunk_to_retrieved_doc(
+                c,
+                0.25 if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3.")) else 0.88,
+            )
+            for c in ce_chunks
+        ] + stubs
+        sel_106 = store.rerank_and_select_by_territory(
+            candidates=pool_ce,
+            query=q106,
+            territorios=["ceuta"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_106 = "\n".join(d.text for d in sel_106)
+        for val in ("928,20", "232,05", "34,29", "74,26", "75,16"):
+            self.assertIn(val, txt_106)
+
+        q107 = "Soy camarero en un restaurante en Ceuta. En 2026, ¿qué nivel y retribución mensual me corresponden, cuál es la jornada semanal y las vacaciones anuales, cómo se compensan los festivos y domingos trabajados, a qué recargo se pagan las horas extraordinarias y qué prevé el convenio sobre igualdad LGTBI?"
+        sel_107 = store.rerank_and_select_by_territory(
+            candidates=pool_ce,
+            query=q107,
+            territorios=["ceuta"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_107 = " ".join("\n".join(d.text for d in sel_107).split())
+        for val in ("40 horas semanales", "30 días", "100 por 100", "75 por ciento", "4,93", "LGTBI"):
+            self.assertIn(val, txt_107)
+
+        q108 = "Trabajo como cocinero en un hotel de 4 estrellas en Melilla. En 2026, ¿qué salario base mensual, plus de residencia, plus de transporte y pagas extraordinarias me corresponden, cuántas horas anuales de jornada máxima fija el convenio, cuántos días de vacaciones y cómo se retribuye el trabajo nocturno en hoteles?"
+        pool_ml = [
+            _chunk_to_retrieved_doc(
+                c,
+                0.25 if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3.")) else 0.88,
+            )
+            for c in ml_chunks
+        ] + stubs
+        sel_108 = store.rerank_and_select_by_territory(
+            candidates=pool_ml,
+            query=q108,
+            territorios=["melilla"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_108 = "\n".join(d.text for d in sel_108)
+        for val in ("956,89", "239,22", "79,74", "78,21", "1.800 horas", "15%"):
+            self.assertIn(val, txt_108)
+
+        q109 = "Soy camarero en un restaurante en Melilla. En 2026, ¿qué salario base mensual, plus de residencia y pagas extraordinarias tengo, cuál es el descanso semanal mínimo, qué opciones existen para los festivos trabajados y cómo se paga la nocturnidad en restaurantes frente a hoteles?"
+        sel_109 = store.rerank_and_select_by_territory(
+            candidates=pool_ml,
+            query=q109,
+            territorios=["melilla"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_109 = "\n".join(d.text for d in sel_109)
+        for val in ("956,89", "1,5 días", "10 euros", "35%"):
+            self.assertIn(val, txt_109)
+
+    def test_ceuta_melilla_aliases_and_ceuti_disambiguation(self) -> None:
+        self.assertEqual(_canonicalize_territory("Ceuta"), "ceuta")
+        self.assertEqual(_canonicalize_llm_province("Ciudad Autónoma de Ceuta"), "ceuta")
+        self.assertEqual(_canonicalize_territory("Melilla"), "melilla")
+        self.assertEqual(_canonicalize_llm_province("Ciudad Autónoma de Melilla"), "melilla")
+        self.assertNotIn(_canonicalize_territory("Ceutí"), ("ceuta", "murcia"))
+        self.assertNotIn(_canonicalize_llm_province("Ceutí"), ("ceuta", "murcia"))
+
+
+class TestValenciaVizcayaMurciaIngestionAndRetrieval(unittest.TestCase):
+    """Tests deterministas en CPU para Valencia, Vizcaya y Murcia."""
+
+    def test_valencia_vizcaya_murcia_validate_strict_with_zero_errors(self) -> None:
+        for fn, expected_chunks in (
+            ("convenio_valencia.md", 107),
+            ("convenio_vizcaya.md", 60),
+            ("convenio_vizcaya_tablas_2026.md", 2),
+            ("convenio_murcia.md", 57),
+            ("convenio_murcia_tablas_2024_errata.md", 19),
+        ):
+            rep = validate_document(PROCESSED_DATA_DIR / fn, strict=True)
+            self.assertTrue(rep.passed, msg=f"{fn}: {rep.model_dump_json(indent=2)}")
+            self.assertEqual(rep.error_count, 0, msg=fn)
+            self.assertEqual(rep.warning_count, 0, msg=fn)
+            self.assertEqual(rep.chunks_count, expected_chunks, msg=fn)
+
+    def test_valencia_vizcaya_murcia_chunks_and_retriever_selection(self) -> None:
+        all_chunks = chunk_all_processed_documents()
+        va_chunks = [c for c in all_chunks if c.source_file == "convenio_valencia.md"]
+        vi_chunks = [c for c in all_chunks if c.source_file in ("convenio_vizcaya.md", "convenio_vizcaya_tablas_2026.md")]
+        mu_chunks = [c for c in all_chunks if c.source_file in ("convenio_murcia.md", "convenio_murcia_tablas_2024_errata.md")]
+        self.assertEqual(len(va_chunks), 107)
+        self.assertEqual(len(vi_chunks), 62)
+        self.assertEqual(len(mu_chunks), 76)
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        stubs = _estatal_retrieval_stubs("vvm")
+
+        pool_va = [
+            _chunk_to_retrieved_doc(
+                c,
+                0.25 if any(k in c.articulo for k in ("ARTÍCULO 1.", "ARTÍCULO 2.", "ARTÍCULO 3.")) else 0.88,
+            )
+            for c in va_chunks
+        ] + stubs
+        q110 = "Trabajo como cocinero en un hotel de 4 estrellas en Gandia (Valencia). Con las tablas salariales de 2025 vigentes, ¿qué nivel retributivo y salario base mensual me corresponden, a cuánto se paga la hora extra y cada festivo abonable, cuántas pagas extraordinarias hay al año, y cuánto es el plus de transporte, la manutención y el complemento de útiles y herramientas?"
+        sel_110 = store.rerank_and_select_by_territory(
+            candidates=pool_va,
+            query=q110,
+            territorios=["valencia"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_110 = "\n".join(d.text for d in sel_110)
+        for val in ("1.284,43", "15,20", "112,47", "66,96", "25,78"):
+            self.assertIn(val, txt_110)
+
+        q111 = "Soy camarero en un restaurante de 2 tenedores en Torrent (Valencia). Con las tablas de 2025 vigentes, ¿qué nivel retributivo, salario base mensual y valor de hora extra me corresponden, cuál es la jornada anual y los días de vacaciones, cómo se retribuye el trabajo nocturno y qué opciones existen para compensar los festivos trabajados?"
+        sel_111 = store.rerank_and_select_by_territory(
+            candidates=pool_va,
+            query=q111,
+            territorios=["valencia"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_111 = "\n".join(d.text for d in sel_111)
+        for val in ("1214,84", "14,21", "105,27", "1.794", "20 por ciento"):
+            self.assertIn(val, txt_111)
+
+        pool_vi = [
+            _chunk_to_retrieved_doc(
+                c,
+                0.25 if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3.")) else 0.88,
+            )
+            for c in vi_chunks
+        ] + stubs
+        q112 = "Trabajo como cocinero en un hotel en Bilbao (Bizkaia). Con las tablas salariales de 2026 aprobadas en el BOB, ¿qué calificación profesional me corresponde, cuál es mi salario base mensual, complementos, salario garantizado y valor de hora extra normal y festiva, cuántas pagas extraordinarias hay al año y cuánto es el plus de desgaste de herramientas?"
+        sel_112 = store.rerank_and_select_by_territory(
+            candidates=pool_vi,
+            query=q112,
+            territorios=["vizcaya"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_112 = "\n".join(d.text for d in sel_112)
+        for val in ("647,57", "1047,17", "1694,74", "29,12", "36,40", "45,46"):
+            self.assertIn(val, txt_112)
+
+        q113 = "Soy camarero en un restaurante en Getxo (Bizkaia). En 2026, ¿qué calificación profesional, salario garantizado mensual y plus de hora nocturna tengo, cuál es la jornada anual y el descanso semanal, cuántos días de vacaciones corresponden, cómo se compensa trabajar 8 o 10 festivos al año y en qué consiste la compensación por vinculación a la empresa?"
+        sel_113 = store.rerank_and_select_by_territory(
+            candidates=pool_vi,
+            query=q113,
+            territorios=["vizcaya"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_113 = "\n".join(d.text for d in sel_113)
+        for val in ("1694,74", "1,11", "1.746", "18 años", "59 años"):
+            self.assertIn(val, txt_113)
+
+        pool_mu = [
+            _chunk_to_retrieved_doc(
+                c,
+                0.25 if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3.")) else 0.88,
+            )
+            for c in mu_chunks
+        ] + stubs
+        q114 = "Trabajo como cocinero en un hotel de 4 estrellas en Cartagena (Región de Murcia). Según las tablas publicadas de 2024 (y teniendo en cuenta la revisión del convenio para 2025), ¿qué grupo profesional y salario base mensual tengo en tabla, cuántas pagas extraordinarias hay al año, qué es el premio de vinculación en el servicio y en qué consiste el Plus SMI del artículo 14?"
+        sel_114 = store.rerank_and_select_by_territory(
+            candidates=pool_mu,
+            query=q114,
+            territorios=["murcia"],
+            use_cohere_rerank=False,
+            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+        )
+        txt_114 = "\n".join(d.text for d in sel_114)
+        for val in ("1.129,96", "Plus SMI", "30 días", "15 de septiembre"):
+            self.assertIn(val, txt_114)
+
+        q115 = "Soy camarero en un restaurante de 2 tenedores en Lorca (Murcia). Según las tablas de 2024 del BORM 176 y el texto del convenio vigente en ultraactividad, ¿qué salario base mensual corresponde en tabla, cuál es la jornada anual, el descanso semanal y los días de vacaciones, cómo se paga el recargo de nocturnidad por franjas horarias y cuánto es el complemento de manutención?"
+        sel_115 = store.rerank_and_select_by_territory(
+            candidates=pool_mu,
+            query=q115,
+            territorios=["murcia"],
+            use_cohere_rerank=False,
+            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+        )
+        txt_115 = "\n".join(d.text for d in sel_115)
+        for val in ("1.017,36", "1.822", "31 días", "25%", "7,20"):
+            self.assertIn(val, txt_115)
+
+    def test_valencia_vizcaya_murcia_municipality_aliases(self) -> None:
+        cases = {
+            "valencia": ("Valencia", "Gandia", "Torrent", "Sagunto", "Paterna", "Alzira", "Xàtiva", "Cullera", "Ontinyent"),
+            "vizcaya": ("Bilbao", "Bizkaia", "Vizcaya", "Barakaldo", "Getxo", "Portugalete", "Santurtzi", "Basauri", "Durango", "Gernika"),
+            "murcia": ("Murcia", "Cartagena", "Lorca", "Molina de Segura", "Yecla", "Jumilla", "Águilas", "Mazarrón", "San Javier", "Torre-Pacheco"),
+        }
+        for canon, locs in cases.items():
+            for loc in locs:
+                self.assertEqual(_canonicalize_territory(loc), canon, msg=loc)
+                self.assertEqual(_canonicalize_llm_province(loc), canon, msg=loc)
+        self.assertEqual(_canonicalize_territory("Valencia de Alcántara"), "caceres")
+        self.assertEqual(_canonicalize_llm_province("Valencia de Alcántara"), "caceres")
 
 
 if __name__ == "__main__":

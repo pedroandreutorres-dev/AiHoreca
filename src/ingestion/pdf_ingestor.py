@@ -154,6 +154,26 @@ _BULLETIN_HEADER_NOISE = re.compile(
     r"diario\s+oficial\s+de\s+extremadura$|"
     r"sede\s+electr[óo]nica:\s*https://boletin\.dguadalajara\.es\b|"
     r"cod\.?\s*verificaci[óo]n:\s*[0-9a-f]{24,64}$|"
+    r"este\s+documento\s+se\s+ha\s+almacenado\s+en\s+el\s+repositorio\s+de\s+documentos\s+electr[óo]nicos\b|"
+    r"bolet[íi]n\s+oficial\s+de\s+la\s+rioja\b|"
+    r"iii\.\d{3,5}$|"
+    r"\d{15}$|"
+    r"bocce\s+n[º°o]\.?\s*\d[\d.]*$|"
+    r"bolet[íi]n\s+oficial\s+de\s+la\s+ciudad\s+de\s+ceuta\b|"
+    r"bome\s+n[úu]mero\s+\d+|"
+    r"melilla,\s+(?:lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)\b|"
+    r"(?:bolet[íi]n|art[íi]culo|p[áa]gina):\s*bome-[a-z]-\d+-\d+|"
+    r"cve\s+verificable\s+en\s+https?://|"
+    r"c\s+o\s+n\s+s\s+e\s+l\s+l\b|"
+    r"bopv-\d+/\d+$|"
+    r"p[áa]g\.?$|"
+    r"\d{1,2}-\d{1,2}-20[12]\d$|"
+    r"cve:\s*bob-[a-z0-9()-]+|"
+    r"bolet[íi]n\s+oficial\s+de\s+bizkaia\b|"
+    r"bob$|"
+    r"n[úu]m\.?\s*\d+\s+p[áa]g\.?\s*\d+$|"
+    r"npe:\s*a-\d+-\d+|"
+    r"d\.l\.\s*mu-\d+/\d+.*$|"
     r"bop$|"
     r"\d{1,2}\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro)\s+\d{4}$"
     r").*$"
@@ -203,7 +223,7 @@ def build_pdf_page_index(pdf_path: Path) -> tuple[int, str]:
     for idx in range(total_pages):
         page_num = idx + 1
         page = doc[idx]
-        raw_text = page.get_text("text")
+        raw_text = _normalize_unicode_spaces(page.get_text("text"))
         lines = [
             line.strip()
             for line in raw_text.splitlines()
@@ -887,7 +907,7 @@ _SPANISH_LANGUAGE_TOKENS: frozenset[str] = frozenset(
 
 def _normalize_unicode_spaces(text: str) -> str:
     """Normaliza espacios tipográficos Unicode, ligaduras de fuentes PDF, caracteres de control y guiones blandos."""
-    cleaned = re.sub(r"[\u2000-\u200b\u00a0]+", " ", text or "")
+    cleaned = re.sub(r"[\u2000-\u200b\u00a0\ufffe\uffff]+", " ", text or "")
     cleaned = cleaned.replace("\x03", " ")
     cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", cleaned)
     cleaned = (
@@ -1046,7 +1066,7 @@ def _extract_double_column_page_text(page: pymupdf.Page) -> str:
 
     page_width = float(page.rect.width or 0.0)
     if page_width <= 0.0:
-        return page.get_text("text")
+        return _normalize_unicode_spaces(page.get_text("text"))
 
     mid_x = page_width / 2.0
     wide_blocks: list[tuple] = []
@@ -1064,7 +1084,7 @@ def _extract_double_column_page_text(page: pymupdf.Page) -> str:
             right_blocks.append(block)
 
     if not left_blocks or not right_blocks:
-        return page.get_text("text")
+        return _normalize_unicode_spaces(page.get_text("text"))
 
     left_blocks.sort(key=lambda b: (round(float(b[1]), 1), round(float(b[0]), 1)))
     right_blocks.sort(key=lambda b: (round(float(b[1]), 1), round(float(b[0]), 1)))
@@ -1113,8 +1133,8 @@ def _page_has_complex_table(page: pymupdf.Page) -> bool:
             return True
     except Exception:
         pass
-    text = page.get_text("text")
-    text_sort = page.get_text("text", sort=True)
+    text = _normalize_unicode_spaces(page.get_text("text"))
+    text_sort = _normalize_unicode_spaces(page.get_text("text", sort=True))
     clock_hours_re = re.compile(r"\b\d{1,2},\d{2}\s*h(?:oras?|rs?)?(?=\b|\.)", re.IGNORECASE)
     text_no_hours = clock_hours_re.sub("", text)
     lines = [ln.strip() for ln in text_sort.splitlines() if ln.strip()]
@@ -1190,7 +1210,7 @@ def _has_clean_vector_table_grid(page: pymupdf.Page) -> bool:
 
 def _extract_clean_vector_table_page_cpu(doc: pymupdf.Document, page_idx: int) -> str:
     """Extrae en CPU mediante pymupdf4llm una página cuya tabla tiene rejilla vectorial limpia."""
-    raw_md = pymupdf4llm.to_markdown(doc, pages=[page_idx])
+    raw_md = _normalize_unicode_spaces(pymupdf4llm.to_markdown(doc, pages=[page_idx]))
     cleaned_lines: list[str] = []
     for line in raw_md.splitlines():
         stripped = line.strip()

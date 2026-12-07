@@ -1121,5 +1121,182 @@
       2027
     ],
     "justificacion": "DOE n.º 152 (07/08/2026), págs. 34824-34860, Resolución de 29/07/2026 (2026062040), código REGCON 10000155011982 (Exp. 10/01/0059/2026): Convenio Colectivo Provincial de Hostelería de Cáceres 2026-2028 (texto completo Arts. 1-41 incl. medidas LGTBI RD 1026/2024 y movilidad sostenible, Disposición Adicional Primera SMI, Anexo I correspondencias y Clasificación de Categorías, y Anexo II Tablas Salariales Definitivas 2026 y Provisionales 2027), sin modificaciones ni erratas posteriores hasta 06/12/2026."
+  },
+  "convenio_la_rioja_alojamientos.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "subsector": "alojamiento",
+    "layout": "single_column",
+    "territorio": "la_rioja",
+    "start_page": 1,
+    "end_page": 23,
+    "start_marker": "Convenio colectivo de trabajo para las actividades de hoteles y alojamientos",
+    "expected_years": [
+      2026,
+      2027,
+      2028
+    ],
+    "justificacion": "BOR n.º 127 (07/07/2026), págs. 12153-12175, Disposición III.2719, Resolución 544/2026 de 26/06/2026, código REGCON 26000225011981: Convenio Colectivo de trabajo para las actividades de hoteles y alojamientos turísticos de La Rioja 2026-2028 (subsector Alojamiento separado; incluye articulado, Anexo I de clasificación profesional y Anexo II con tablas salariales 2026, 2027 y 2028), sin revisiones ni erratas posteriores hasta 06/12/2026."
+  },
+  "convenio_la_rioja_restauracion.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "subsector": "restauracion",
+    "layout": "single_column",
+    "territorio": "la_rioja",
+    "start_page": 1,
+    "end_page": 15,
+    "start_marker": "Convenio colectivo de trabajo para las actividades de restaurantes, cafeterías",
+    "expected_years": [
+      2023,
+      2024,
+      2025
+    ],
+    "justificacion": "BOR n.º 22 (31/01/2024), págs. 1612-1626, Disposición III.427, Resolución 1/2024 de 29/01/2024, código REGCON 26000345011981: Convenio Colectivo de trabajo para la actividad de Restaurantes, Cafeterías, Cafés-Bares, Salas de Fiesta, Casinos, Pubs y Discotecas de La Rioja 2022-2025 en ultraactividad conforme al Art. 6 (subsector Restauración separado; incluye tablas salariales 2023-2025 y cuadro de correspondencia de categorías), sin revisiones ni convenios posteriores hasta 06/12/2026."
+  },
+  "convenio_ceuta.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "ceuta",
+    "start_page": 13,
+    "end_page": 31,
+    "start_marker": "CONVENIO COLECTIVO DE HOSTELERIA DE CEUTA PARA EL PERIODO",
+    "expected_years": [
+      2025,
+      2026,
+      2027,
+      2028,
+      2029
+    ],
+    "justificacion": "BOCCE n.º 6.571 (05/12/2025), págs. 3260-3280 (PDF págs. 13-31 desde Título I), anuncio 777, código REGCON 51100205012025: Convenio Colectivo del Sector de Hostelería de Ceuta 2025-2029 (articulado completo, Anexos I-V con retribuciones 2025-2029 incl. residencia, transporte, vinculación y pp. extra, y Anexo VI Relación de Categorías). Se excluyen págs. 1-12 (sumario, disposiciones previas y acta de firma) y págs. 32-60 (otros decretos municipales), sin modificaciones posteriores hasta 06/12/2026."
+  },
+  "convenio_melilla.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "melilla",
+    "start_page": 2,
+    "end_page": 13,
+    "start_marker": "CONVENIO COLECTIVO HOSTELERÍA MELILLA",
+    "expected_years": [
+      2025,
+      2026,
+      2027,
+      2028
+    ],
+    "justificacion": "BOME n.º 6291 (11/07/2025), págs. 2421-2433 (PDF págs. 2-13 tras Resolución de 26/06/2025), artículo BOME-A-2025-717, código REGCON 52000455011989: Convenio Colectivo del Sector de Hostelería de la Ciudad Autónoma de Melilla 2025-2028 (articulado completo, Anexo I y Anexo II con tablas salariales 2025-2028 por áreas funcionales), sin modificaciones ni erratas posteriores hasta 06/12/2026."
+  },
+  "convenio_valencia.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "territorio": "valencia",
+    "start_page": 3,
+    "end_page": 99,
+    "start_marker": "TEXTO ARTICULADO DEL CONVENIO COLECTIVO INTERSECTORIAL",
+    "skip_pages": [
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      47,
+      48,
+      49,
+      50,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80
+    ],
+    "expected_years": [
+      2025
+    ],
+    "justificacion": "BOP de Valencia n.º 26 (07/02/2023), Anuncio 2023/01380, código REGCON 46001285011982: XVII Convenio Colectivo Intersectorial de Hostelería de la provincia de Valencia 2022-2025, en ultraactividad a 06/12/2026 (DENUNCIADO; nuevo texto 2026-2029 pendiente de publicación oficial en BOP y REGCON). Conserva articulado completo (págs. 3-31), Anexo I de clasificación (pág. 32), tablas vigentes de 2025 (Anexo II págs. 44-46, Anexo II BIS págs. 51-52 y 59-61, Anexo III págs. 70-71 y Anexo IV 2025 págs. 81-82), Anexo V (págs. 83-98) y Anexo VI (pág. 99), omitiendo mediante skip_pages todas las tablas caducadas de 2022-2024."
+  },
+  "convenio_vizcaya.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "vizcaya",
+    "start_page": 2,
+    "end_page": 32,
+    "skip_pages": [
+      21
+    ],
+    "start_marker": "CONVENIO COLECTIVO DE HOSTELERÍA DE BIZKAIA 2021-2027",
+    "expected_years": [],
+    "justificacion": "BOB de Bizkaia n.º 81 (30/04/2025), CVE BOB-2025a081-(III-74), código REGCON 48001205011981: Convenio Colectivo sectorial de Hostelería de Bizkaia 2021-2027 (articulado completo, Anexo II Clasificación del personal por escalas págs. 22-24, Anexo III Colectividades y Anexo IV Subrogación alojamiento). Se omite pág. 21 (Anexo I Tabla Salarial 2025) por actualización vigente con las Tablas Salariales 2026 en BOB n.º 38 de 25/02/2026."
+  },
+  "convenio_vizcaya_tablas_2026.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "vizcaya",
+    "start_page": 2,
+    "end_page": 2,
+    "start_marker": "ACTA DE SESIÓN",
+    "expected_years": [
+      2026
+    ],
+    "justificacion": "BOB de Bizkaia n.º 38 (25/02/2026), CVE BOB-2026a038-(III-29), código REGCON 48001205011981 (Exp. 48/01/0042/2026): Acta de la Comisión Paritaria de 09/02/2026 y Tablas Salariales Año 2026 del Convenio Colectivo de Hostelería de Bizkaia, sin revisiones posteriores hasta 06/12/2026."
+  },
+  "convenio_murcia.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "base",
+    "layout": "single_column",
+    "territorio": "murcia",
+    "start_page": 2,
+    "end_page": 18,
+    "start_marker": "Convenio colectivo de Hostelería de la Región de Murcia",
+    "expected_years": [],
+    "justificacion": "BORM n.º 157 (10/07/2023), Anuncio 4258, NPE A-100723-4258, código REGCON 30000805011981: Convenio Colectivo de Hostelería de la Región de Murcia 2023-2025, en ultraactividad indefinida tras denuncia de 10/11/2025 sin nuevo convenio ni tablas 2026 publicadas a 06/12/2026. Conserva articulado completo y Anexo I (págs. 2-18), excluyendo págs. 19-24 (tablas 2023 sustituidas por BORM n.º 176 de 30/07/2024)."
+  },
+  "convenio_murcia_tablas_2024_errata.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "doc_role": "tablas",
+    "layout": "single_column",
+    "territorio": "murcia",
+    "start_page": 2,
+    "end_page": 8,
+    "start_marker": "ACUERDO TABLAS SALARIALES PARA EL AÑO 2024",
+    "force_gemini_pages": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "expected_years": [
+      2024
+    ],
+    "justificacion": "BORM n.º 176 (30/07/2024), Anuncio 3949, NPE A-300724-3949, código REGCON 30000805011981 (Exp. 30/01/0167/2024): Publicación íntegra corregida del Acuerdo de Tablas Salariales 2024 (6 Áreas Funcionales con Salario Base y Plus SMI por categorías de establecimientos), que rectifica y sustituye íntegramente el anuncio truncado BORM n.º 172 (25/07/2024). Últimas tablas salariales oficiales publicadas en BORM hasta 06/12/2026 (con incremento pactado 3,00% + Plus SMI 0,5% en 2025 recogido en Art. 28/Anexos y REGCON)."
   }
 }

@@ -1259,11 +1259,23 @@ class AiHorecaVectorStore:
                 parts = [p.strip() for p in s.strip("|").split("|")]
                 header_cols = " | ".join(parts[1:]) if len(parts) > 1 else s
                 break
+        intro_lines = [
+            ln.strip()
+            for ln in doc.text.splitlines()
+            if ln.strip().startswith(("##", "###"))
+            or re.match(r"(?i)^(?:[IVXLCDM]{1,5}\s*[.\-–—]+|\d+\s*[.\-–—)])\s+", ln.strip())
+        ]
         surface = f"{doc.titulo_o_capitulo} | {doc.articulo} | {header_cols}".lower()
+        if not cls._DOC_SUBSECTOR_INCLUDE[subsector].search(surface) and intro_lines:
+            surface = f"{surface} | {' | '.join(intro_lines)}".lower()
         if not cls._DOC_SUBSECTOR_INCLUDE[subsector].search(surface):
             return False
         if subsector == "restauracion":
-            if cls._DOC_RESTAURACION_EXCLUDE_RE.search(surface):
+            base_surface = f"{doc.titulo_o_capitulo} | {doc.articulo} | {header_cols}".lower()
+            has_rest_intro = any(re.search(r"(?i)\b(?:restaurantes?|cafeter[íi]as?|bares?|tenedores?)\b", ln) for ln in intro_lines)
+            if cls._DOC_RESTAURACION_EXCLUDE_RE.search(base_surface):
+                return False
+            if cls._DOC_RESTAURACION_EXCLUDE_RE.search(surface) and not has_rest_intro:
                 return False
             if cls._DOC_RESTAURACION_SECONDARY_EXCLUDE_RE.search(surface) and not re.search(
                 r"(?i)\b(?:restaurantes?|tenedores?)\b",
@@ -1294,18 +1306,23 @@ class AiHorecaVectorStore:
         heading_lines = [
             ln.strip()
             for ln in doc.text.splitlines()
-            if ln.strip().startswith("###") or ln.strip().startswith("##")
+            if ln.strip().startswith(("##", "###"))
+            or re.match(r"(?i)^(?:[IVXLCDM]{1,5}\s*[.\-–—]+|\d+\s*[.\-–—)])\s+", ln.strip())
         ]
         surface = " | ".join([doc.titulo_o_capitulo or "", doc.articulo or "", *heading_lines]).lower()
+        word_num_map = {"un": 1, "una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5}
         clause_re = re.compile(
-            r"(?i)\b([1-5](?:\s*(?:,|y|o|a|[-–—/])\s*[1-5])*)\s*(?:\*\s*)?(estrellas?|tenedores?)\b"
+            r"(?i)\b((?:[1-5]|un[oa]?|dos|tres|cuatro|cinco)(?:\s*(?:,|y|o|a|[-–—/])\s*(?:[1-5]|un[oa]?|dos|tres|cuatro|cinco))*)\s*(?:\*\s*)?(estrellas?|tenedores?)\b"
         )
         matched_kind_clauses: list[set[int]] = []
         for nums_raw, unit_raw in clause_re.findall(surface):
             unit = "estrellas" if unit_raw.lower().startswith("estrell") else "tenedores"
             if unit != tier_kind:
                 continue
-            nums = {int(d) for d in re.findall(r"[1-5]", nums_raw)}
+            nums = {
+                int(tok) if tok.isdigit() else word_num_map[tok.lower()]
+                for tok in re.findall(r"(?i)\b(?:[1-5]|un[oa]?|dos|tres|cuatro|cinco)\b", nums_raw)
+            }
             if nums and len(nums) == 2 and re.search(r"\b[1-5]\s*(?:[-–—]|a)\s*[1-5]\b", nums_raw):
                 nums = set(range(min(nums), max(nums) + 1))
             if nums:
@@ -1370,7 +1387,7 @@ class AiHorecaVectorStore:
         surface = f"{doc.titulo_o_capitulo} {doc.articulo} {body_head}"
         return bool(
             re.search(
-                r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos\s+econ[óo]micos\s+(?:no\s+incluidos|adicionales)|complementos\s+salariales\s+y\s+extrasalariales|pluses\s+salariales\s+y\s+extrasalariales|tabla\s+de\s+pluses|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]os?\s+extraordinarios?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|vestuario|manutenci[óo]n|seguro\s+colectivo)\b",
+                r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos?\s+econ[óo]micos?(?:\s+(?:no\s+incluidos|adicionales))?|conceptos\s+no\s+salariales|complementos\s+salariales\s+y\s+extrasalariales|pluses\s+salariales\s+y\s+extrasalariales|tabla\s+de\s+pluses|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]i?os?\s+extras?(?:ordinarios)?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|[úu]tiles\s+y\s+herramientas|bolsa\s+de\s+vacaciones|vestuario|manutenci[óo]n|seguro\s+colectivo)\b",
                 surface,
             )
         )
@@ -1415,7 +1432,7 @@ class AiHorecaVectorStore:
             body_head = body_text[:350]
             has_cls_items = "|" in body_text or bool(
                 re.search(
-                    r"(?i)\b(?:cociner|camarer|recepcionist|ayudante|gobernant|estrellas?|tenedores?|llaves?|campings?|hostales?|pensiones?|casas\s+rurales|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivel\s+(?:[ivx]+|[1-6]))\b",
+                    r"(?i)\b(?:cociner|camarer|recepcionist|ayudante|gobernant|estrellas?|tenedores?|llaves?|campings?|hostales?|pensiones?|casas\s+rurales|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivel\s+(?:[ivx]+|[1-6])|calificaci[óo]n\s+(?:primera|segunda|tercera|cuarta|quinta|especial))\b",
                     body_text,
                 )
             )
@@ -1423,13 +1440,13 @@ class AiHorecaVectorStore:
                 return False
             return bool(
                 re.search(
-                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
+                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|clasificaci[óo]n\s+del\s+personal\s+por\s+escalas|tablas?\s+de\s+clasificaci[óo]n\s+del\s+personal(?:\s+a\s+efectos\s+retributivos)?|relaci[óo]n\s+de\s+categor[íi]as|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
                     f"{surface} {body_head}",
                 )
                 or (
                     "anexo" in doc.titulo_o_capitulo.lower()
                     and re.search(
-                        r"(?i)\b(?:GRUPO\s+(?:[IVX]+|PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|S[ÉE]PTIMO|OCTAVO|[A-C]\b)|NIVEL\s+(?:[IVX]+|[1-6]\.?[º°]?)|CATEGOR[ÍI]A\s+[A-D]\b|CLASIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA))\b",
+                        r"(?i)\b(?:GRUPO\s+(?:[IVX]+|PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|S[ÉE]PTIMO|OCTAVO|[A-C]\b)|NIVEL\s+(?:[IVX]+|[1-6]\.?[º°]?)|CATEGOR[ÍI]A\s+[A-D]\b|CLASIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA)|CALIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA|ESPECIAL))\b",
                         body_head,
                     )
                 )
@@ -1640,8 +1657,38 @@ class AiHorecaVectorStore:
         ),
         (
             "herramientas",
-            r"(?i)(?:desgaste\s+de\s+)?herramientas",
-            "desgaste de herramientas utensilios particulares cuchillos personal de cocina",
+            r"(?i)(?:desgaste\s+de\s+)?herramientas|[úu]tiles\s+y\s+herramientas",
+            "desgaste de herramientas utiles y herramientas utensilios particulares cuchillos personal de cocina",
+        ),
+        (
+            "residencia",
+            r"(?i)(?:plus|complemento|indemnizaci[óo]n)\s+(?:de\s+|por\s+)?residencia|\bresidencia\b",
+            "plus de residencia complemento residencia indemnizacion por residencia cuantia mensual porcentaje salario base",
+        ),
+        (
+            "vinculacion",
+            r"(?i)(?:plus|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n\b",
+            "plus de vinculacion premio vinculacion compensacion por vinculacion antiguedad consolidada trienios cuatrienios",
+        ),
+        (
+            "garantizado",
+            r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima|\bplus\s+smi\b",
+            "salario garantizado complemento garantizado garantia minima salario minimo interprofesional smi",
+        ),
+        (
+            "bolsa_vacaciones",
+            r"(?i)bolsa\s+de\s+vacaciones",
+            "bolsa de vacaciones cuantia anual vacaciones retribuidas",
+        ),
+        (
+            "servicios_extras",
+            r"(?i)servicios?\s+extras?(?:ordinarios)?",
+            "servicios extras servicios extraordinarios banquetes comuniones bautizos bodas",
+        ),
+        (
+            "conceptos_no_salariales",
+            r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
+            "conceptos no salariales concepto economico vestuario calzado mantenimiento ropa",
         ),
     )
 
@@ -1921,7 +1968,7 @@ class AiHorecaVectorStore:
         asks_hours_extra_q = bool(re.search(r"(?i)horas?\s+extra(?:ordinaria)?s?", clean_q))
         asks_aux_q = bool(
             re.search(
-                r"(?i)\b(?:plus|nocturnidad|manutenci[óo]n|herramientas|ropa|seguro|quebranto|alojamiento)\b",
+                r"(?i)\b(?:plus|nocturnidad|manutenci[óo]n|herramientas|[úu]tiles|ropa|vestuario|calzado|seguro|quebranto|alojamiento|residencia|vinculaci[óo]n|garantizado|garant[íi]a|smi|bolsa\s+de\s+vacaciones|servicios?\s+extras?)\b",
                 clean_q,
             )
         )
@@ -2260,6 +2307,32 @@ class AiHorecaVectorStore:
                 prov_euro_tables,
                 explicit_years,
             )
+            special_regime_re = re.compile(
+                r"(?i)\b(?:sin\s+experiencia|plan\s+de\s+etapas|r[ée]gimen\s+transitorio|en\s+formaci[óo]n|menor(?:es)?\s+de\s+18)\b"
+            )
+            if not special_regime_re.search(clean_intent_q):
+                pref_pool = (
+                    [d for d in prov_euro_tables if d.chunk_id in preferred_euro_ids]
+                    if preferred_euro_ids
+                    else prov_euro_tables
+                )
+                general_non_aux = [
+                    d
+                    for d in pref_pool
+                    if not self._is_auxiliary_concepts_table(d)
+                    and not special_regime_re.search(f"{d.titulo_o_capitulo} {d.articulo}")
+                ]
+                special_non_aux = [
+                    d
+                    for d in prov_euro_tables
+                    if not self._is_auxiliary_concepts_table(d)
+                    and special_regime_re.search(f"{d.titulo_o_capitulo} {d.articulo}")
+                ]
+                if general_non_aux and special_non_aux:
+                    special_ids = {d.chunk_id for d in special_non_aux}
+                    stale_euro_ids.update(special_ids)
+                    if preferred_euro_ids:
+                        preferred_euro_ids -= special_ids
             if preferred_euro_ids:
                 pref_min_year = min(
                     (self._extract_chunk_year(d) for d in prov_euro_tables if d.chunk_id in preferred_euro_ids),
@@ -2330,7 +2403,7 @@ class AiHorecaVectorStore:
             )
             asks_aux_concepts = bool(
                 re.search(
-                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturnidad|nocturno|domingos?|festivos?|formaci[óo]n|calzado|idiomas?)|plus\s+nocturno|horas?\s+nocturnas?|salario\s+en\s+especie|complemento\s+(?:lineal(?:\s+de(?:l)?\s+convenio)?|de\s+(?:calzado|formaci[óo]n))|mantenimiento\s+de\s+ropa|limpieza\s+de\s+uniformes?|compensaci[óo]n\s+(?:en\s+met[áa]lico\s+)?de\s+ropa|paga\s+de\s+octubre|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|calzado|herramientas|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
+                    r"(?i)\b(?:plus(?:es)?\s+(?:de\s+|por\s+)?(?:cultural|transporte|altura|asistencia|puntualidad|productividad|convenio|vestuario|ropa|nocturnidad|nocturno|domingos?|festivos?|formaci[óo]n|calzado|idiomas?|residencia|vinculaci[óo]n|smi)|plus\s+nocturno|horas?\s+nocturnas?|salario\s+en\s+especie|(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima|complemento\s+(?:lineal(?:\s+de(?:l)?\s+convenio)?|de\s+(?:calzado|formaci[óo]n|residencia|vinculaci[óo]n))|mantenimiento\s+de\s+ropa|limpieza\s+de\s+uniformes?|compensaci[óo]n\s+(?:en\s+met[áa]lico\s+)?de\s+ropa|paga\s+de\s+octubre|bolsa\s+de\s+vacaciones|servicios?\s+extras?(?:ordinarios)?|conceptos?\s+(?:no\s+salariales?|econ[óo]micos?)|domingos?\s+y\s+festivos?|nocturnidad|manutenci[óo]n|calzado|herramientas|[úu]tiles(?:\s+y\s+herramientas)?|ropa\s+de\s+trabajo|seguro\s+de\s+vida|premio\s+(?:de|por)\s+(?:matrimonio|natalidad|nacimiento|jubilaci[óo]n)|quebranto\s+de\s+moneda|alojamiento)\b",
                     clean_intent_q,
                 )
             )
@@ -2343,7 +2416,7 @@ class AiHorecaVectorStore:
                     else tok[:6].lower()
                 )
                 for tok in re.findall(
-                    r"(?i)(?:complemento\s+lineal(?:\s+de(?:l)?\s+convenio)?|plus(?:\s+de)?\s+convenio|cultural|transporte|asistencia|puntualidad|productividad|vestuario|ropa|nocturn|manutenci|especie|calzad|uniform|formaci|idioma|herramienta|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr)",
+                    r"(?i)(?:complemento\s+lineal(?:\s+de(?:l)?\s+convenio)?|plus(?:\s+de)?\s+convenio|cultural|transporte|asistencia|puntualidad|productividad|vestuario|ropa|nocturn|manutenci|especie|calzad|uniform|formaci|idioma|herramienta|[úu]tiles|seguro|matrimonio|natalidad|nacimiento|jubilaci|quebranto|alojamiento|doming|festiv|octubr|residen|vinculac|garantiz|garant[íi]a|vacacion|extras|smi)",
                     clean_intent_q,
                 )
             ]
@@ -2384,8 +2457,14 @@ class AiHorecaVectorStore:
                 else active_budget
             )
             active_budget = terr_budget
+            cls_table_slots = (
+                2
+                if needs_dual_cls_tables
+                else (1 if (distinct_cls_sections and is_remuneration_query) else 0)
+            )
             needed_table_slots = (
                 (1 if prov_euro_tables else 0)
+                + cls_table_slots
                 + (
                     1
                     if (
@@ -2512,6 +2591,34 @@ class AiHorecaVectorStore:
                     (
                         r"(?i)\bsmi\b|salario\s+m[íi]nimo\s+interprofesional",
                         r"(?i)\bsmi\b|salario\s+m[íi]nimo|garant[íi]a\s+smi",
+                    ),
+                    (
+                        r"(?i)plus(?:es)?\s+(?:de\s+|por\s+)?residencia",
+                        r"(?i)(?:plus|complemento)\s+(?:de\s+|por\s+)?residencia",
+                    ),
+                    (
+                        r"(?i)(?:plus(?:es)?|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n\s+(?:a\s+la\s+empresa|en\s+el\s+servicio)",
+                        r"(?i)(?:plus|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n\b",
+                    ),
+                    (
+                        r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima",
+                        r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima",
+                    ),
+                    (
+                        r"(?i)bolsa\s+de\s+vacaciones",
+                        r"(?i)bolsa\s+de\s+vacaciones",
+                    ),
+                    (
+                        r"(?i)servicios?\s+extras?",
+                        r"(?i)servicios?\s+extras?|servicios?\s+extraordinarios?",
+                    ),
+                    (
+                        r"(?i)[úu]tiles\s+y\s+herramientas|desgaste\s+de\s+herramientas",
+                        r"(?i)[úu]tiles\s+y\s+herramientas|desgaste\s+de\s+herramientas",
+                    ),
+                    (
+                        r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
+                        r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
                     ),
                 )
                 matched_specific_specs = [
@@ -2671,6 +2778,7 @@ class AiHorecaVectorStore:
                                 if d.chunk_id not in selected_ids
                                 and d.chunk_id not in stale_euro_ids
                                 and d.tipo_contenido == "anexo_o_disposicion"
+                                and not re.match(r"(?i)^art[íi]culo\b", (d.articulo or "").strip())
                                 and not self._is_classification_level_table(d, include_seniority_tables)
                                 and re.search(art_pat, f"{d.titulo_o_capitulo} {d.articulo} {d.text}")
                             ]
@@ -2795,6 +2903,15 @@ class AiHorecaVectorStore:
                             and self._doc_matches_establishment_tier(d, target_tier[0], target_tier[1]),
                             1,
                         )
+                if _t_euro_tbl_count() == 0 and target_tier is not None:
+                    _pick_with_period_preference(
+                        lambda d: d.tipo_contenido == "tabla_salarial"
+                        and self._is_monetary_table(d)
+                        and not self._is_auxiliary_concepts_table(d)
+                        and self._doc_matches_establishment_subsector(d, target_subsector)
+                        and not self._doc_declares_conflicting_establishment_tier(d, target_tier[0], target_tier[1]),
+                        1,
+                    )
                 if _t_euro_tbl_count() == 0 and role_stems:
                     _pick_with_period_preference(
                         lambda d: d.tipo_contenido == "tabla_salarial"
@@ -2945,7 +3062,19 @@ class AiHorecaVectorStore:
                         1,
                         terr_cands,
                     )
-                if needs_dual_cls_tables:
+                reserve_secondary_euro = (
+                    1
+                    if (
+                        has_separate_extra_pay_table
+                        or has_separate_concepts_table
+                        or has_separate_hours_extra_table
+                    )
+                    else 0
+                )
+                if (
+                    needs_dual_cls_tables
+                    and len(selected) + 1 + reserve_secondary_euro <= active_budget
+                ):
                     selected_cls_sections = {
                         (s.titulo_o_capitulo.strip(), s.tipo_contenido)
                         for s in selected
