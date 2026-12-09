@@ -291,8 +291,8 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertEqual(fake_state.active_session_id, sid)
         mock_service.create_session.assert_not_called()
 
-    def test_ui_sidebar_renders_three_collapsible_expanders(self) -> None:
-        """Verifica que _render_sidebar envuelve sus 3 bloques en st.expander desplegables."""
+    def test_ui_sidebar_renders_editorial_sections_and_legal_controls(self) -> None:
+        """Verifica que _render_sidebar renderiza el panel editorial, modo técnico, RGPD y contacto."""
         from contextlib import nullcontext
         from src.app import ui
 
@@ -310,6 +310,7 @@ class TestAuditRemediation(unittest.TestCase):
             visitor_session_ids=["ses-demo01"],
             active_session_id="ses-demo01",
             turn_telemetry_cache={},
+            technical_audit_mode=False,
         )
         expander_titles: list[tuple[str, bool]] = []
 
@@ -331,11 +332,24 @@ class TestAuditRemediation(unittest.TestCase):
             active_sid = ui._render_sidebar(mock_service)
 
         self.assertEqual(active_sid, "ses-demo01")
-        self.assertEqual(len(expander_titles), 3)
-        self.assertTrue(expander_titles[0][0].startswith("1. Gestión de Tu Sesión"))
-        self.assertTrue(expander_titles[1][0].startswith("2. Working Memory"))
-        self.assertTrue(expander_titles[2][0].startswith("3. Contacto y Privacidad"))
-        self.assertTrue(all(exp is True for _, exp in expander_titles))
+        fake_st.toggle.assert_called_once()
+        toggle_args, toggle_kwargs = fake_st.toggle.call_args
+        self.assertEqual(toggle_args[0], "Modo auditoría técnica")
+        self.assertEqual(toggle_kwargs.get("key"), "technical_audit_mode")
+
+        self.assertEqual(expander_titles, [("Leer condiciones completas", False)])
+
+        fake_st.link_button.assert_called_once()
+        link_args, _ = fake_st.link_button.call_args
+        self.assertIn(ui.CONTACT_EMAIL, link_args[0])
+        self.assertTrue(link_args[1].startswith(f"mailto:{ui.CONTACT_EMAIL}"))
+
+        rendered_markdown = "\n".join(str(call.args[0]) for call in fake_st.markdown.call_args_list if call.args)
+        self.assertIn("ah-context-card", rendered_markdown)
+        self.assertIn("ah-sidebar-legal", rendered_markdown)
+        self.assertIn("Convenios colectivos de España", rendered_markdown)
+        self.assertNotIn("Working Memory", rendered_markdown)
+        self.assertNotIn("1. Gestión de Tu Sesión", rendered_markdown)
 
     # -------------------------------------------------------------------------
     # Mejoras de auditoría 27/11: objeciones conversacionales, topónimos y costes
