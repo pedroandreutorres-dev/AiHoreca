@@ -164,6 +164,7 @@ class AiHorecaEngineService:
                             "src.domain.territories",
                             "src.llm.client",
                             "src.retrieval.table_classifier",
+                            "src.retrieval.reranker",
                             "src.retrieval.vector_store",
                             "src.graph.state",
                             "src.graph.memory",

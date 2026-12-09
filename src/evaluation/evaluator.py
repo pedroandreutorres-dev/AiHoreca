@@ -33,8 +33,8 @@ from pydantic import BaseModel, Field
 from src.config import EVALUATION_RESULTS_PATH, GEMINI_LITE_MODEL
 from src.evaluation.golden_dataset import GoldenTestCase, get_golden_dataset
 from src.graph.memory import SessionMemoryStore
-from src.graph.nodes import _call_structured_llm
 from src.graph.workflow import build_aihoreca_graph, run_legal_query
+from src.llm.client import call_structured_llm as _call_structured_llm
 from src.retrieval.chunker import chunk_all_processed_documents
 from src.retrieval.vector_store import AiHorecaVectorStore
 

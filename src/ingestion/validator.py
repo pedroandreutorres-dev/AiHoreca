@@ -19,7 +19,7 @@ from typing import Iterable, Optional
 import pymupdf
 
 from src.config import BOUNDARIES_CACHE_PATH, PROCESSED_DATA_DIR, RAW_DATA_DIR
-from src.ingestion.pdf_ingestor import (
+from src.ingestion.pdf_text import (
     _apply_text_markers,
     _extract_bilingual_right_es_page_text,
 )
