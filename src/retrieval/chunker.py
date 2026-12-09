@@ -75,6 +75,7 @@ _RESIDUAL_NOISE_LINE = re.compile(
     r"boc\.cantabria\.es.*|"
     r"cve-20[12]\d-\d{3,6}.*|"
     r"bopz|"
+    r"n[úu]m\.\s+bop\s+\d+\s+·.*|"
     r"firmado\s+de\s+conformidad\s+con\s+el\s+art\.\s*\d+\s+del\s+reglamento.*|"
     r"documento\s+firmado\s+electr[óo]nicamente\.?\s+verificable\s+en.*|"
     r"n[úu]m\.?\s*\d+|"
@@ -88,26 +89,28 @@ _STANDALONE_TABLE_SECTION_RE = re.compile(
     r"ESTABLECEMENTOS\s+D[AE]\s+SECCI[ÓO]N|"
     r"TABLAS?\s+SALARIAL(?:ES)?|"
     r"T[ÁA]BOAS?\s+SALARIA(?:IS|LES)|"
+    r"TAULES?\s+SALARIALS?|"
     r"CONVENIO\s+PROVINCIAL|"
     r"Conceptos\s+econ[óo]micos\s+no\s+incluidos\s+en\s+las\s+tablas\s+salariales|"
     r"Desde\s+\d{2}/\d{2}/202\d)[^\n]*?)\**$"
 )
 
 _CHAPTER_OR_TITLE_RE = re.compile(
-    r"(?i)^(?:(?:#{1,4}\s*)?\**((?:(?:T[ÍI]TULO|CAP[ÍI]TULO|ANEXO|PROTOCOLO)\s+(?!d[ée]cimo\b|del?\s+presente\s+convenio\b)[IVXLCDM0-9]+(?!\s+del\s+(?:convenio\s+colectivo,|presente\s+convenio\b))|TABLAS?\s+DE\s+RETRIBUCIONES\b|T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\.?\b)[^\n]*?)\**|"
-    r"#{1,4}\s+\**((?:A\s*N\s*E\s*X\s*O(?:\s+(?:[ÚU]NICO|GRUPOS\s+PROFESIONALES))?|DISPOSICIONES\s+(?:ADICIONALES|TRANSITORIAS|DEROGATORIAS|FINALES)))\**)$"
+    r"(?i)^(?:(?:#{1,4}\s*)?\**((?:(?:T[ÍI]TULO|CAP[ÍI]TULO|CAP[ÍI]TOL|ANEXO|ANNEX|PROTOCOLO)\s+(?!d[ée]cimo\b|del?\s+presente\s+convenio\b)[IVXLCDM0-9]+(?!\s+del\s+(?:convenio\s+colectivo,|presente\s+convenio\b))|TABLAS?\s+DE\s+RETRIBUCIONES\b|T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\.?\b|TAULES?\s+SALARIALS?\b)[^\n]*?)\**|"
+    r"#{1,4}\s+\**((?:A\s*N\s*E\s*X\s*O(?:\s+(?:[ÚU]NICO|GRUPOS\s+PROFESIONALES))?|DISPOSICIONES\s+(?:ADICIONALES|TRANSITORIAS|DEROGATORIAS|FINALES)|DISPOSICIONS\s+(?:ADDICIONALS|TRANSIT[ÒO]RIES|DEROGAT[ÒO]RIES|FINALS)))\**)$"
 )
 
 _TABLE_YEAR_OR_PROVINCE_RE = re.compile(
-    r"(?i)^(?:#{1,4}\s*)?\**(?:TABLAS?\s+SALARIAL(?:ES)?\s+(?:A[ÑN]OS?\s+(?:DEL\s+\d{2}/\d{2}/)?|PARA\s+EL\s+A[ÑN]O\s+)?2\.?02[3-9][^\n]*|T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\s+2\.?02[3-9][^\n]*|SALARIO\s+BASE\s+(?:MENSUAL|MANSUAL|ANUAL)\s+2\.?02[3-9][^\n]*|HORAS?\s+EXTRAS?\s+2\.?02[3-9][^\n]*|INCREMENTO\s+2\.?02[3-9][^\n]*|[A-D]\)\s*(?:Barcelona|Tarragona|Girona|Lleida)[^\n]*)\**$"
+    r"(?i)^(?:#{1,4}\s*)?\**(?:TABLAS?\s+SALARIAL(?:ES)?\s+(?:A[ÑN]OS?\s+(?:DEL\s+\d{2}/\d{2}/)?|PARA\s+EL\s+A[ÑN]O\s+)?2\.?02[3-9][^\n]*|T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\s+2\.?02[3-9][^\n]*|TAULES?\s+SALARIALS?\s+(?:(?:1e|2º|3er)\s+any[^\n]*|(?:PER\s+A\s+L['’]ANY\s+)?2\.?02[3-9][^\n]*)|SALARIO\s+BASE\s+(?:MENSUAL|MANSUAL|ANUAL)\s+2\.?02[3-9][^\n]*|HORAS?\s+EXTRAS?\s+2\.?02[3-9][^\n]*|INCREMENTO\s+2\.?02[3-9][^\n]*|[A-D]\)\s*(?:Barcelona|Tarragona|Girona|Lleida)[^\n]*)\**$"
 )
 
 _ARTICLE_START_RE = re.compile(
     r"(?i)^(?:#{1,4}\s*)?\**((?:Art[íi]culo|Artigo|Article|Art\.)(?:\.-|\.)?\s*\d+(?:\s*(?:º|\.º))?(?:\s*(?:bis|ter|quater))?(?:\s*$|(?:(?:\s*\.|\s*[-–—]|(?<=\bbis):|(?<=\bter):|(?<=\bquater):))\s*(?!(?:de\s+la\s+Ley|del\s+Estatuto|del\s+Real\s+Decreto))[^\n]*?))\**$"
+    r"|^#{1,4}\s+\**(Article\s+\d+(?:\s*(?:è|er|n|t|bis|ter|quater))?\s+(?-i:[A-ZÁÉÍÓÚÀÈÌÒÙÜÑ])[^\n]*?)\**$"
 )
 
 _DISPOSITION_START_RE = re.compile(
-    r"(?i)^(?:#{1,4}\s*)?\**(Disposici[óo]n\s+(?:adicional|transitoria|derogatoria|final)\s+(?![^\n]{0,40},\s+en\s+(?:el\s+que|la\s+que|los\s+que)\b)[^\n]+?)\**$"
+    r"(?i)^(?:#{1,4}\s*)?\**(Disposici[óo]n?\s+(?:adicional|addicional|transitoria|transit[òo]ria|derogatoria|derogat[òo]ria|final)\s+(?![^\n]{0,40},\s+en\s+(?:el\s+que|la\s+que|los\s+que)\b)[^\n]+?)\**$"
 )
 
 _TOC_HEADER_RE = re.compile(
@@ -118,7 +121,7 @@ _MARKDOWN_SUBHEADING_RE = re.compile(r"^#{2,4}\s+(.+)$")
 
 
 AUTONOMOUS_COMMUNITY_EXPANSION: dict[str, list[str]] = {
-    "catalunya": ["barcelona", "girona", "tarragona", "lleida", "catalunya"],
+    "catalunya": ["barcelona", "girona", "tarragona", "catalunya"],
 }
 
 _CANONICAL_TERRITORY_MAP: dict[str, str] = {
@@ -1524,7 +1527,7 @@ def _infer_document_metadata(
             "Convenio Colectivo Interprovincial de Hostelería y Turismo de Cataluña",
             "convenio_provincial",
             "catalunya",
-            ["barcelona", "girona", "tarragona", "lleida", "catalunya"],
+            ["barcelona", "girona", "tarragona", "catalunya"],
         )
     if territorio == "madrid":
         return (

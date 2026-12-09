@@ -1674,12 +1674,12 @@ Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut 
             self.mem.delete_session(sid)
 
     def test_ui_list_collapse_and_no_global_contagion_when_narrowed(self) -> None:
-        """Verifica colapso de subprovincias sin clave padre, separadores UI y no-contagio desde effective_query."""
+        """Verifica colapso de subprovincias de Cataluña (sin Lleida) y no-contagio desde effective_query."""
         collapsed = _collapse_multiprovincial_territories(
             ["madrid", "barcelona", "girona", "tarragona", "lleida", "leon"],
             self.nodes.indexed_territories,
         )
-        self.assertEqual(collapsed, ["madrid", "catalunya", "leon"])
+        self.assertEqual(collapsed, ["madrid", "catalunya", "lleida", "leon"])
         # Una subprovincia aislada sigue conservando su clave si el usuario solo pidió Barcelona
         single = _collapse_multiprovincial_territories(["barcelona", "madrid"], self.nodes.indexed_territories)
         self.assertEqual(single, ["barcelona", "madrid"])
@@ -1689,7 +1689,7 @@ Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut 
         mock_subset = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
             motivo_clasificacion="Subconjunto explícito",
-            provincias_detectadas_en_turno_actual=["Madrid · Cataluña (Barcelona, Girona, Tarragona, Lleida)"],
+            provincias_detectadas_en_turno_actual=["Madrid · Cataluña (Barcelona, Girona, Tarragona)"],
             cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
@@ -1700,7 +1700,7 @@ Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut 
         )
         state_sub: LegalGraphState = {
             "session_id": "ses-test-no-contagion",
-            "query": "Solo Madrid y Cataluña (Barcelona, Girona, Tarragona, Lleida)",
+            "query": "Solo Madrid y Cataluña (Barcelona, Girona, Tarragona)",
             "session_slots": SessionContextSlots(active_territorio=ALL_TERRITORIES_SENTINEL).model_dump(),
             "conversation_history": [],
         }
@@ -1831,6 +1831,156 @@ Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut 
         audit_res = self.nodes.audit_output_node({**state, **synth_res})
         self.assertTrue(audit_res["audit_report"]["passed"], audit_res["audit_report"]["warnings"])
         self.assertEqual(audit_res["audit_report"]["unverified_numbers"], [])
+
+    def test_auxiliary_mini_tables_do_not_eclipse_base_salary_tables(self) -> None:
+        """Verifica que mini-tablas auxiliares (p. ej. Arts. 21/23 de Murcia) no descartan tablas salariales base."""
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        chunks = chunk_all_processed_documents()
+
+        def _to_docs(terr_filter: str) -> list[RetrievedDocument]:
+            return [
+                RetrievedDocument(
+                    chunk_id=c.chunk_id,
+                    text=c.text,
+                    score=0.5,
+                    rerank_score=0.5,
+                    norma_titulo=c.norma_titulo,
+                    capa_normativa=c.capa_normativa,
+                    territorio=c.territorio,
+                    titulo_o_capitulo=c.titulo_o_capitulo,
+                    articulo=c.articulo,
+                    tipo_contenido=c.tipo_contenido,
+                    source_file=c.source_file,
+                )
+                for c in chunks
+                if c.territorio == terr_filter and c.tipo_contenido == "tabla_salarial"
+            ]
+
+        mur_euro = [d for d in _to_docs("murcia") if vs._is_monetary_table(d)]
+        mur_pref = vs._select_preferred_monetary_tables(mur_euro, [])
+        mur_pref_docs = [d for d in mur_euro if d.chunk_id in mur_pref]
+        self.assertTrue(
+            any("AREA FUNCIONAL TERCERA" in d.articulo and vs._extract_chunk_year(d) == 2024 for d in mur_pref_docs)
+        )
+        self.assertTrue(any("Artículo 23" in d.articulo for d in mur_pref_docs))
+        self.assertTrue(any(not vs._is_auxiliary_concepts_table(d) for d in mur_pref_docs))
+
+        cat_euro = [d for d in _to_docs("catalunya") if vs._is_monetary_table(d)]
+        cat_pref = vs._select_preferred_monetary_tables(cat_euro, [])
+        cat_pref_docs = [d for d in cat_euro if d.chunk_id in cat_pref]
+        self.assertTrue(cat_pref_docs)
+        self.assertTrue(all(vs._extract_chunk_year(d) == 2026 for d in cat_pref_docs))
+
+        lle_euro = [d for d in _to_docs("lleida") if vs._is_monetary_table(d)]
+        lle_pref = vs._select_preferred_monetary_tables(lle_euro, [])
+        lle_pref_docs = [d for d in lle_euro if d.chunk_id in lle_pref]
+        self.assertTrue(any("Taules Salarials 2025" in d.articulo and not vs._is_auxiliary_concepts_table(d) for d in lle_pref_docs))
+        self.assertTrue(all(vs._extract_chunk_year(d) == 2025 for d in lle_pref_docs))
+
+    def test_catalunya_provinces_and_lleida_have_dedicated_salary_tables(self) -> None:
+        """Verifica desacoplamiento de Lleida y presencia real de tablas vigentes en BCN/TGN/GIR/LLE."""
+        from src.graph.nodes import AUTONOMOUS_COMMUNITY_EXPANSION
+        from src.retrieval.chunker import chunk_all_processed_documents
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        self.assertNotIn("lleida", AUTONOMOUS_COMMUNITY_EXPANSION["catalunya"])
+        chunks = chunk_all_processed_documents()
+
+        cat_chunks = [c for c in chunks if c.source_file == "convenio_catalunya_bcn.md"]
+        self.assertTrue(cat_chunks)
+        for c in cat_chunks:
+            self.assertNotIn("lleida", c.provincias_aplicables)
+            for prov in ("barcelona", "girona", "tarragona"):
+                self.assertIn(prov, c.provincias_aplicables)
+
+        for prov in ("barcelona", "tarragona", "girona"):
+            prov_tabs = [
+                c
+                for c in cat_chunks
+                if c.tipo_contenido == "tabla_salarial" and prov in f"{c.titulo_o_capitulo} {c.articulo}".lower()
+            ]
+            self.assertTrue(any("2026" in c.text for c in prov_tabs), f"Falta tabla 2026 para {prov}")
+
+        lle_chunks = [c for c in chunks if c.territorio == "lleida"]
+        self.assertTrue(any(c.source_file == "convenio_lleida_tablas_2025.md" for c in lle_chunks))
+        self.assertTrue(any("Cambrers/es" in c.text and "Cuiner/a" in c.text for c in lle_chunks))
+        lle_cls = [
+            c
+            for c in lle_chunks
+            if vs._is_classification_level_table(
+                RetrievedDocument(
+                    chunk_id=c.chunk_id,
+                    text=c.text,
+                    score=0.5,
+                    norma_titulo=c.norma_titulo,
+                    capa_normativa=c.capa_normativa,
+                    territorio=c.territorio,
+                    titulo_o_capitulo=c.titulo_o_capitulo,
+                    articulo=c.articulo,
+                    tipo_contenido=c.tipo_contenido,
+                    source_file=c.source_file,
+                )
+            )
+        ]
+        self.assertTrue(any("Nivells salarials" in c.articulo for c in lle_cls))
+
+    def test_synthesis_failover_order_defers_preview_on_normal_turns(self) -> None:
+        """Verifica que en turnos normales GEMINI_AUDIT_RETRY_MODEL queda al final y no bloquea el failover."""
+        from src.config import GEMINI_AUDIT_RETRY_MODEL, GEMINI_LITE_MODEL
+        from src.graph.state import LegalSynthesisSchema
+
+        captured: list[tuple[str, list[str]]] = []
+
+        def _fake_synth(*, preferred_model, fallback_models=None, **kwargs):
+            captured.append((preferred_model, list(fallback_models or [])))
+            return (
+                LegalSynthesisSchema(
+                    respuesta_final_markdown="El salario base es 1.528,13 € (Art. 35 Convenio de Lleida).",
+                    jerarquia_normativa_aplicada="Convenio Provincial de Lleida > VI ALEH > ET",
+                    citas_normativas=[
+                        {
+                            "norma": "Convenio de Lleida",
+                            "capa_normativa": "convenio_provincial",
+                            "articulo_o_tabla": "Art. 35 y Taules Salarials 2025",
+                            "extracto_clave": "Nivell III: 1.528,13 €",
+                        }
+                    ],
+                    cifras_y_datos_criticos=["1.528,13 €"],
+                ),
+                "mock-synth",
+            )
+
+        base_state: LegalGraphState = {
+            "query": "¿Cuál es el salario base?",
+            "effective_query": "Salario base",
+            "territorio_normalizado": "lleida",
+            "territorios_normalizados": ["lleida"],
+            "retrieved_docs": [],
+            "conversation_history": [],
+            "condiciones_activas": {},
+            "aspectos_a_resolver": ["salario base"],
+            "audit_retry_count": 0,
+        }
+        with patch("src.graph.nodes._call_structured_llm", side_effect=_fake_synth):
+            self.nodes.synthesize_response_node(base_state)
+            self.nodes.synthesize_response_node(
+                {
+                    **base_state,
+                    "audit_retry_count": 1,
+                    "audit_report": {"passed": False, "unverified_numbers": ["9.999 €"], "warnings": ["Error aritmético"]},
+                }
+            )
+
+        normal_pref, normal_fb = captured[0]
+        retry_pref, retry_fb = captured[1]
+        self.assertNotEqual(normal_pref, GEMINI_AUDIT_RETRY_MODEL)
+        self.assertLess(normal_fb.index(GEMINI_LITE_MODEL), normal_fb.index(GEMINI_AUDIT_RETRY_MODEL))
+        self.assertEqual(retry_pref, GEMINI_AUDIT_RETRY_MODEL)
+        self.assertEqual(retry_fb[0], GEMINI_AUDIT_RETRY_MODEL)
 
 
 if __name__ == "__main__":

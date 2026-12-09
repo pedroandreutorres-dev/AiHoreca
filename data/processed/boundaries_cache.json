@@ -1298,5 +1298,25 @@
       2024
     ],
     "justificacion": "BORM n.º 176 (30/07/2024), Anuncio 3949, NPE A-300724-3949, código REGCON 30000805011981 (Exp. 30/01/0167/2024): Publicación íntegra corregida del Acuerdo de Tablas Salariales 2024 (6 Áreas Funcionales con Salario Base y Plus SMI por categorías de establecimientos), que rectifica y sustituye íntegramente el anuncio truncado BORM n.º 172 (25/07/2024). Últimas tablas salariales oficiales publicadas en BORM hasta 06/12/2026 (con incremento pactado 3,00% + Plus SMI 0,5% en 2025 recogido en Art. 28/Anexos y REGCON)."
+  },
+  "convenio_lleida.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "territorio": "lleida",
+    "start_page": 2,
+    "end_page": 45,
+    "justificacion": "El documento comienza en la página 2 con el título del convenio tras la resolución administrativa de la página 1. El texto articulado, anexos y tablas salariales se extienden hasta la página 45, que es la última página del documento antes de la firma final de la Diputación de Lleida.",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "subsector": "general"
+  },
+  "convenio_lleida_tablas_2025.pdf": {
+    "doc_type": "convenio_hosteleria",
+    "territorio": "lleida",
+    "start_page": 1,
+    "end_page": 3,
+    "justificacion": "El documento completo contiene la resolución, actas y las tablas salariales de 2025 para el convenio de hostelería de Lleida, abarcando las páginas 1 a 3 sin la presencia de otros anuncios de administraciones distintas.",
+    "doc_role": "completo",
+    "layout": "single_column",
+    "subsector": "general"
   }
 }

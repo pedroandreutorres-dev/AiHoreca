@@ -82,7 +82,7 @@ _GLOBAL_COMPARISON_RE = re.compile(
 )
 
 AUTONOMOUS_COMMUNITY_EXPANSION: dict[str, list[str]] = {
-    "catalunya": ["barcelona", "girona", "tarragona", "lleida", "catalunya"],
+    "catalunya": ["barcelona", "girona", "tarragona", "catalunya"],
 }
 
 ALL_TERRITORIES_SENTINEL = "todas_las_provincias"
@@ -1446,7 +1446,7 @@ def get_indexed_territories() -> set[str]:
         for md_file in PROCESSED_DATA_DIR.glob("convenio_*.md"):
             stem = _normalize_text(md_file.stem.replace("convenio_", "").replace("_texto", ""))
             if "catalunya" in stem or "bcn" in stem:
-                indexed.update(["catalunya", "barcelona", "girona", "tarragona", "lleida"])
+                indexed.update(["catalunya", "barcelona", "girona", "tarragona"])
             else:
                 indexed.add(stem)
     return indexed
@@ -2908,18 +2908,30 @@ class AiHorecaGraphNodes:
             ):
                 preferred_synth_model = GEMINI_AUDIT_RETRY_MODEL
 
+        if preferred_synth_model == GEMINI_AUDIT_RETRY_MODEL:
+            raw_fallbacks = (
+                GEMINI_AUDIT_RETRY_MODEL,
+                *(
+                    x
+                    for x in GEMINI_FALLBACK_MODELS
+                    if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL)
+                ),
+                GEMINI_LITE_MODEL,
+            )
+        else:
+            raw_fallbacks = (
+                GEMINI_LITE_MODEL,
+                *(
+                    x
+                    for x in GEMINI_FALLBACK_MODELS
+                    if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL, GEMINI_AUDIT_RETRY_MODEL)
+                ),
+                GEMINI_AUDIT_RETRY_MODEL,
+            )
         synth_fallbacks = list(
             dict.fromkeys(
                 m
-                for m in (
-                    GEMINI_AUDIT_RETRY_MODEL,
-                    *(
-                        x
-                        for x in GEMINI_FALLBACK_MODELS
-                        if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL)
-                    ),
-                    GEMINI_LITE_MODEL,
-                )
+                for m in raw_fallbacks
                 if m in GEMINI_FALLBACK_MODELS or m in (GEMINI_AUDIT_RETRY_MODEL, GEMINI_LITE_MODEL)
             )
         )
@@ -2975,8 +2987,8 @@ class AiHorecaGraphNodes:
             "3. REGLAS PARA CONSULTAS SALARIALES / RETRIBUTIVAS (CUANDO EL TURNO ACTUAL PIDA SUELDOS O CÁLCULOS):\n"
             f"   - **Año en curso por defecto ({current_year}), tramos plurianuales e incrementos pactados**: Si el usuario NO especifica un año concreto, **asume siempre que consulta por el año actual ({current_year})**.\n"
             f"     * Si los fragmentos ya incluyen tablas salariales publicadas específicamente para {current_year} (o tramos plurianuales sucesivos del convenio en vigor, p. ej. 2025-2026, 2026-2027 y 2027-2028), utiliza directamente la tabla de {current_year} (y, en convenios plurianuales con varios tramos en el mismo fragmento, muestra una fila por tramo temporal vigente para el nivel y categoría aplicables), **sin volver a sumar porcentajes que ya estén incorporados en dicha tabla**.\n"
-            f"     * **ACTUALIZACIÓN OBLIGATORIA CUANDO NO HAY TABLA PUBLICADA DE {current_year} PERO SÍ INCREMENTO PACTADO**: Si la tabla salarial más reciente publicada en los fragmentos corresponde a un año anterior (ej. {current_year - 1}) **y** otro fragmento recuperado establece un **incremento porcentual fijo y obligatorio aplicable a {current_year}** (por ejemplo, una subida del +4,00% desde el 1 de enero de {current_year} sobre las tablas vigentes a 31 de diciembre de {current_year - 1}), **DEBES indicar siempre la cifra literal de la tabla publicada de origen (citando su año y acuerdo) Y calcular obligatoriamente el importe actualizado para {current_year}** (`Base_Tabla * (1 + Porcentaje/100)`, y su equivalente prorrateado si procede), registrando el cálculo en `calculos_derivados`.\n"
-            f"     * Si la tabla más reciente es anterior a {current_year} y NO consta ningún acuerdo o porcentaje de incremento para {current_year} en los fragmentos recuperados, informa claramente del año de la última tabla publicada disponible sin inventar subidas.\n"
+            f"     * **ACTUALIZACIÓN OBLIGATORIA CUANDO NO HAY TABLA PUBLICADA DE {current_year}**: Si la tabla salarial más reciente publicada en los fragmentos corresponde a un año anterior (ej. {current_year - 2} o {current_year - 1}), **DEBES mostrar siempre los importes literales en € de la última tabla oficial publicada** (citando su año y boletín; **PROHIBIDO dejar celdas salariales vacías o escribir «*Pendiente*» cuando exista tabla oficial publicada en los fragmentos**). Además, si otro fragmento recuperado establece un **incremento porcentual fijo y obligatorio** aplicable a un ejercicio posterior (por ejemplo, +3% en {current_year - 1} o +4% en {current_year}), calcula obligatoriamente el importe actualizado paso a paso (`Base_Tabla * (1 + Porcentaje/100)`) y regístralo en `calculos_derivados`, etiquetando claramente qué cifras son de tabla publicada y cuáles son actualización/proyección pactada.\n"
+            f"     * Si la última tabla publicada o incremento pactado es anterior a {current_year} y NO consta tabla ni porcentaje oficial publicado para {current_year} en los fragmentos recuperados, informa claramente los importes vigentes en la última tabla/actualización oficial disponible señalando que el convenio sigue aplicable (ultraactividad o última revisión publicada) a la espera de publicación de nuevas tablas para {current_year}, sin inventar subidas no pactadas.\n"
             "   - **Distinción entre Grupo Profesional (VI ALEH) y Nivel Salarial o Grupo Propio del Convenio**: No confundas ni equipares nunca el número de Grupo Profesional estatal del VI ALEH (Grupo Profesional I, II o III) con el Nivel Salarial/Retributivo ni con los Grupos propios numerados (p. ej. Grupos 1 a 6 heredados del ALEH V o Niveles I a VIII) del convenio provincial/autonómico aplicable. Antes de leer la tabla salarial, busca SIEMPRE literalmente el puesto consultado (p. ej. `Cocinero/a`, `Camarero/a`, etc.) en TODAS las tablas o listados de clasificación de los fragmentos recuperados (incluidas todas las áreas funcionales contenidas dentro de un mismo fragmento o Anexo) para confirmar el Grupo o Nivel provincial exacto (por ejemplo, muchos convenios conservan Grupos 1–6 donde Cocinero/a o Camarero/a son Grupo 4 aunque el VI ALEH los encuadre en Grupo II). Lee además literalmente los paréntesis o equivalencias de cada columna (p. ej. `Segunda (3 estr / 3 tened)` vs. `Tercera (2 estr / 2 tened)`): jamás equipares mecánicamente un número de estrellas o tenedores con un ordinal distinto si la cabecera literal de la tabla asigna otra categoría.\n"
             "   - **Salario de Categoría vs. Salario Mínimo Anual Garantizado (`#2`)**: Calcula SIEMPRE la retribución anual y mensual real de la categoría a partir de las tablas oficiales vigentes (`Salario_Base_Tabla × Nº_Pagas_Convenio + Pluses_Fijos`). Si el convenio recoge un *Salario Mínimo Anual Garantizado* genérico, explícalo exclusivamente como suelo mínimo inferior (`max(Salario_Categoría, Mínimo_Garantizado)`): **JAMÁS sustituyas el salario real de tabla de una categoría por un mínimo anual garantizado inferior o genérico**, ni mezcles ambos conceptos.\n"
             "   - **Sueldo mensual Sin Prorratear vs. Con Pagas Extras Prorrateadas**: Identifica cuántas **Gratificaciones Extraordinarias (pagas extras)** fija el convenio aplicable (citando su artículo; 12 mensualidades ordinarias + K pagas extras = Total_Pagas_Anuales) y presenta una **Tabla Markdown comparativa clara** en **`€ / mes`** mostrando:\n"
@@ -2991,7 +3003,7 @@ class AiHorecaGraphNodes:
             "   - Registra todas las operaciones aritméticas realizadas en `calculos_derivados` con su fórmula y operandos base para su verificación por el Nodo 5.\n"
             "5. CRITERIO ESTRICTO SOBRE IMPORTES NETOS, IRPF Y COTIZACIONES (ALCANCE EXCLUSIVAMENTE BRUTO Y CARÁCTER ORIENTATIVO):\n"
             "   - Los convenios colectivos y las tablas salariales regulan **exclusivamente importes BRUTOS** (conforme al Art. 26.4 del Estatuto de los Trabajadores, las cargas fiscales y de Seguridad Social corren a cargo de la persona trabajadora). **PROHIBIDO en cualquier caso (incluidas notas o advertencias bruto/neto) citar, introducir o estimar porcentajes numéricos concretos de IRPF o cotización a la Seguridad Social de memoria si no constan literalmente en los fragmentos recuperados**.\n"
-            "   - Siempre que el usuario pregunte por un **importe neto (sueldo neto, hora extra neta, nómina neta) o descuento de impuestos (IRPF / Seguridad Social)**, **es obligatorio advertir de forma destacada que cualquier cálculo neto es ESTRICTAMENTE ORIENTATIVO y aproximado**, ya que el sistema no realiza liquidaciones fiscales de IRPF (el porcentaje de retención depende de las circunstancias personales y familiares del Modelo 145, modalidad contractual y rendimientos anuales totales), **sin inventar ni estimar porcentajes específicos de memoria si no constan en los fragmentos recuperados**. Si muestras una simulación o ejemplo en neto, etiquétalo siempre expresamente como **«Neto Orientativo (aprox.)»**.\n"
+            "   - **SOLO cuando** el usuario pregunte explícitamente por un **importe neto (sueldo neto, hora extra neta, nómina neta) o descuento de impuestos/cotizaciones (IRPF / Seguridad Social)**, advierte de forma destacada que cualquier cálculo neto es **ESTRICTAMENTE ORIENTATIVO**, ya que el porcentaje de retención depende del Modelo 145, modalidad contractual y rendimientos anuales, **sin inventar ni estimar porcentajes específicos de memoria si no constan en los fragmentos**. Si muestras una simulación o ejemplo en neto, etiquétalo como **«Neto Orientativo (aprox.)»**. **PROHIBIDO añadir advertencias sobre nómina neta, IRPF o Modelo 145 cuando el usuario solo pregunta por importes brutos o sueldos de convenio sin mencionar «neto», «IRPF» ni «cotizaciones».**\n"
             "6. FORMATO MATEMÁTICO LIMPIO, CONCISIÓN ESTRUCTURADA Y TRAZABILIDAD CPU:\n"
             "   - Para operaciones aritméticas directas y proporciones en línea (ej. `30h / 40h = 75%`, `80h × 0,75 = 60 horas/año`), utiliza exclusivamente texto plano o negritas limpias. **Está prohibido usar comandos LaTeX complejos (`\\frac`, `\\text`, `\\mathbf`) dentro de delimitadores en línea `$...$`**.\n"
             "   - Mantén breves y telegráficos los campos auxiliares previos del esquema JSON (`jerarquia_normativa_aplicada`, `extracto_clave`, `cifras_y_datos_criticos`) y escribe en `calculos_derivados.formula_aplicada` expresiones aritméticas puras (`1304.76 * 15`), listas para verificación determinista en Python."

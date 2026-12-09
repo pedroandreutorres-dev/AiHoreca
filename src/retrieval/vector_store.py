@@ -776,100 +776,72 @@ class AiHorecaVectorStore:
         explicit_years: list[int],
         reference_date: Optional[date] = None,
     ) -> set[str]:
-        """Selecciona los IDs de tablas monetarias preferentes según la fecha de vigencia o años consultados."""
+        """Selecciona los IDs de tablas monetarias preferentes separando tablas base de conceptos auxiliares."""
         if not docs:
             return set()
         today = reference_date or date.today()
-        raw_spans = [(d, cls._extract_chunk_date_span(d)) for d in docs]
 
-        # Normaliza erratas tipográficas de boletín del tipo `01/01/YYYY - 31/01/YYYY` cuando
-        # no existe ninguna tabla posterior dentro de ese mismo año natural YYYY.
-        spans: list[tuple[RetrievedDocument, Optional[tuple[date, date]]]] = []
-        for d, sp in raw_spans:
-            if (
-                sp is not None
-                and sp[0] == date(sp[0].year, 1, 1)
-                and sp[1] == date(sp[0].year, 1, 31)
-                and not any(
-                    other_sp is not None
-                    and other_sp[0].year == sp[0].year
-                    and other_sp[0] > sp[1]
-                    for _, other_sp in raw_spans
-                )
-            ):
-                spans.append((d, (sp[0], date(sp[0].year, 12, 31))))
-            else:
-                spans.append((d, sp))
+        def _select_group(group_docs: list[RetrievedDocument]) -> set[str]:
+            if not group_docs:
+                return set()
+            raw_spans = [(d, cls._extract_chunk_date_span(d)) for d in group_docs]
 
-        def _refine_definitive_winners(win_docs: list[RetrievedDocument]) -> set[str]:
-            if len(win_docs) > 1:
-                dedicated_tables = [
-                    d
-                    for d in win_docs
-                    if re.search(r"(?i)(?:_tablas|_revision)", d.source_file or "")
-                ]
-                if 0 < len(dedicated_tables) < len(win_docs):
-                    win_docs = dedicated_tables
-            if len(win_docs) > 1:
-                def _pick_definitive(group: list[RetrievedDocument]) -> list[RetrievedDocument]:
-                    if len(group) <= 1:
-                        return group
-                    definitive = [
+            # Normaliza erratas tipográficas de boletín del tipo `01/01/YYYY - 31/01/YYYY` cuando
+            # no existe ninguna tabla posterior dentro de ese mismo año natural YYYY.
+            spans: list[tuple[RetrievedDocument, Optional[tuple[date, date]]]] = []
+            for d, sp in raw_spans:
+                if (
+                    sp is not None
+                    and sp[0] == date(sp[0].year, 1, 1)
+                    and sp[1] == date(sp[0].year, 1, 31)
+                    and not any(
+                        other_sp is not None
+                        and other_sp[0].year == sp[0].year
+                        and other_sp[0] > sp[1]
+                        for _, other_sp in raw_spans
+                    )
+                ):
+                    spans.append((d, (sp[0], date(sp[0].year, 12, 31))))
+                else:
+                    spans.append((d, sp))
+
+            def _refine_definitive_winners(win_docs: list[RetrievedDocument]) -> set[str]:
+                if len(win_docs) > 1:
+                    dedicated_tables = [
                         d
-                        for d in group
-                        if re.search(
-                            r"(?i)\bdefinitiv[ao]s\b",
-                            f"{d.titulo_o_capitulo} {d.articulo} {d.text[:300]}",
-                        )
+                        for d in win_docs
+                        if re.search(r"(?i)(?:_tablas|_revision)", d.source_file or "")
                     ]
-                    return definitive if 0 < len(definitive) < len(group) else group
+                    if 0 < len(dedicated_tables) < len(win_docs):
+                        win_docs = dedicated_tables
+                if len(win_docs) > 1:
+                    def _pick_definitive(group: list[RetrievedDocument]) -> list[RetrievedDocument]:
+                        if len(group) <= 1:
+                            return group
+                        definitive = [
+                            d
+                            for d in group
+                            if re.search(
+                                r"(?i)\bdefinitiv[ao]s\b",
+                                f"{d.titulo_o_capitulo} {d.articulo} {d.text[:300]}",
+                            )
+                        ]
+                        return definitive if 0 < len(definitive) < len(group) else group
 
-                aux_docs = [d for d in win_docs if cls._is_auxiliary_concepts_table(d)]
-                base_docs = [d for d in win_docs if not cls._is_auxiliary_concepts_table(d)]
-                win_docs = _pick_definitive(base_docs) + _pick_definitive(aux_docs)
-            return {d.chunk_id for d in win_docs}
+                    aux_w = [d for d in win_docs if cls._is_auxiliary_concepts_table(d)]
+                    base_w = [d for d in win_docs if not cls._is_auxiliary_concepts_table(d)]
+                    win_docs = _pick_definitive(base_w) + _pick_definitive(aux_w)
+                return {d.chunk_id for d in win_docs}
 
-        if not explicit_years:
-            active_today = [
-                d
-                for d, sp in spans
-                if sp is not None and sp[0] <= today <= sp[1]
-            ]
-            if active_today:
-                return _refine_definitive_winners(active_today)
+            if not explicit_years:
+                active_today = [
+                    d
+                    for d, sp in spans
+                    if sp is not None and sp[0] <= today <= sp[1]
+                ]
+                if active_today:
+                    return _refine_definitive_winners(active_today)
 
-            past_spans = [
-                (d, sp)
-                for d, sp in spans
-                if sp is not None and sp[0].year <= today.year
-            ]
-            if past_spans:
-                max_end = max(sp[1] for _, sp in past_spans)
-                return _refine_definitive_winners(
-                    [d for d, sp in past_spans if sp[1].year == max_end.year]
-                )
-
-            max_yr = max((cls._extract_chunk_year(d) for d in docs), default=0)
-            return (
-                _refine_definitive_winners(
-                    [d for d in docs if cls._extract_chunk_year(d) == max_yr]
-                )
-                if max_yr > 0
-                else set()
-            )
-
-        req_years = set(explicit_years)
-        matching = [
-            (d, sp)
-            for d, sp in spans
-            if sp is not None
-            and any(
-                sp[0] <= date(y, 12, 31) and sp[1] >= date(y, 1, 1)
-                for y in req_years
-            )
-        ]
-        if not matching:
-            if max(req_years) >= today.year:
                 past_spans = [
                     (d, sp)
                     for d, sp in spans
@@ -880,16 +852,54 @@ class AiHorecaVectorStore:
                     return _refine_definitive_winners(
                         [d for d, sp in past_spans if sp[1].year == max_end.year]
                     )
-            return set()
-        if today.year in req_years and len(req_years) == 1:
-            active_in_req = [
-                d
-                for d, sp in matching
-                if sp[0] <= today <= sp[1]
+
+                max_yr = max((cls._extract_chunk_year(d) for d in group_docs), default=0)
+                return (
+                    _refine_definitive_winners(
+                        [d for d in group_docs if cls._extract_chunk_year(d) == max_yr]
+                    )
+                    if max_yr > 0
+                    else set()
+                )
+
+            req_years = set(explicit_years)
+            matching = [
+                (d, sp)
+                for d, sp in spans
+                if sp is not None
+                and any(
+                    sp[0] <= date(y, 12, 31) and sp[1] >= date(y, 1, 1)
+                    for y in req_years
+                )
             ]
-            if active_in_req:
-                return _refine_definitive_winners(active_in_req)
-        return _refine_definitive_winners([d for d, _ in matching])
+            if not matching:
+                if max(req_years) >= today.year:
+                    past_spans = [
+                        (d, sp)
+                        for d, sp in spans
+                        if sp is not None and sp[0].year <= today.year
+                    ]
+                    if past_spans:
+                        max_end = max(sp[1] for _, sp in past_spans)
+                        return _refine_definitive_winners(
+                            [d for d, sp in past_spans if sp[1].year == max_end.year]
+                        )
+                return set()
+            if today.year in req_years and len(req_years) == 1:
+                active_in_req = [
+                    d
+                    for d, sp in matching
+                    if sp[0] <= today <= sp[1]
+                ]
+                if active_in_req:
+                    return _refine_definitive_winners(active_in_req)
+            return _refine_definitive_winners([d for d, _ in matching])
+
+        base_docs = [d for d in docs if not cls._is_auxiliary_concepts_table(d)]
+        aux_docs = [d for d in docs if cls._is_auxiliary_concepts_table(d)]
+        if base_docs and aux_docs:
+            return _select_group(base_docs) | _select_group(aux_docs)
+        return _select_group(docs)
 
     @staticmethod
     def _extract_aleh_area_pattern(role_context: Optional[str]) -> Optional[re.Pattern]:
@@ -1388,22 +1398,35 @@ class AiHorecaVectorStore:
         """Identifica sub-tablas secundarias de pluses/conceptos retributivos o horas extras (sin escala de salario base)."""
         if doc.tipo_contenido != "tabla_salarial":
             return False
-        body_head = doc.text.split("\n\n", 1)[-1][:260]
+        body_text = doc.text.split("\n\n", 1)[-1]
+        body_head = body_text[:260]
         table_head_lines = "\n".join(
-            ln for ln in body_head.splitlines() if ln.strip().startswith("|")
-        )
+            ln for ln in body_text.splitlines() if ln.strip().startswith("|")
+        )[:600]
         if re.search(
-            r"(?i)\bsalario\s+base\b|\|\s*(?:total\s+mensual|total\s+anual|salarios?\s+mensuales?)\s*\|",
+            r"(?i)\b(?:salarios?|sueldos?)\s+base\b|\|\s*(?:total\s+mensual|total\s+anual|salarios?\s+mensuales?)\s*\|",
             f"{doc.articulo} {table_head_lines}",
+        ) or re.search(
+            r"(?i)(?:^|\n)\s*(?:#{1,4}\s*)?(?:[A-Z]\.\d+\s+)?(?:tabla\s+de\s+salarios?|taules?\s+salarials?)\b",
+            body_text,
         ):
             return False
         surface = f"{doc.titulo_o_capitulo} {doc.articulo} {body_head}"
-        return bool(
-            re.search(
-                r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos?\s+econ[óo]micos?(?:\s+(?:no\s+incluidos|adicionales))?|conceptos\s+no\s+salariales|complementos\s+salariales\s+y\s+extrasalariales|pluses\s+salariales\s+y\s+extrasalariales|tabla\s+de\s+pluses|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]i?os?\s+extras?(?:ordinarios)?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|[úu]tiles\s+y\s+herramientas|bolsa\s+de\s+vacaciones|vestuario|manutenci[óo]n|seguro\s+colectivo)\b",
-                surface,
+        if re.search(
+            r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos?\s+econ[óo]micos?(?:\s+(?:no\s+incluidos|adicionales))?|conceptos\s+no\s+salariales|complementos\s+salariales\s+y\s+extrasalariales|pluses\s+salariales\s+y\s+extrasalariales|plus\s+(?:de\s+)?(?:distancia(?:\s+y\s+transporte)?|transporte|desplazamiento|quebranto|peligrosidad|toxicidad|penosidad|turnicidad|asistencia|puntualidad)|plus\s+(?:nocturnitat|festes\s+no\s+recuperables|transport)|serveis\s+extraordinaris|roba\s+de\s+treball|allotjament|tabla\s+de\s+pluses|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]i?os?\s+extras?(?:ordinarios)?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|[úu]tiles\s+y\s+herramientas|bolsa\s+de\s+vacaciones|vestuario|manutenci[óo]n?|seguro\s+colectivo|matrimonio|natalidad|nacimiento|nupcialidad|defunci[óo]n|jubilaci[óo]n|invalidez|indemnizaci[óo]n(?:es)?|ayuda\s+(?:escolar|familiar|social)|dietas?|kilometraje|quebranto\s+de\s+moneda|premio\s+de\s+vinculaci[óo]n)\b",
+            surface,
+        ):
+            return True
+        if re.match(r"(?i)^(?:art[íi]culo|article)\s+\d+", doc.articulo.strip()):
+            has_base_scale = bool(
+                re.search(
+                    r"(?i)\b(?:(?:salarios?|sueldos?)\s+base|grupo\s+(?:[ivx]+|[1-6])|nivell?(?:es|s)?\b|categor[íi]as?\s+profesionales?|cociner[oa]?s?|cuiner[oa]?s?|camarer[oa]?s?|cambrer[oa]?s?|recepcionist[as]?)\b",
+                    f"{doc.articulo} {body_text}",
+                )
             )
-        )
+            if not has_base_scale:
+                return True
+        return False
 
     @classmethod
     def _is_classification_level_table(
@@ -1417,26 +1440,28 @@ class AiHorecaVectorStore:
         if cls._is_monetary_table(doc):
             return False
         surface = f"{doc.titulo_o_capitulo} {doc.articulo}"
-        if not include_seniority_tables and ("antigüedad" in surface.lower() or "antiguedad" in surface.lower()):
+        if not include_seniority_tables and any(
+            k in surface.lower() for k in ("antigüedad", "antiguedad", "antiguitat")
+        ):
             return False
-        if re.search(r"(?i)\bper[íi]odos?\s+de\s+prueba\b", surface):
+        if re.search(r"(?i)\b(?:per[íi]odos?\s+de\s+prueba|per[íi]odes?\s+de\s+prova)\b", surface):
             return False
         if doc.tipo_contenido == "tabla_salarial":
             return bool(
                 re.search(
-                    r"(?i)\b(?:anexo|nivel|categor[íi]a|clasificaci[óo]n|grupos?\s+profesionales|personal\s+de|establecimientos)\b",
+                    r"(?i)\b(?:anexo|annex|nivell?s?|categor[íi]a|categories|clasificaci[óo]n|classificaci[óo]|grupos?\s+profesionales|grups?\s+professionals|personal\s+de|establecimientos|establiments)\b",
                     surface,
                 )
             )
         if doc.tipo_contenido == "articulo":
             return bool(
                 re.search(
-                    r"(?i)\b(?:categor[íi]as?|clasificaci[óo]n)\s+de\s+(?:los\s+)?establecimientos\b",
+                    r"(?i)\b(?:(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo])\s+(?:d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|del\s+personal)|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?))\b",
                     doc.articulo,
                 )
             ) and bool(
                 re.search(
-                    r"(?i)\b(?:estrellas?|tenedores?|categor[íi]a\s+[a-d]|clase\s+[a-d]|tipo\s+[a-d]|grupo\s+[a-d]|secci[óo]n\s+(?:primera|segunda|[1-4][ªº]?)|hoteles?\s+de\s+[1-5])\b",
+                    r"(?i)\b(?:estrellas?|estrelles|tenedores?|forquilles|categor[íi]a\s+[a-d]|clase\s+[a-d]|tipo\s+[a-d]|grupo\s+[a-d]|nivell?\s+(?:[1-6]|[ivx]+)|camarer|cambrer|cociner|cuiner|secci[óo]n\s+(?:primera|segunda|[1-4][ªº]?)|hoteles?\s+de\s+[1-5])\b",
                     doc.text,
                 )
             )
@@ -1445,7 +1470,7 @@ class AiHorecaVectorStore:
             body_head = body_text[:350]
             has_cls_items = "|" in body_text or bool(
                 re.search(
-                    r"(?i)\b(?:cociner|camarer|recepcionist|ayudante|gobernant|estrellas?|tenedores?|llaves?|campings?|hostales?|pensiones?|casas\s+rurales|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivel\s+(?:[ivx]+|[1-6])|calificaci[óo]n\s+(?:primera|segunda|tercera|cuarta|quinta|especial))\b",
+                    r"(?i)\b(?:cociner|cuiner|camarer|cambrer|recepcionist|ayudante|ajudant|gobernant|estrellas?|estrelles|tenedores?|forquilles|llaves?|claus|campings?|c[àa]mpings?|hostales?|hostals?|pensiones?|pensions?|casas\s+rurales|cases\s+rurals|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivell?\s+(?:[ivx]+|[1-6])|calificaci[óo]n\s+(?:primera|segunda|tercera|cuarta|quinta|especial))\b",
                     body_text,
                 )
             )
@@ -1453,13 +1478,13 @@ class AiHorecaVectorStore:
                 return False
             return bool(
                 re.search(
-                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|niveles?\s+(?:salarial(?:es)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|de\s+(?:los\s+)?establecimientos|de\s+(?:las\s+)?empresas)|clasificaci[óo]n\s+del\s+personal\s+por\s+escalas|tablas?\s+de\s+clasificaci[óo]n\s+del\s+personal(?:\s+a\s+efectos\s+retributivos)?|relaci[óo]n\s+de\s+categor[íi]as|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
+                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo]|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|de\s+(?:las\s+)?empresas)|clasificaci[óo]n\s+del\s+personal\s+por\s+escalas|tablas?\s+de\s+clasificaci[óo]n\s+del\s+personal(?:\s+a\s+efectos\s+retributivos)?|relaci[óo]n\s+de\s+categor[íi]as|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
                     f"{surface} {body_head}",
                 )
                 or (
-                    "anexo" in doc.titulo_o_capitulo.lower()
+                    ("anexo" in doc.titulo_o_capitulo.lower() or "annex" in doc.titulo_o_capitulo.lower())
                     and re.search(
-                        r"(?i)\b(?:GRUPO\s+(?:[IVX]+|PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|S[ÉE]PTIMO|OCTAVO|[A-C]\b)|NIVEL\s+(?:[IVX]+|[1-6]\.?[º°]?)|CATEGOR[ÍI]A\s+[A-D]\b|CLASIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA)|CALIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA|ESPECIAL))\b",
+                        r"(?i)\b(?:GRUPO\s+(?:[IVX]+|PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|S[ÉE]PTIMO|OCTAVO|[A-C]\b)|NIVELL?\s+(?:[IVX]+|[1-6]\.?[º°]?)|CATEGOR[ÍI]A\s+[A-D]\b|CLASIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA)|CALIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA|ESPECIAL))\b",
                         body_head,
                     )
                 )
@@ -1958,7 +1983,7 @@ class AiHorecaVectorStore:
         raw_tables = self._deduplicate_docs(
             layer_results.get("prov_tables", []) + layer_results.get("prov_cls_tables", [])
         )
-        sibling_provs = {"barcelona", "girona", "tarragona", "lleida"}
+        sibling_provs = {"barcelona", "girona", "tarragona"}
         other_siblings = sibling_provs - {norm_p} if norm_p in sibling_provs else set()
         filtered_tables = [
             t
@@ -2262,7 +2287,7 @@ class AiHorecaVectorStore:
             doc_t = (doc.territorio or "").lower().strip()
             if doc_t == terr_key:
                 return True
-            return terr_key in {"barcelona", "girona", "tarragona", "lleida"} and doc_t == "catalunya"
+            return terr_key in {"barcelona", "girona", "tarragona"} and doc_t == "catalunya"
 
         def _select_for_territory(terr_key: str) -> None:
             nonlocal active_budget
@@ -2347,8 +2372,14 @@ class AiHorecaVectorStore:
                     if preferred_euro_ids:
                         preferred_euro_ids -= special_ids
             if preferred_euro_ids:
+                base_pref_years = [
+                    self._extract_chunk_year(d)
+                    for d in prov_euro_tables
+                    if d.chunk_id in preferred_euro_ids and not self._is_auxiliary_concepts_table(d)
+                ]
                 pref_min_year = min(
-                    (self._extract_chunk_year(d) for d in prov_euro_tables if d.chunk_id in preferred_euro_ids),
+                    base_pref_years
+                    or [self._extract_chunk_year(d) for d in prov_euro_tables if d.chunk_id in preferred_euro_ids],
                     default=0,
                 )
                 stale_euro_ids.update(
