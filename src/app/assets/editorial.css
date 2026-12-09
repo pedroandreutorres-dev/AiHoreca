@@ -1,0 +1,314 @@
+:root {
+  --ah-bg: #F8F7F4;
+  --ah-sidebar: #EFECE6;
+  --ah-card: #FFFFFF;
+  --ah-notice: #F4F1EB;
+  --ah-user: #F1EEE8;
+  --ah-border: #E2DDD5;
+  --ah-ink: #1C242B;
+  --ah-muted: #5A626A;
+  --ah-accent: #6B2D38;
+  --ah-accent-hover: #58232D;
+  --ah-accent-soft: #F4EAEB;
+  --ah-table-head: #F4EFEF;
+}
+
+html, body, [data-testid="stAppViewContainer"] {
+  background-color: var(--ah-bg);
+  color: var(--ah-ink);
+  font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+#MainMenu, footer {
+  visibility: hidden;
+}
+
+[data-testid="stHeader"] {
+  background: transparent;
+}
+
+[data-testid="stMainBlockContainer"] {
+  max-width: 860px;
+  padding-top: 1.75rem;
+  padding-bottom: 2.25rem;
+}
+
+[data-testid="stSidebar"] {
+  background-color: var(--ah-sidebar);
+  border-right: 1px solid var(--ah-border);
+}
+
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+  gap: 0.75rem;
+}
+
+/* Botones refinados sin aspecto genérico */
+[data-testid="stButton"] > button,
+[data-testid="stLinkButton"] > a {
+  border-radius: 10px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+[data-testid="stButton"] > button[kind="primary"] {
+  background-color: var(--ah-accent);
+  border-color: var(--ah-accent);
+  color: #FFFFFF;
+}
+
+[data-testid="stButton"] > button[kind="primary"]:hover {
+  background-color: var(--ah-accent-hover);
+  border-color: var(--ah-accent-hover);
+}
+
+[data-testid="stButton"] > button[kind="secondary"],
+[data-testid="stLinkButton"] > a {
+  background-color: var(--ah-card);
+  border: 1px solid var(--ah-border);
+  color: var(--ah-ink);
+}
+
+[data-testid="stButton"] > button[kind="secondary"]:hover,
+[data-testid="stLinkButton"] > a:hover {
+  border-color: var(--ah-accent);
+  color: var(--ah-accent);
+}
+
+/* Tarjetas de conversación */
+[data-testid="stChatMessage"] {
+  background-color: var(--ah-card);
+  border: 1px solid var(--ah-border);
+  border-radius: 12px;
+  padding: 1rem 1.2rem;
+  margin-bottom: 0.75rem;
+}
+
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]),
+[data-testid="stChatMessage"]:has(img[alt="user avatar"]) {
+  background-color: var(--ah-user);
+}
+
+/* Tablas salariales y normativas en respuestas */
+[data-testid="stChatMessage"] table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  margin: 0.75rem 0;
+  font-size: 0.9rem;
+}
+
+[data-testid="stChatMessage"] thead th {
+  background-color: var(--ah-table-head);
+  color: var(--ah-ink);
+  border-bottom: 1px solid var(--ah-border);
+  padding: 0.55rem 0.75rem;
+  text-align: left;
+  font-weight: 600;
+}
+
+[data-testid="stChatMessage"] tbody td {
+  border-bottom: 1px solid var(--ah-border);
+  padding: 0.55rem 0.75rem;
+}
+
+/* Expanders limpios */
+[data-testid="stExpander"] {
+  background-color: var(--ah-card);
+  border: 1px solid var(--ah-border);
+  border-radius: 10px;
+}
+
+/* Caja de entrada de chat */
+[data-testid="stChatInput"] textarea {
+  border-radius: 12px;
+}
+
+/* Componentes editoriales propios */
+.ah-sidebar-brand {
+  font-family: 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  font-size: 1.45rem;
+  font-weight: 600;
+  color: var(--ah-ink);
+  line-height: 1.15;
+  margin: 0;
+}
+
+.ah-sidebar-subtitle {
+  font-size: 0.8rem;
+  color: var(--ah-muted);
+  margin: 0.2rem 0 0.5rem 0;
+}
+
+.ah-sidebar-section-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ah-muted);
+  margin: 0.35rem 0 0.25rem 0;
+}
+
+.ah-context-card,
+.ah-sidebar-legal {
+  background-color: var(--ah-card);
+  border: 1px solid var(--ah-border);
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  font-size: 0.8rem;
+  color: var(--ah-ink);
+}
+
+.ah-context-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.2rem 0;
+  border-bottom: 1px solid #F1EDE6;
+}
+
+.ah-context-row:last-child {
+  border-bottom: none;
+}
+
+.ah-context-key {
+  color: var(--ah-muted);
+}
+
+.ah-context-val {
+  color: var(--ah-ink);
+  font-weight: 500;
+  text-align: right;
+}
+
+.ah-context-pending {
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--ah-border);
+  color: var(--ah-accent);
+  font-size: 0.78rem;
+}
+
+.ah-sidebar-legal p {
+  margin: 0.35rem 0 0 0;
+  color: var(--ah-muted);
+  line-height: 1.45;
+}
+
+.ah-hero {
+  background-color: var(--ah-card);
+  border: 1px solid var(--ah-border);
+  border-radius: 12px;
+  padding: 1.4rem 1.5rem;
+  margin-bottom: 1rem;
+}
+
+.ah-header-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.85rem;
+  margin-bottom: 0.9rem;
+  border-bottom: 1px solid var(--ah-border);
+}
+
+.ah-eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ah-accent);
+  margin: 0 0 0.25rem 0;
+}
+
+.ah-title {
+  font-family: 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  font-size: 1.65rem;
+  font-weight: 400;
+  color: var(--ah-ink);
+  line-height: 1.25;
+  margin: 0;
+}
+
+.ah-header-compact .ah-title {
+  font-size: 1.35rem;
+}
+
+.ah-scope {
+  font-size: 0.92rem;
+  color: var(--ah-muted);
+  line-height: 1.55;
+  margin: 0.55rem 0 0 0;
+}
+
+.ah-territory-pill {
+  display: inline-block;
+  background-color: var(--ah-accent-soft);
+  border: 1px solid var(--ah-border);
+  color: var(--ah-accent);
+  border-radius: 999px;
+  padding: 0.25rem 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.ah-notice-card {
+  background-color: var(--ah-notice);
+  border: 1px solid var(--ah-border);
+  border-left: 3px solid var(--ah-accent);
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+  margin-bottom: 1.15rem;
+}
+
+.ah-notice-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ah-accent);
+  margin: 0 0 0.5rem 0;
+}
+
+.ah-notice-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--ah-muted);
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.ah-notice-list li {
+  margin-bottom: 0.3rem;
+}
+
+.ah-notice-list li:last-child {
+  margin-bottom: 0;
+}
+
+.ah-notice-list strong {
+  color: var(--ah-ink);
+}
+
+.ah-notice-list a {
+  color: var(--ah-accent);
+  font-weight: 500;
+}
+
+.ah-starter-heading {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ah-muted);
+  margin: 0.25rem 0 0.5rem 0;
+}
+
+.ah-micro-footer {
+  font-size: 0.76rem;
+  color: var(--ah-muted);
+  margin: 0.5rem 0 0.35rem 0;
+  line-height: 1.4;
+}

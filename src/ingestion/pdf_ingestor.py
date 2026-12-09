@@ -40,6 +40,10 @@ from src.ingestion.schemas import (
     DocumentManifestEntry,
     ErrataPatchList,
 )
+from src.llm.client import (
+    _INGEST_COOLDOWN_UNTIL as _MODEL_COOLDOWN_UNTIL,
+    generate_content_with_fallback,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -180,38 +184,19 @@ _BULLETIN_HEADER_NOISE = re.compile(
 )
 
 
-_MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
-
-
 def _generate_with_fallback(
     client: genai.Client,
     contents: object,
     config: types.GenerateContentConfig,
     models: tuple[str, ...] = GEMINI_FALLBACK_MODELS,
 ) -> types.GenerateContentResponse:
-    """Ejecuta generate_content con fallback adaptativo y cooldown ante picos 503/429 del Free Tier."""
-    now = time.monotonic()
-    ordered_models = sorted(
-        models,
-        key=lambda m: 1 if _MODEL_COOLDOWN_UNTIL.get(m, 0.0) > now else 0,
+    """Delegado al cliente LLM unificado (`src.llm.client.generate_content_with_fallback`)."""
+    return generate_content_with_fallback(
+        client=client,
+        contents=contents,
+        config=config,
+        models=models,
     )
-    last_err: Optional[Exception] = None
-    for model_name in ordered_models:
-        try:
-            return client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=config,
-            )
-        except Exception as exc:
-            last_err = exc
-            _MODEL_COOLDOWN_UNTIL[model_name] = time.monotonic() + 90.0
-            logger.warning(
-                "Aviso: modelo %s devolvió error (%s). Activando cooldown de 90s y probando siguiente modelo...",
-                model_name,
-                exc,
-            )
-    raise RuntimeError(f"Todos los modelos de fallback fallaron: {last_err}") from last_err
 
 
 def build_pdf_page_index(pdf_path: Path) -> tuple[int, str]:

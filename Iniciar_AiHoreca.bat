@@ -8,7 +8,7 @@ cd /d "%~dp0"
 
 echo ===============================================================================
 echo   AiHoreca — Asistente Legal RAG Agentico para el Sector de Hosteleria
-echo   Modo: 100%% CPU Local ^| Qdrant Hibrido (648 Chunks) ^| SQLite Multi-Sesion
+echo   Modo: 100%% CPU Local ^| Qdrant Cloud Hibrido (52/52 territorios) ^| SQLite Multi-Sesion
 echo ===============================================================================
 echo.
 

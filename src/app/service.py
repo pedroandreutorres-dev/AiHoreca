@@ -7,6 +7,7 @@ un cerrojo de concurrencia (`threading.Lock`) para entornos web (Streamlit/FastA
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import sys
@@ -132,18 +133,18 @@ class AiHorecaEngineService:
 
     @staticmethod
     def compute_code_version() -> str:
-        """Calcula una huella temporal de los módulos core de `src/` para recarga automática en caliente."""
-        watched_files = [
-            PROJECT_ROOT / "src" / "config.py",
-            PROJECT_ROOT / "src" / "retrieval" / "vector_store.py",
-            PROJECT_ROOT / "src" / "graph" / "state.py",
-            PROJECT_ROOT / "src" / "graph" / "memory.py",
-            PROJECT_ROOT / "src" / "graph" / "nodes.py",
-            PROJECT_ROOT / "src" / "graph" / "workflow.py",
-            PROJECT_ROOT / "src" / "app" / "telemetry_sync.py",
+        """Calcula una huella compacta de los módulos y activos core de `src/` para recarga en caliente."""
+        src_root = PROJECT_ROOT / "src"
+        watched_paths = sorted(src_root.rglob("*.py")) + [
+            src_root / "domain" / "territories_data.json",
+            src_root / "app" / "assets" / "editorial.css",
         ]
-        mtimes = [str(int(p.stat().st_mtime)) for p in watched_files if p.exists()]
-        return "-".join(mtimes)
+        digest = hashlib.md5(usedforsecurity=False)
+        for p in watched_paths:
+            if p.exists():
+                rel = p.relative_to(PROJECT_ROOT).as_posix()
+                digest.update(f"{rel}:{int(p.stat().st_mtime)};".encode("utf-8"))
+        return digest.hexdigest()
 
     @classmethod
     def get_instance(cls, code_version: Optional[str] = None) -> AiHorecaEngineService:
@@ -158,13 +159,24 @@ class AiHorecaEngineService:
                 cached_ver = getattr(sys, "_aihoreca_service_version", "")
                 if cached_inst is None or cached_ver != ver:
                     if cached_inst is not None:
-                        importlib.reload(src.config)
-                        importlib.reload(src.retrieval.vector_store)
-                        importlib.reload(src.graph.state)
-                        importlib.reload(src.graph.memory)
-                        importlib.reload(src.graph.nodes)
-                        importlib.reload(src.graph.workflow)
-                        importlib.reload(src.app.telemetry_sync)
+                        reload_order = (
+                            "src.config",
+                            "src.domain.territories",
+                            "src.llm.client",
+                            "src.retrieval.table_classifier",
+                            "src.retrieval.vector_store",
+                            "src.graph.state",
+                            "src.graph.memory",
+                            "src.graph.prompts",
+                            "src.graph.auditor",
+                            "src.graph.nodes",
+                            "src.graph.workflow",
+                            "src.app.telemetry_sync",
+                        )
+                        for mod_name in reload_order:
+                            mod = sys.modules.get(mod_name)
+                            if mod is not None:
+                                importlib.reload(mod)
                     cached_inst = cls()
                     setattr(sys, "_aihoreca_service_instance", cached_inst)
                     setattr(sys, "_aihoreca_service_version", ver)
