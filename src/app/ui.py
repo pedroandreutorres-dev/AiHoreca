@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 from pathlib import Path
 import sys
+import time
 from typing import Any, Optional
 import uuid
 
@@ -19,7 +20,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.app.service import AiHorecaEngineService, SessionSummary, TurnExecutionPayload
-from src.config import CONTACT_EMAIL, SESSION_RETENTION_DAYS
+from src.config import (
+    CONTACT_EMAIL,
+    DEMO_MAX_TURNS_PER_SESSION,
+    DEMO_MIN_SECONDS_BETWEEN_TURNS,
+    SESSION_RETENTION_DAYS,
+)
 
 ASSISTANT_AVATAR_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
@@ -596,7 +602,8 @@ def _render_sidebar(service: AiHorecaEngineService) -> str:
                 "- **Carácter orientativo:** verifica siempre salarios, pluses y criterios con un graduado social, "
                 "abogado laboralista o asesoría y en el boletín oficial vigente (BOE/BOP).\n"
                 "- **Auditorías de calidad:** las consultas se guardan sin datos personales para mejorar la precisión "
-                f"y se suprimen automáticamente a los **{SESSION_RETENTION_DAYS} días** de inactividad."
+                f"y se suprimen automáticamente a los **{SESSION_RETENTION_DAYS} días** de inactividad.\n"
+                "- **Capacidad diaria:** demo gratuita con cupo diario limitado; si se completa, se restablece al día siguiente."
             )
 
         st.link_button(
@@ -622,10 +629,72 @@ def _build_legal_notice_list_html() -> str:
         f"<li><strong>Privacidad y borrado automático (RGPD):</strong> no introduzcas datos personales o identificativos "
         "(nombre, DNI/NIE, empresa, teléfono o nóminas). Las consultas se utilizan únicamente para auditorías internas de calidad "
         f"y se eliminan automáticamente tras <strong>{SESSION_RETENTION_DAYS} días</strong> de inactividad (art. 5.1.e RGPD).</li>"
+        "<li><strong>Capacidad diaria limitada:</strong> al tratarse de una demo abierta y gratuita, existe un cupo diario de consultas; "
+        "en momentos de alta demanda el asistente puede pausarse temporalmente y volver a estar disponible al día siguiente.</li>"
         f'<li><strong>Contacto y reporte de errores:</strong> para dudas, sugerencias o avisos de mejora, escribe a '
         f'<a href="mailto:{safe_email}?subject=Comentarios%20sobre%20AiHoreca">{safe_email}</a>.</li>'
         "</ul>"
     )
+
+
+_CAPACITY_ERROR_MARKERS: tuple[str, ...] = (
+    "429",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "503",
+    "504",
+    "unavailable",
+    "deadline_exceeded",
+    "failover",
+    "fallback fallaron",
+)
+
+
+def _is_capacity_or_quota_error(exc: Exception) -> bool:
+    """Detecta si una excepción procede de saturación o límite de capacidad del servicio."""
+    msg = str(exc or "").lower()
+    return any(marker in msg for marker in _CAPACITY_ERROR_MARKERS)
+
+
+def _format_user_friendly_turn_error(
+    exc: Exception,
+    contact_email: str = CONTACT_EMAIL,
+) -> tuple[str, str]:
+    """Devuelve `(etiqueta_estado, mensaje_amable)` ocultando trazas técnicas al usuario final."""
+    if _is_capacity_or_quota_error(exc):
+        return (
+            "Capacidad temporalmente completa",
+            "Esta demo ha alcanzado el límite de consultas gratuitas disponibles en este momento. "
+            "La capacidad se restablece automáticamente al día siguiente; si quieres probar un caso concreto "
+            f"o enviarnos comentarios, escribe a `{contact_email}`.",
+        )
+    return (
+        "No se pudo completar la consulta",
+        "Ha ocurrido una incidencia temporal al procesar tu consulta. Inténtalo de nuevo en unos segundos; "
+        f"si el problema persiste, escríbenos a `{contact_email}`.",
+    )
+
+
+def _check_demo_rate_limit(
+    turns_used: int,
+    last_turn_ts: Optional[float],
+    now_ts: float,
+    max_turns: int = DEMO_MAX_TURNS_PER_SESSION,
+    min_interval_s: float = DEMO_MIN_SECONDS_BETWEEN_TURNS,
+    contact_email: str = CONTACT_EMAIL,
+) -> Optional[str]:
+    """Aplica límites suaves por visita para proteger la disponibilidad de la demo pública."""
+    if max_turns > 0 and turns_used >= max_turns:
+        return (
+            f"Has alcanzado el límite orientativo de **{max_turns} consultas en esta visita** "
+            "para mantener la demo disponible para todos los usuarios. Vuelve a intentarlo más tarde "
+            f"o escríbenos a `{contact_email}` si necesitas ampliar pruebas."
+        )
+    if last_turn_ts is not None and min_interval_s > 0 and (now_ts - last_turn_ts) < min_interval_s:
+        wait_s = max(1, int(round(min_interval_s - (now_ts - last_turn_ts))))
+        return f"Por favor, espera {wait_s} s antes de enviar la siguiente consulta."
+    return None
 
 
 def _render_demo_privacy_notice(expanded: bool) -> None:
@@ -757,6 +826,9 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
+    st.session_state.setdefault("demo_turns_used", 0)
+    st.session_state.setdefault("demo_last_turn_ts", None)
+
     typed_input = st.chat_input(
         "Consulta salarios, jornadas, permisos o festivos en cualquier provincia..."
     )
@@ -764,6 +836,16 @@ def main() -> None:
     user_input = pending_prompt or typed_input
 
     if user_input:
+        now_ts = time.monotonic()
+        limit_msg = _check_demo_rate_limit(
+            turns_used=int(st.session_state.get("demo_turns_used", 0)),
+            last_turn_ts=st.session_state.get("demo_last_turn_ts"),
+            now_ts=now_ts,
+        )
+        if limit_msg:
+            st.warning(limit_msg)
+            return
+
         with st.chat_message("user", avatar=USER_AVATAR_SVG):
             st.markdown(user_input)
 
@@ -779,11 +861,20 @@ def main() -> None:
                     status.update(label=label, state="running")
                     st.markdown(detail)
 
-                payload = service.process_chat_turn(
-                    session_id=active_sid,
-                    query=user_input,
-                    on_node_event=_on_node_update,
-                )
+                try:
+                    payload = service.process_chat_turn(
+                        session_id=active_sid,
+                        query=user_input,
+                        on_node_event=_on_node_update,
+                    )
+                except Exception as exc:
+                    err_label, err_msg = _format_user_friendly_turn_error(exc)
+                    status.update(label=err_label, state="error", expanded=False)
+                    st.warning(err_msg)
+                    return
+
+                st.session_state["demo_turns_used"] = int(st.session_state.get("demo_turns_used", 0)) + 1
+                st.session_state["demo_last_turn_ts"] = time.monotonic()
                 updated_turns = service.get_session_turns(active_sid)
                 latest_turn_idx = int(updated_turns[-1]["turn_index"]) if updated_turns else 1
                 session_telemetry[latest_turn_idx] = payload

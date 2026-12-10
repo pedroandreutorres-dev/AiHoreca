@@ -33,6 +33,8 @@ HF_SYNC_DEBOUNCE_SECONDS = float(os.getenv("HF_SYNC_DEBOUNCE_SECONDS", "15.0"))
 # Política de retención en producción (RGPD art. 5.1.e): sesiones sin actividad durante más de N días se eliminan en origen
 SESSION_RETENTION_DAYS = int(os.getenv("SESSION_RETENTION_DAYS", "90"))
 CONTACT_EMAIL = (os.getenv("CONTACT_EMAIL") or "pedroandreutorres@gmail.com").strip()
+DEMO_MAX_TURNS_PER_SESSION = int(os.getenv("DEMO_MAX_TURNS_PER_SESSION", "15"))
+DEMO_MIN_SECONDS_BETWEEN_TURNS = float(os.getenv("DEMO_MIN_SECONDS_BETWEEN_TURNS", "4.0"))
 
 # Auditoría local de logs (carpetas ignoradas por Git dentro de data/logs/)
 SESSION_ARCHIVE_DIR = LOGS_DIR / "sesiones"

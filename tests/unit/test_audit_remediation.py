@@ -1604,6 +1604,42 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertEqual(retry_pref, GEMINI_AUDIT_RETRY_MODEL)
         self.assertEqual(retry_fb[0], GEMINI_AUDIT_RETRY_MODEL)
 
+    def test_ui_public_demo_capacity_notice_rate_limit_and_friendly_errors(self) -> None:
+        """Verifica aviso de capacidad diaria, mensajes amables sin trazas y límites suaves por visita."""
+        from src.app import ui
+
+        notice_html = ui._build_legal_notice_list_html()
+        self.assertIn("Capacidad diaria limitada", notice_html)
+        self.assertIn("pueden contener errores", notice_html)
+        self.assertNotIn("AI Studio", notice_html)
+        self.assertNotIn("cuota de tokens", notice_html.lower())
+
+        cap_label, cap_msg = ui._format_user_friendly_turn_error(
+            RuntimeError("429 RESOURCE_EXHAUSTED on gemini-3.1-flash-lite"),
+            contact_email="test@example.com",
+        )
+        self.assertIn("Capacidad", cap_label)
+        self.assertIn("límite de consultas gratuitas", cap_msg)
+        self.assertIn("test@example.com", cap_msg)
+        self.assertNotIn("RESOURCE_EXHAUSTED", cap_msg)
+        self.assertNotIn("tokens", cap_msg.lower())
+
+        gen_label, gen_msg = ui._format_user_friendly_turn_error(
+            ValueError("Traceback internal sql boom"),
+            contact_email="test@example.com",
+        )
+        self.assertIn("No se pudo completar", gen_label)
+        self.assertNotIn("sql boom", gen_msg)
+
+        self.assertIsNone(ui._check_demo_rate_limit(turns_used=0, last_turn_ts=None, now_ts=10.0, max_turns=15, min_interval_s=4.0))
+        cooldown_msg = ui._check_demo_rate_limit(turns_used=1, last_turn_ts=10.0, now_ts=11.5, max_turns=15, min_interval_s=4.0)
+        self.assertIsNotNone(cooldown_msg)
+        self.assertIn("espera", cooldown_msg.lower())
+        cap_limit_msg = ui._check_demo_rate_limit(turns_used=15, last_turn_ts=10.0, now_ts=100.0, max_turns=15, min_interval_s=4.0, contact_email="test@example.com")
+        self.assertIsNotNone(cap_limit_msg)
+        self.assertIn("15 consultas", cap_limit_msg)
+        self.assertIn("test@example.com", cap_limit_msg)
+
 
 if __name__ == "__main__":
     unittest.main()
