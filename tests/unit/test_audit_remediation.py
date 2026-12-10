@@ -504,454 +504,76 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertIn("Desambiguación Territorial Requerida", clarif_b2["final_response"])
         self.assertIn("distintas provincias", clarif_b2["final_response"])
 
-    def test_pricing_markdoc_parser_date_tiers_and_turn_cost_calculation(self) -> None:
-        """Verifica el parseo Markdoc oficial con cambios por fecha y cálculo real + Tier Lite + Tier Flash."""
-        from datetime import date
-        from src.app.pricing import PricingCatalog, compute_turn_cost, parse_official_gemini_pricing_markdown
-        from src.graph.state import StepUsageRecord, TurnUsageSummary
-
-        sample_md = """
-## Gemini 3.1 Flash-Lite  {% id="gemini-3.1-flash-lite" %}
-*[`gemini-3.1-flash-lite`](/docs/models/gemini-3.1-flash-lite)*
-{% tabs %}
-  {% tab title="Standard" %}
-  {% table %}
-  * Feature
-  * Free Tier
-  * Paid Tier, per 1M tokens in USD
-
-  ---
-
-  * Input price
-  * Free of charge
-  * $0.25 (text / image / video)
-
-  ---
-
-  * Output price (including thinking tokens)
-  * Free of charge
-  * $1.50
-
-  ---
-
-  * Context caching price
-  * Not available
-  * $0.025 (text / image / video)
-  $1.00 / 1,000,000 tokens per hour (storage price)
-  {% /table %}
-  {% /tab %}
-{% /tabs %}
-
-## Gemini 3.8 Flash  {% id="gemini-3.8-flash" %}
-*[`gemini-3.8-flash`](/docs/models/gemini-3.8-flash)*
-{% tabs %}
-  {% tab title="Standard" %}
-  {% table %}
-  * Feature
-  * Free Tier
-  * Paid Tier, per 1M tokens in USD
-
-  ---
-
-  * Input price
-  * Free of charge
-  * $0.75 through December 31, 2026.
-  $1.50 starting January 1, 2027.
-
-  ---
-
-  * Output price (including thinking tokens)
-  * Free of charge
-  * $3.75 through December 31, 2026.
-  $7.50 starting January 1, 2027.
-
-  ---
-
-  * Context caching price
-  * Free of charge
-  * $0.075 through December 31, 2026.
-  $0.15 starting January 1, 2027.
-  $0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026.
-  {% /table %}
-  {% /tab %}
-{% /tabs %}
-
-## Gemini 3.5 Flash-Lite  {% id="gemini-3.5-flash-lite" %}
-*[`gemini-3.5-flash-lite`](/docs/models/gemini-3.5-flash-lite)*
-{% tabs %}
-  {% tab title="Standard" %}
-  {% table %}
-  * Feature
-  * Free Tier
-  * Paid Tier, per 1M tokens in USD
-
-  ---
-
-  * Input price
-  * Free of charge
-  * $0.30
-
-  ---
-
-  * Output price (including thinking tokens)
-  * Free of charge
-  * $2.50
-  {% /table %}
-  {% /tab %}
-{% /tabs %}
-
-## Gemini Embedding  {% id="gemini-embedding" %}
-*[`gemini-embedding-001`](/docs/models/gemini-embedding-001)*
-{% tabs %}
-  {% tab title="Standard" %}
-  {% table %}
-  * Feature
-  * Free Tier
-  * Paid Tier, per 1M tokens in USD
-
-  ---
-
-  * Input price
-  * Free of charge
-  * $0.15
-  {% /table %}
-  {% /tab %}
-{% /tabs %}
-"""
-        rates_2026 = parse_official_gemini_pricing_markdown(sample_md, as_of=date(2026, 11, 27))
-        rates_2027 = parse_official_gemini_pricing_markdown(sample_md, as_of=date(2027, 2, 1))
-        self.assertAlmostEqual(rates_2026["gemini-3.8-flash"].input_per_1m, 0.75)
-        self.assertAlmostEqual(rates_2026["gemini-3.8-flash"].output_per_1m, 3.75)
-        self.assertAlmostEqual(rates_2027["gemini-3.8-flash"].input_per_1m, 1.50)
-        self.assertAlmostEqual(rates_2027["gemini-3.8-flash"].output_per_1m, 7.50)
-        self.assertAlmostEqual(rates_2026["gemini-3.5-flash-lite"].cached_input_per_1m, 0.03)
-        self.assertAlmostEqual(rates_2026["gemini-embedding-001"].input_per_1m, 0.15)
-
-        catalog = PricingCatalog(
-            checked_at="2026-11-27T18:00:00+00:00",
-            as_of_date="2026-11-27",
-            source="live_official",
-            usd_to_eur=0.92,
-            cohere_usd_per_1k_units=2.0,
-            models=rates_2026,
-        )
-        usage = TurnUsageSummary(
-            input_tokens=1_000_000,
-            output_tokens=100_000,
-            thoughts_tokens=50_000,
-            cached_tokens=200_000,
-            total_tokens=1_150_000,
-            embedding_calls=1,
-            embedding_chars=400,
-            cohere_calls=1,
-            cohere_search_units=1,
-            steps=[
-                StepUsageRecord(
-                    step="analyze_and_route",
-                    provider="gemini_llm",
-                    model="gemini-3.1-flash-lite",
-                    input_tokens=200_000,
-                    cached_tokens=200_000,
-                    output_tokens=50_000,
-                    api_calls=1,
-                ),
-                StepUsageRecord(
-                    step="embed_state_layers",
-                    provider="gemini_embedding",
-                    model="gemini-embedding-001",
-                    api_calls=1,
-                    cache_hit=False,
-                    chars=400,
-                ),
-                StepUsageRecord(
-                    step="embed_territory",
-                    provider="gemini_embedding",
-                    model="gemini-embedding-001",
-                    api_calls=0,
-                    cache_hit=True,
-                    chars=400,
-                ),
-                StepUsageRecord(
-                    step="synthesize_response",
-                    provider="gemini_llm",
-                    model="gemini-3.5-flash-lite",
-                    input_tokens=800_000,
-                    output_tokens=50_000,
-                    thoughts_tokens=50_000,
-                    api_calls=1,
-                ),
-            ],
-        )
-        cost = compute_turn_cost(usage, catalog)
-        # Router: 200k cached * 0.025/1M + 50k out * 1.50/1M = 0.005 + 0.075 = 0.080
-        # Synth Lite: 800k in * 0.30/1M + (50k+50k) out * 2.50/1M = 0.240 + 0.250 = 0.490
-        # Emb: ceil(400/4)=100 tok * 0.15/1M = 0.000015 -> Cohere: 1 * 0.002 = 0.002
-        self.assertAlmostEqual(cost.coste_gemini_real_usd, 0.57, places=5)
-        self.assertAlmostEqual(cost.coste_gemini_tier_lite_usd, 0.57, places=5)
-        # Synth Flash: 800k * 0.75/1M + 100k * 3.75/1M = 0.600 + 0.375 = 0.975 -> + 0.080 = 1.055
-        self.assertAlmostEqual(cost.coste_gemini_tier_flash_usd, 1.055, places=5)
-        self.assertEqual(cost.embedding_tokens_est, 100)
-        self.assertAlmostEqual(cost.coste_cohere_usd, 0.002, places=6)
-        self.assertAlmostEqual(cost.coste_total_tier_lite_usd, 0.572015, places=6)
-        self.assertAlmostEqual(cost.coste_total_tier_flash_usd, 1.057015, places=6)
-
-    def test_cost_analytics_csv_upsert_preserves_historical_purged_sessions(self) -> None:
-        """Verifica exportación idempotente sin PII a historico_sesiones_costes y historico_turnos_costes."""
+    def test_lightweight_audit_runner_cost_and_pii_free_csv_export(self) -> None:
+        """Verifica cálculo ligero de coste (Gemini + Cohere) y exportación CSV/Markdown sin PII."""
         import csv
         import tempfile
         from pathlib import Path
-        from src.app.audit_runner import export_cost_analytics_csvs
-        from src.app.pricing import load_pricing_catalog
+        from src.app.audit_runner import (
+            estimate_turn_cost_usd,
+            export_usage_csvs,
+            extract_and_audit_deltas,
+        )
         from src.graph.memory import SessionMemoryStore
-        from src.graph.state import AuditReport, StepUsageRecord, TurnUsageSummary
+        from src.graph.state import AuditReport, StepUsageRecord
+
+        cost_usd = estimate_turn_cost_usd({
+            "steps": [
+                {"step": "analyze", "provider": "gemini_llm", "model": "gemini-3.1-flash-lite", "input_tokens": 1_000_000, "cached_tokens": 0, "output_tokens": 100_000, "thoughts_tokens": 0},
+                {"step": "rerank", "provider": "cohere", "search_units": 1},
+            ]
+        })
+        self.assertAlmostEqual(cost_usd, 0.25 + 0.15 + 0.002, places=6)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             db_path = tmp / "sessions.db"
-            sess_csv = tmp / "historico_sesiones_costes.csv"
-            turn_csv = tmp / "historico_turnos_costes.csv"
-
-            # Sembrar una fila histórica de sesión ya purgada hace meses
-            sess_csv.write_text(
-                "session_id,fecha_inicio,total_turnos,coste_total_tier_lite_usd\n"
-                "ses-purgada,2026-01-10,2,0.015000\n",
-                encoding="utf-8-sig",
-            )
+            sess_csv = tmp / "sessions.csv"
+            turn_csv = tmp / "turns.csv"
+            cursor_path = tmp / "cursor.json"
+            reports_dir = tmp / "reports"
 
             mem = SessionMemoryStore(db_path=db_path)
             mem.save_turn_and_update_slots(
-                session_id="ses-activa01",
+                session_id="ses-lite01",
                 state={
-                    "session_id": "ses-activa01",
-                    "query": "Consulta secreta con DNI 12345678A",
+                    "session_id": "ses-lite01",
+                    "query": "Consulta privada con DNI 12345678A",
                     "effective_query": "Consulta efectiva",
                     "intent": "HOSPITALITY_CORE",
                     "route_decision": "parallel_retrieve",
                     "territorio_normalizado": "madrid",
                     "oficio_coloquial_detectado": "camarero",
-                    "final_response": "Respuesta completa confidencial.",
+                    "final_response": "Texto confidencial de respuesta.",
                     "audit_report": AuditReport(passed=True, has_explicit_citations=True).model_dump(),
-                    "node_timings_ms": {"analyze_and_route": 1200.0, "synthesize_response": 2800.0},
-                    "models_used": {
-                        "analyze_and_route": "gemini-3.1-flash-lite",
-                        "synthesize_response": "gemini-3.5-flash-lite",
-                    },
+                    "node_timings_ms": {"analyze_and_route": 500.0},
                     "usage_events": [
                         StepUsageRecord(
                             step="analyze_and_route",
                             provider="gemini_llm",
                             model="gemini-3.1-flash-lite",
-                            input_tokens=3000,
-                            output_tokens=300,
+                            input_tokens=4000,
+                            output_tokens=500,
                             api_calls=1,
-                        ).model_dump(),
-                        StepUsageRecord(
-                            step="synthesize_response",
-                            provider="gemini_llm",
-                            model="gemini-3.5-flash-lite",
-                            input_tokens=7000,
-                            output_tokens=600,
-                            api_calls=1,
-                        ).model_dump(),
+                        ).model_dump()
                     ],
                 },
             )
 
-            catalog = load_pricing_catalog(fetch_live=False, snapshot_path=tmp / "no_snap.json")
-            res1 = export_cost_analytics_csvs(
-                db_path=db_path,
-                pricing_catalog=catalog,
-                sessions_csv_path=sess_csv,
-                turns_csv_path=turn_csv,
-            )
-            res2 = export_cost_analytics_csvs(
-                db_path=db_path,
-                pricing_catalog=catalog,
-                sessions_csv_path=sess_csv,
-                turns_csv_path=turn_csv,
-            )
-
-            self.assertEqual(res1["sessions_total_csv"], 2)
-            self.assertEqual(res2["sessions_total_csv"], 2)
-            self.assertEqual(res2["turns_total_csv"], 1)
-
-            raw_sess_text = sess_csv.read_text(encoding="utf-8-sig")
-            raw_turn_text = turn_csv.read_text(encoding="utf-8-sig")
-            self.assertNotIn("12345678A", raw_sess_text)
-            self.assertNotIn("12345678A", raw_turn_text)
-            self.assertNotIn("Respuesta completa", raw_turn_text)
-
+            res_csv = export_usage_csvs(db_path=db_path, sessions_csv_path=sess_csv, turns_csv_path=turn_csv)
+            self.assertEqual(res_csv, {"sessions": 1, "turns": 1})
+            self.assertNotIn("12345678A", turn_csv.read_text(encoding="utf-8-sig"))
+            self.assertNotIn("Texto confidencial", turn_csv.read_text(encoding="utf-8-sig"))
             with sess_csv.open("r", encoding="utf-8-sig", newline="") as f:
-                rows = {r["session_id"]: r for r in csv.DictReader(f)}
-            self.assertIn("ses-purgada", rows)
-            self.assertIn("ses-activa01", rows)
-            self.assertEqual(rows["ses-activa01"]["territorio"], "madrid")
-            self.assertGreater(float(rows["ses-activa01"]["coste_total_tier_lite_usd"]), 0.0)
-            self.assertGreater(
-                float(rows["ses-activa01"]["coste_total_tier_flash_usd"]),
-                float(rows["ses-activa01"]["coste_total_tier_lite_usd"]),
-            )
+                rows = list(csv.DictReader(f))
+            self.assertEqual(rows[0]["session_id"], "ses-lite01")
+            self.assertGreater(float(rows[0]["est_cost_usd"]), 0.0)
 
-    def test_pricing_radar_detects_price_changes_new_models_and_upcoming_step_ups(self) -> None:
-        """Verifica que el radar detecta cambios de tarifa, deprecación, modelos nuevos y subidas futuras."""
-        from datetime import date
-        from src.app.pricing import ModelRate, PricingCatalog, build_pricing_radar, parse_official_gemini_pricing_markdown
-
-        sample_md = """
-## Gemini 3.1 Flash-Lite  {% id="gemini-3.1-flash-lite" %}
-*[`gemini-3.1-flash-lite`](/docs/models/gemini-3.1-flash-lite)*
-{% tabs %}
-  {% tab title="Standard" %}
-  {% table %}
-  * Feature
-  * Free Tier
-  * Paid Tier, per 1M tokens in USD
-
-  ---
-
-  * Input price
-  * Free of charge
-  * $0.20
-
-  ---
-
-  * Output price (including thinking tokens)
-  * Free of charge
-  * $1.50
-  {% /table %}
-  {% /tab %}
-{% /tabs %}
-
-## Gemini 3.8 Flash  {% id="gemini-3.8-flash" %}
-*[`gemini-3.8-flash`](/docs/models/gemini-3.8-flash)*
-{% tabs %}
-  {% tab title="Standard" %}
-  {% table %}
-  * Feature
-  * Free Tier
-  * Paid Tier, per 1M tokens in USD
-
-  ---
-
-  * Input price
-  * Free of charge
-  * $0.75 through December 31, 2026.
-  $1.50 starting January 1, 2027.
-
-  ---
-
-  * Output price (including thinking tokens)
-  * Free of charge
-  * $3.75 through December 31, 2026.
-  $7.50 starting January 1, 2027.
-  {% /table %}
-  {% /tab %}
-{% /tabs %}
-
-## Gemini Old Legacy  {% id="gemini-old-legacy" %}
-*[`gemini-old-legacy`](/docs/models/gemini-old-legacy)*
-Warning: Gemini Old Legacy (`gemini-old-legacy`) is deprecated and will be shut down.
-{% tabs %}
-  {% tab title="Standard" %}
-  {% table %}
-  * Feature
-  * Free Tier
-  * Paid Tier, per 1M tokens in USD
-
-  ---
-
-  * Input price
-  * Free of charge
-  * $0.10
-
-  ---
-
-  * Output price (including thinking tokens)
-  * Free of charge
-  * $0.40
-  {% /table %}
-  {% /tab %}
-{% /tabs %}
-"""
-        parsed = parse_official_gemini_pricing_markdown(sample_md, as_of=date(2026, 11, 27))
-        self.assertIn("Desde 2027-01-01", parsed["gemini-3.8-flash"].upcoming_change)
-        self.assertTrue(parsed["gemini-old-legacy"].deprecated)
-        self.assertFalse(parsed["gemini-3.1-flash-lite"].deprecated)
-
-        prev_catalog = PricingCatalog(
-            checked_at="2026-11-26T08:00:00+00:00",
-            as_of_date="2026-11-26",
-            source="live_official",
-            models={
-                "gemini-3.1-flash-lite": ModelRate(model_id="gemini-3.1-flash-lite", input_per_1m=0.25, output_per_1m=1.50, cached_input_per_1m=0.025),
-                "gemini-retired": ModelRate(model_id="gemini-retired", input_per_1m=0.50, output_per_1m=2.00, cached_input_per_1m=0.05),
-            },
-        )
-        radar = build_pricing_radar(
-            prev_catalog=prev_catalog,
-            new_models=parsed,
-            live_parsed_ids=set(parsed.keys()),
-            configured_models=["gemini-3.1-flash-lite", "gemini-old-legacy"],
-        )
-        self.assertTrue(radar.needs_attention)
-        self.assertIn("gemini-3.8-flash", radar.new_models)
-        self.assertIn("gemini-retired", radar.removed_models)
-        self.assertTrue(any("gemini-3.1-flash-lite" in c for c in radar.price_changes))
-        self.assertTrue(any("gemini-old-legacy" in d for d in radar.deprecated_configured_models))
-        self.assertTrue(any("gemini-3.8-flash" in u for u in radar.upcoming_price_changes))
-
-    def test_cost_dashboard_html_generation_is_self_contained_and_pii_free(self) -> None:
-        """Verifica que generate_cost_dashboard_html crea un HTML sin CDNs externos ni texto libre/PII."""
-        import tempfile
-        from pathlib import Path
-        from src.app.audit_runner import export_cost_analytics_csvs
-        from src.app.cost_dashboard import generate_cost_dashboard_html
-        from src.app.pricing import load_pricing_catalog
-        from src.graph.memory import SessionMemoryStore
-        from src.graph.state import AuditReport, StepUsageRecord
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            db_path = tmp / "sessions.db"
-            sess_csv = tmp / "historico_sesiones_costes.csv"
-            turn_csv = tmp / "historico_turnos_costes.csv"
-            out_html = tmp / "dashboard_costes.html"
-
-            mem = SessionMemoryStore(db_path=db_path)
-            mem.save_turn_and_update_slots(
-                session_id="ses-dash01",
-                state={
-                    "session_id": "ses-dash01",
-                    "query": "Consulta confidencial con DNI 99988877Z",
-                    "effective_query": "Consulta efectiva",
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
-                    "territorio_normalizado": "zaragoza",
-                    "oficio_coloquial_detectado": "cocinero",
-                    "final_response": "Texto confidencial.",
-                    "audit_report": AuditReport(passed=True, has_explicit_citations=True).model_dump(),
-                    "node_timings_ms": {"analyze_and_route": 1000.0, "synthesize_response": 2000.0},
-                    "models_used": {"analyze_and_route": "gemini-3.1-flash-lite", "synthesize_response": "gemini-3.5-flash-lite"},
-                    "usage_events": [
-                        StepUsageRecord(step="analyze_and_route", provider="gemini_llm", model="gemini-3.1-flash-lite", input_tokens=2500, output_tokens=250, api_calls=1).model_dump(),
-                        StepUsageRecord(step="synthesize_response", provider="gemini_llm", model="gemini-3.5-flash-lite", input_tokens=7500, output_tokens=700, api_calls=1).model_dump(),
-                    ],
-                },
-            )
-            catalog = load_pricing_catalog(fetch_live=False, snapshot_path=tmp / "no_snap.json")
-            export_cost_analytics_csvs(db_path=db_path, pricing_catalog=catalog, sessions_csv_path=sess_csv, turns_csv_path=turn_csv)
-            dash = generate_cost_dashboard_html(
-                sessions_csv_path=sess_csv,
-                turns_csv_path=turn_csv,
-                pricing_catalog=catalog,
-                output_path=out_html,
-            )
-            self.assertTrue(out_html.exists())
-            self.assertEqual(dash["sessions_in_dashboard"], 1)
-            html_txt = out_html.read_text(encoding="utf-8")
-            self.assertIn("ses-dash01", html_txt)
-            self.assertNotIn("99988877Z", html_txt)
-            self.assertNotIn("<script src=\"http", html_txt)
+            res_audit1 = extract_and_audit_deltas(db_path=db_path, cursor_path=cursor_path, reports_dir=reports_dir)
+            self.assertEqual(res_audit1["new_turns"], 1)
+            self.assertTrue(Path(res_audit1["report_path"]).exists())
+            res_audit2 = extract_and_audit_deltas(db_path=db_path, cursor_path=cursor_path, reports_dir=reports_dir)
+            self.assertEqual(res_audit2["new_turns"], 0)
 
     def test_bloque_c_arithmetic_verification_and_transitive_fixed_point(self) -> None:
         """Verifica #13 (evaluación Python segura + aviso exacto) y #14 (resolución transitiva en punto fijo)."""

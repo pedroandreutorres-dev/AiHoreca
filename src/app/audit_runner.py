@@ -1,17 +1,4 @@
-"""Motor y ejecutor autónomo de auditoría diaria de telemetría y transcripciones de AiHoreca.
-
-Flujo de ejecución:
-1. Sincronización descendente (pull) desde el repositorio privado de Hugging Face Dataset.
-2. Archivo local de sesiones completas en `data/logs/sesiones/<fecha>_<session_id>.txt`.
-3. Detección incremental basada en cursor (`data/logs/.sync_cursor.json`) de turnos nuevos
-   y de votos recibidos a posteriori sobre turnos ya auditados.
-4. Informe diario en `data/logs/auditorias/<fecha>_informe_auditoria.md` (fecha Europe/Madrid;
-   varias ejecuciones el mismo día se añaden al mismo informe).
-5. Histórico de métricas agregadas sin texto libre en `data/logs/historico_metricas.csv`.
-6. Cola de revisión de candidatos al golden set en `data/logs/candidatos_golden.jsonl`.
-7. Retención local (SESSION_RETENTION_DAYS) de transcripciones, informes y candidatos.
-8. Compactación mensual programada (squash) del historial Git en Hugging Face Dataset.
-"""
+"""Auditoría ligera de telemetría, retención RGPD y analítica básica de consumo sin PII."""
 
 from __future__ import annotations
 
@@ -23,1197 +10,416 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
-from typing import Any
+from typing import Any, Optional
 
-from src.app.audit_report import (
-    FEEDBACK_NEGATIVE,
-    FEEDBACK_NONE,
-    FEEDBACK_POSITIVE,
-    _feedback_icon,
-    _parse_json_dict,
-    _turn_metrics,
-    archive_session_transcripts,
-    render_daily_audit_markdown,
-)
-from src.app.cost_dashboard import generate_cost_dashboard_html
-from src.app.pricing import (
-    PricingCatalog,
-    TurnCostBreakdown,
-    compute_turn_cost,
-    load_pricing_catalog,
-    resolve_model_rate,
-)
 from src.app.telemetry_sync import HuggingFaceTelemetrySync, get_hf_telemetry_config
-from src.graph.memory import SessionMemoryStore
-from src.graph.state import TurnUsageSummary
 from src.config import (
     AUDIT_CURSOR_PATH,
     AUDIT_REPORTS_DIR,
-    COST_DASHBOARD_PATH,
+    COHERE_RERANK_USD_PER_1K_UNITS,
     HF_SQUASH_INTERVAL_DAYS,
     LOGS_DIR,
-    PAID_TIER_FLASH_SYNTHESIS_MODEL,
-    PAID_TIER_LITE_ROUTER_MODEL,
-    PAID_TIER_LITE_SYNTHESIS_MODEL,
     SESSION_ARCHIVE_DIR,
     SESSION_COSTS_HISTORY_PATH,
     SESSION_RETENTION_DAYS,
     SESSIONS_DB_PATH,
     TURN_COSTS_HISTORY_PATH,
+    USD_TO_EUR_RATE,
 )
+from src.graph.memory import SessionMemoryStore
 
 try:
     from zoneinfo import ZoneInfo
 
     LOCAL_TZ = ZoneInfo("Europe/Madrid")
-except Exception:  # pragma: no cover - fallback si no hay base de datos de zonas horarias
+except Exception:  # pragma: no cover
     LOCAL_TZ = timezone.utc
 
-METRICS_HISTORY_PATH = LOGS_DIR / "historico_metricas.csv"
-GOLDEN_CANDIDATES_PATH = LOGS_DIR / "candidatos_golden.jsonl"
-
+# Tarifas de referencia por 1M tokens en USD: (input, output, cached_input)
+MODEL_RATES_PER_1M_USD: dict[str, tuple[float, float, float]] = {
+    "gemini-2.5-flash-lite": (0.10, 0.40, 0.01),
+    "gemini-3.1-flash-lite": (0.25, 1.50, 0.025),
+    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
+    "gemini-2.5-flash": (0.30, 2.50, 0.03),
+    "gemini-3-flash-preview": (0.50, 3.00, 0.05),
+    "gemini-3.6-flash": (0.75, 3.75, 0.075),
+    "gemini-3.8-flash": (0.75, 3.75, 0.075),
+    "gemini-2.5-pro": (1.25, 10.00, 0.125),
+    "gemini-3.1-pro-preview": (2.00, 12.00, 0.20),
+    "gemini-embedding-001": (0.15, 0.0, 0.0),
+    "gemini-embedding-2": (0.20, 0.0, 0.0),
+}
+_DEFAULT_RATE_USD = (0.30, 2.50, 0.03)
 _REPORT_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_informe_auditoria\.md$")
-_UNSUPPORTED_PROV_SUMMARY_RE = re.compile(r"Rechazó consulta fuera de cobertura \(([^)]+)\)")
-_ARCHIVE_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}|sin_fecha)_(.+)\.txt$")
 
 
-def _now_local() -> datetime:
-    return datetime.now(LOCAL_TZ)
-
-
-def _parse_iso(value: str | None) -> datetime | None:
-    if not value:
-        return None
+def _parse_json_dict(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
     try:
-        dt = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _resolve_model_rate(model_name: str) -> tuple[float, float, float]:
+    clean = (model_name or "").strip().lower().removeprefix("models/").removesuffix("-latest")
+    if clean in MODEL_RATES_PER_1M_USD:
+        return MODEL_RATES_PER_1M_USD[clean]
+    for key, rates in MODEL_RATES_PER_1M_USD.items():
+        if key in clean:
+            return rates
+    return _DEFAULT_RATE_USD
+
+
+def estimate_turn_cost_usd(usage_dict: dict[str, Any]) -> float:
+    """Estima el coste en USD de un turno a partir de `usage_json` (Gemini + Cohere)."""
+    total_usd = 0.0
+    for step in usage_dict.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        provider = str(step.get("provider") or "gemini").lower()
+        if provider == "cohere" or "rerank" in str(step.get("step") or "").lower():
+            units = int(step.get("search_units") or 0)
+            total_usd += (units / 1000.0) * COHERE_RERANK_USD_PER_1K_UNITS
+            continue
+        in_rate, out_rate, cache_rate = _resolve_model_rate(str(step.get("model") or ""))
+        in_tok = int(step.get("input_tokens") or 0)
+        cached_tok = min(in_tok, int(step.get("cached_tokens") or 0))
+        out_tok = int(step.get("output_tokens") or 0) + int(step.get("thoughts_tokens") or 0)
+        total_usd += ((in_tok - cached_tok) * in_rate + cached_tok * cache_rate + out_tok * out_rate) / 1_000_000.0
+    if not (usage_dict.get("steps") or []) and any(
+        int(usage_dict.get(k) or 0) > 0 for k in ("total_input_tokens", "total_output_tokens")
+    ):
+        in_rate, out_rate, _ = _DEFAULT_RATE_USD
+        in_tok = int(usage_dict.get("total_input_tokens") or 0)
+        out_tok = int(usage_dict.get("total_output_tokens") or 0) + int(usage_dict.get("total_thoughts_tokens") or 0)
+        total_usd += (in_tok * in_rate + out_tok * out_rate) / 1_000_000.0
+    return total_usd
 
 
 def _load_cursor(cursor_path: Path) -> dict[str, Any]:
-    default = {
-        "last_audited_turn_id": 0,
-        "last_audited_timestamp": "",
-        "last_feedback_at": "",
-        "last_hf_squash_date": "",
-        "updated_at": "",
-    }
-    if cursor_path.exists():
-        try:
-            default.update(json.loads(cursor_path.read_text(encoding="utf-8")))
-        except Exception:
-            pass
-    return default
-
-
-def _save_cursor(cursor_path: Path, data: dict[str, Any]) -> None:
-    cursor_path.parent.mkdir(parents=True, exist_ok=True)
-    data["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    cursor_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-# ---------------------------------------------------------------------------
-# 2. Auditoría incremental (turnos nuevos + votos tardíos)
-# ---------------------------------------------------------------------------
-
-
-def _append_metrics_history(row: dict[str, Any]) -> None:
-    """Añade una fila a `historico_metricas.csv`, migrando la cabecera de forma atómica si hay columnas nuevas."""
-    METRICS_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    target_fields = list(row.keys())
-
-    if not METRICS_HISTORY_PATH.exists():
-        tmp_path = METRICS_HISTORY_PATH.with_suffix(".csv.tmp")
-        with tmp_path.open("w", encoding="utf-8-sig", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=target_fields)
-            writer.writeheader()
-            writer.writerow(row)
-        tmp_path.replace(METRICS_HISTORY_PATH)
-        return
-
-    with METRICS_HISTORY_PATH.open("r", encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
-        existing_fields = list(reader.fieldnames or [])
-        existing_rows = list(reader) if existing_fields != target_fields else []
-
-    if existing_fields == target_fields:
-        with METRICS_HISTORY_PATH.open("a", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=target_fields)
-            writer.writerow(row)
-        return
-
-    unified_fields = list(target_fields)
-    for col in existing_fields:
-        if col not in unified_fields:
-            unified_fields.append(col)
-
-    tmp_path = METRICS_HISTORY_PATH.with_suffix(".csv.tmp")
-    with tmp_path.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=unified_fields)
-        writer.writeheader()
-        for old_row in existing_rows:
-            writer.writerow({k: old_row.get(k, "") for k in unified_fields})
-        writer.writerow({k: row.get(k, "") for k in unified_fields})
-    tmp_path.replace(METRICS_HISTORY_PATH)
-
-
-def _export_golden_candidates(candidates: list[dict[str, Any]]) -> int:
-    """Añade turnos marcados a la cola de revisión, sin duplicar por turn_id."""
-    if not candidates:
-        return 0
-    GOLDEN_CANDIDATES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    existing_ids: set[int] = set()
-    if GOLDEN_CANDIDATES_PATH.exists():
-        for line in GOLDEN_CANDIDATES_PATH.read_text(encoding="utf-8").splitlines():
-            try:
-                existing_ids.add(int(json.loads(line)["turn_id"]))
-            except Exception:
-                continue
-    added = 0
-    with GOLDEN_CANDIDATES_PATH.open("a", encoding="utf-8") as f:
-        for c in candidates:
-            if c["turn_id"] in existing_ids:
-                continue
-            f.write(json.dumps(c, ensure_ascii=False) + "\n")
-            existing_ids.add(c["turn_id"])
-            added += 1
-    return added
-
-
-def _upsert_csv_rows(
-    csv_path: Path,
-    key_col: str,
-    new_rows: list[dict[str, Any]],
-    sort_key_fn: Any = None,
-) -> int:
-    """Realiza upsert atómico por `key_col`, preservando registros históricos ya purgados de SQLite."""
-    if not new_rows:
-        return 0
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
-    fieldnames = list(new_rows[0].keys())
-    existing_by_key: dict[str, dict[str, Any]] = {}
-    ordered_keys: list[str] = []
-
-    if csv_path.exists():
-        with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-            for col in (reader.fieldnames or []):
-                if col not in fieldnames:
-                    fieldnames.append(col)
-            for old_row in reader:
-                k = str(old_row.get(key_col, ""))
-                if k:
-                    existing_by_key[k] = dict(old_row)
-                    ordered_keys.append(k)
-
-    for row in new_rows:
-        k = str(row.get(key_col, ""))
-        if not k:
-            continue
-        if k not in existing_by_key:
-            ordered_keys.append(k)
-        existing_by_key[k] = row
-
-    merged = [existing_by_key[k] for k in ordered_keys if k in existing_by_key]
-    if sort_key_fn is not None:
-        merged.sort(key=sort_key_fn)
-
-    tmp_path = csv_path.with_suffix(".csv.tmp")
-    with tmp_path.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in merged:
-            writer.writerow({col: row.get(col, "") for col in fieldnames})
-    tmp_path.replace(csv_path)
-    return len(merged)
-
-
-def export_cost_analytics_csvs(
-    db_path: Path,
-    pricing_catalog: Optional[PricingCatalog] = None,
-    sessions_csv_path: Path = SESSION_COSTS_HISTORY_PATH,
-    turns_csv_path: Path = TURN_COSTS_HISTORY_PATH,
-) -> dict[str, Any]:
-    """Exporta datasets permanentes sin PII (sesión a sesión y turno a turno) para analítica y monetización."""
-    if not db_path.exists():
-        return {"sessions_exported": 0, "turns_exported": 0, "pricing_source": "n/a"}
-
-    catalog = pricing_catalog or load_pricing_catalog(fetch_live=False)
-    r_lite_router = resolve_model_rate(catalog, PAID_TIER_LITE_ROUTER_MODEL)
-    r_lite_synth = resolve_model_rate(catalog, PAID_TIER_LITE_SYNTHESIS_MODEL)
-    r_flash_synth = resolve_model_rate(catalog, PAID_TIER_FLASH_SYNTHESIS_MODEL)
-    r_emb = resolve_model_rate(catalog, "gemini-embedding-001")
-
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    session_rows: list[dict[str, Any]] = []
-    turn_rows: list[dict[str, Any]] = []
+    default = {"last_audited_turn_id": 0, "last_hf_squash_date": "", "updated_at": ""}
+    if not cursor_path.exists():
+        return default
     try:
-        sessions = conn.execute("SELECT * FROM sessions ORDER BY created_at ASC").fetchall()
-        turns_by_sid: dict[str, list[sqlite3.Row]] = {}
-        for t in conn.execute("SELECT * FROM session_turns ORDER BY id ASC").fetchall():
-            turns_by_sid.setdefault(t["session_id"], []).append(t)
+        data = json.loads(cursor_path.read_text(encoding="utf-8"))
+        return {**default, **data} if isinstance(data, dict) else default
+    except Exception:
+        return default
 
-        for s in sessions:
-            sid = s["session_id"]
-            s_turns = turns_by_sid.get(sid, [])
-            if not s_turns:
-                continue
 
-            created = s["created_at"] or ""
-            dt_created = _parse_iso(created)
-            weekday_names = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
-            dia_semana = weekday_names[dt_created.weekday()] if dt_created else ""
+def _save_cursor(cursor_path: Path, cursor: dict[str, Any]) -> None:
+    cursor_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cursor_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cursor, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(cursor_path)
 
-            tot_rag = 0
-            tot_sc = 0
-            tot_telem = 0
-            ok_cnt = ko_cnt = none_cnt = unv_cnt = 0
-            lat_sum = 0.0
-            in_tok = out_tok = th_tok = cache_tok = all_tok = 0
-            llm_calls = llm_fails = emb_calls = emb_hits = emb_chars = emb_tok_est = cohere_calls = cohere_units = 0
-            b2_sum = a1_sum = 0
-            c_gem_real = c_emb = c_coh = c_real_usd = c_lite_usd = c_flash_usd = 0.0
 
-            for t in s_turns:
-                m = _turn_metrics(t)
-                u: TurnUsageSummary = m["usage"]
-                tc = compute_turn_cost(u, catalog) if m["has_usage_telemetry"] else TurnCostBreakdown()
-
-                route = t["route_decision"] or ""
-                if route == "parallel_retrieve":
-                    tot_rag += 1
-                elif route in ("block_out_of_scope", "ask_clarification"):
-                    tot_sc += 1
-                if m["has_usage_telemetry"]:
-                    tot_telem += 1
-
-                fb = m["feedback"]
-                if fb == FEEDBACK_POSITIVE:
-                    ok_cnt += 1
-                elif fb == FEEDBACK_NEGATIVE:
-                    ko_cnt += 1
-                else:
-                    none_cnt += 1
-                unv_cnt += len(m["unverified"])
-                lat_sum += m["latency_ms"]
-
-                in_tok += u.input_tokens
-                out_tok += u.output_tokens
-                th_tok += u.thoughts_tokens
-                cache_tok += u.cached_tokens
-                all_tok += u.total_tokens
-                llm_calls += u.llm_calls
-                llm_fails += u.llm_failovers
-                emb_calls += u.embedding_calls
-                emb_hits += u.embedding_cache_hits
-                emb_chars += u.embedding_chars
-                emb_tok_est += tc.embedding_tokens_est
-                cohere_calls += u.cohere_calls
-                cohere_units += u.cohere_search_units
-                b2_sum += m["retrieval_hop"]
-                a1_sum += m["audit_retry_count"]
-
-                c_gem_real += tc.coste_gemini_real_usd
-                c_emb += tc.coste_embeddings_usd
-                c_coh += tc.coste_cohere_usd
-                c_real_usd += tc.coste_total_real_usd
-                c_lite_usd += tc.coste_total_tier_lite_usd
-                c_flash_usd += tc.coste_total_tier_flash_usd
-
-                ts_turn = str(t["timestamp"] or "")
-                turn_rows.append({
-                    "turn_id": int(t["id"]),
-                    "session_id": sid,
-                    "turn_index": int(t["turn_index"]),
-                    "fecha": ts_turn[:10],
-                    "hora": ts_turn[11:19] if len(ts_turn) >= 19 else "",
-                    "intent": t["intent"] or "",
-                    "route_decision": route,
-                    "territorio": t["territorio"] or "",
-                    "oficio_detectado": t["oficio_detectado"] or "",
-                    "modelo_router": m["models"].get("analyze_and_route", ""),
-                    "modelo_sintesis": m["models"].get("synthesize_response") or m["models"].get("legal_synthesis_and_audit", ""),
-                    "audit_passed": int(m["passed"]),
-                    "num_unverified": len(m["unverified"]),
-                    "user_feedback": fb,
-                    "latencia_ms": m["latency_ms"],
-                    "has_telemetry": int(m["has_usage_telemetry"]),
-                    "b2_hops": m["retrieval_hop"],
-                    "a1_retries": m["audit_retry_count"],
-                    "tokens_entrada": u.input_tokens,
-                    "tokens_salida": u.output_tokens,
-                    "tokens_thoughts": u.thoughts_tokens,
-                    "tokens_cached": u.cached_tokens,
-                    "tokens_total": u.total_tokens,
-                    "llm_llamadas": u.llm_calls,
-                    "llm_failovers": u.llm_failovers,
-                    "embeddings_llamadas": u.embedding_calls,
-                    "embeddings_cache_hits": u.embedding_cache_hits,
-                    "embeddings_chars": u.embedding_chars,
-                    "embeddings_tokens_est": tc.embedding_tokens_est,
-                    "cohere_llamadas": u.cohere_calls,
-                    "cohere_search_units": u.cohere_search_units,
-                    "coste_gemini_real_usd": tc.coste_gemini_real_usd,
-                    "coste_embeddings_usd": tc.coste_embeddings_usd,
-                    "coste_cohere_usd": tc.coste_cohere_usd,
-                    "coste_total_real_usd": tc.coste_total_real_usd,
-                    "coste_total_real_eur": tc.coste_total_real_eur,
-                    "coste_total_tier_lite_usd": tc.coste_total_tier_lite_usd,
-                    "coste_total_tier_lite_eur": tc.coste_total_tier_lite_eur,
-                    "coste_total_tier_flash_usd": tc.coste_total_tier_flash_usd,
-                    "coste_total_tier_flash_eur": tc.coste_total_tier_flash_eur,
-                    "pricing_source": catalog.source,
-                })
-
-            voted = ok_cnt + ko_cnt
-            sat_pct = round(100.0 * ok_cnt / voted, 1) if voted else ""
-            n_t = len(s_turns)
-            session_rows.append({
-                "session_id": sid,
-                "fecha_inicio": created[:10],
-                "hora_inicio": created[11:19] if len(created) >= 19 else "",
-                "dia_semana": dia_semana,
-                "ultima_actividad": s["updated_at"] or "",
-                "territorio": s["active_territorio"] or "",
-                "oficio": s["active_oficio_coloquial"] or "",
-                "categoria_aleh": s["active_categoria_aleh"] or "",
-                "total_turnos": n_t,
-                "turnos_rag": tot_rag,
-                "turnos_cortocircuito": tot_sc,
-                "turnos_con_telemetria": tot_telem,
-                "votos_ok": ok_cnt,
-                "votos_ko": ko_cnt,
-                "sin_voto": none_cnt,
-                "satisfaccion_pct": sat_pct,
-                "cifras_no_verificadas_total": unv_cnt,
-                "latencia_total_ms": round(lat_sum, 1),
-                "latencia_media_ms": round(lat_sum / n_t, 1) if n_t else 0.0,
-                "tokens_entrada_total": in_tok,
-                "tokens_salida_total": out_tok,
-                "tokens_thoughts_total": th_tok,
-                "tokens_cached_total": cache_tok,
-                "tokens_total": all_tok,
-                "llm_llamadas": llm_calls,
-                "llm_failovers": llm_fails,
-                "embeddings_llamadas": emb_calls,
-                "embeddings_cache_hits": emb_hits,
-                "embeddings_chars": emb_chars,
-                "embeddings_tokens_est": emb_tok_est,
-                "cohere_llamadas": cohere_calls,
-                "cohere_search_units": cohere_units,
-                "b2_saltos": b2_sum,
-                "a1_reintentos": a1_sum,
-                "coste_gemini_real_usd": round(c_gem_real, 6),
-                "coste_embeddings_usd": round(c_emb, 6),
-                "coste_cohere_usd": round(c_coh, 6),
-                "coste_total_real_usd": round(c_real_usd, 6),
-                "coste_total_real_eur": round(c_real_usd * catalog.usd_to_eur, 6),
-                "coste_total_tier_lite_usd": round(c_lite_usd, 6),
-                "coste_total_tier_lite_eur": round(c_lite_usd * catalog.usd_to_eur, 6),
-                "coste_total_tier_flash_usd": round(c_flash_usd, 6),
-                "coste_total_tier_flash_eur": round(c_flash_usd * catalog.usd_to_eur, 6),
-                "coste_medio_turno_lite_usd": round(c_lite_usd / tot_telem, 6) if tot_telem else 0.0,
-                "coste_medio_turno_flash_usd": round(c_flash_usd / tot_telem, 6) if tot_telem else 0.0,
-                "tarifa_lite_router_in_1m": r_lite_router.input_per_1m if r_lite_router else "",
-                "tarifa_lite_router_out_1m": r_lite_router.output_per_1m if r_lite_router else "",
-                "tarifa_lite_synth_in_1m": r_lite_synth.input_per_1m if r_lite_synth else "",
-                "tarifa_lite_synth_out_1m": r_lite_synth.output_per_1m if r_lite_synth else "",
-                "tarifa_flash_synth_in_1m": r_flash_synth.input_per_1m if r_flash_synth else "",
-                "tarifa_flash_synth_out_1m": r_flash_synth.output_per_1m if r_flash_synth else "",
-                "tarifa_embedding_1m": r_emb.input_per_1m if r_emb else "",
-                "tarifa_cohere_1k_units": catalog.cohere_usd_per_1k_units,
-                "tipo_cambio_usd_eur": catalog.usd_to_eur,
-                "pricing_source": catalog.source,
-                "pricing_checked_at": catalog.checked_at,
-            })
+def _fetch_turn_rows(db_path: Path, min_turn_id: int = 0) -> list[sqlite3.Row]:
+    if not db_path.exists():
+        return []
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(session_turns)").fetchall()}
+        if not cols:
+            return []
+        usage_expr = "usage_json" if "usage_json" in cols else "'{}' AS usage_json"
+        feedback_expr = "user_feedback" if "user_feedback" in cols else "'SIN_VOTO' AS user_feedback"
+        return conn.execute(
+            f"""
+            SELECT id, session_id, turn_index, timestamp, route_decision,
+                   territorio, audit_json, timings_json, {usage_expr}, {feedback_expr}
+            FROM session_turns
+            WHERE id > ?
+            ORDER BY id ASC
+            """,
+            (min_turn_id,),
+        ).fetchall()
     finally:
         conn.close()
 
-    total_sess = _upsert_csv_rows(
-        sessions_csv_path,
-        "session_id",
-        session_rows,
-        sort_key_fn=lambda r: (str(r.get("fecha_inicio", "")), str(r.get("hora_inicio", "")), str(r.get("session_id", ""))),
-    )
-    total_turns = _upsert_csv_rows(
-        turns_csv_path,
-        "turn_id",
-        turn_rows,
-        sort_key_fn=lambda r: int(r.get("turn_id") or 0),
-    )
-    return {
-        "sessions_exported": len(session_rows),
-        "sessions_total_csv": total_sess,
-        "turns_exported": len(turn_rows),
-        "turns_total_csv": total_turns,
-        "sessions_csv_path": str(sessions_csv_path),
-        "turns_csv_path": str(turns_csv_path),
-        "pricing_source": catalog.source,
-    }
+
+def _latency_ms_from_timings(raw_timings: str | None) -> int:
+    timings = _parse_json_dict(raw_timings)
+    total = 0.0
+    for val in timings.values():
+        if isinstance(val, (int, float)):
+            total += float(val)
+    return int(round(total))
+
+
+def export_usage_csvs(
+    db_path: Path = SESSIONS_DB_PATH,
+    sessions_csv_path: Path = SESSION_COSTS_HISTORY_PATH,
+    turns_csv_path: Path = TURN_COSTS_HISTORY_PATH,
+) -> dict[str, int]:
+    """Exporta CSVs sin PII con el consumo de tokens y coste estimado por turno y sesión."""
+    rows = _fetch_turn_rows(db_path, min_turn_id=0)
+    turns_csv_path.parent.mkdir(parents=True, exist_ok=True)
+    sessions_agg: dict[str, dict[str, Any]] = {}
+    turn_records: list[list[Any]] = []
+
+    for r in rows:
+        usage = _parse_json_dict(r["usage_json"])
+        audit = _parse_json_dict(r["audit_json"])
+        in_tok = int(usage.get("total_input_tokens") or 0)
+        out_tok = int(usage.get("total_output_tokens") or 0)
+        thoughts_tok = int(usage.get("total_thoughts_tokens") or 0)
+        total_tok = int(usage.get("total_tokens") or (in_tok + out_tok + thoughts_tok))
+        lat_ms = _latency_ms_from_timings(r["timings_json"])
+        cost_usd = estimate_turn_cost_usd(usage)
+        cost_eur = cost_usd * USD_TO_EUR_RATE
+        sid = str(r["session_id"])
+        ts = str(r["timestamp"] or "")
+        turn_records.append(
+            [
+                int(r["id"]),
+                sid,
+                int(r["turn_index"] or 0),
+                ts,
+                str(r["route_decision"] or ""),
+                str(r["territorio"] or ""),
+                in_tok,
+                out_tok,
+                thoughts_tok,
+                total_tok,
+                lat_ms,
+                int(bool(audit.get("passed", True))),
+                str(r["user_feedback"] or "SIN_VOTO"),
+                f"{cost_usd:.6f}",
+                f"{cost_eur:.6f}",
+            ]
+        )
+        agg = sessions_agg.setdefault(
+            sid,
+            {
+                "first_ts": ts,
+                "last_ts": ts,
+                "turns": 0,
+                "tokens": 0,
+                "latency_ms": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        agg["turns"] += 1
+        agg["tokens"] += total_tok
+        agg["latency_ms"] += lat_ms
+        agg["cost_usd"] += cost_usd
+        agg["last_ts"] = max(agg["last_ts"], ts)
+
+    with turns_csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "turn_id", "session_id", "turn_index", "timestamp", "route",
+                "territorio", "input_tokens", "output_tokens", "thoughts_tokens",
+                "total_tokens", "latency_ms", "guardrail_passed", "user_feedback",
+                "est_cost_usd", "est_cost_eur",
+            ]
+        )
+        writer.writerows(turn_records)
+
+    with sessions_csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["session_id", "first_timestamp", "last_timestamp", "turns", "total_tokens", "total_latency_ms", "est_cost_usd", "est_cost_eur"]
+        )
+        for sid, agg in sessions_agg.items():
+            usd = agg["cost_usd"]
+            writer.writerow(
+                [
+                    sid, agg["first_ts"], agg["last_ts"], agg["turns"],
+                    agg["tokens"], agg["latency_ms"], f"{usd:.6f}", f"{usd * USD_TO_EUR_RATE:.6f}",
+                ]
+            )
+    return {"sessions": len(sessions_agg), "turns": len(turn_records)}
 
 
 def extract_and_audit_deltas(
-    db_path: Path,
-    cursor_path: Path,
-    reports_dir: Path,
+    db_path: Path = SESSIONS_DB_PATH,
+    cursor_path: Path = AUDIT_CURSOR_PATH,
+    reports_dir: Path = AUDIT_REPORTS_DIR,
     force_all: bool = False,
-    export_candidates: bool = False,
-    pricing_catalog: Optional[PricingCatalog] = None,
 ) -> dict[str, Any]:
-    """Detecta turnos nuevos y votos tardíos desde la última auditoría y genera el informe."""
-    if not db_path.exists():
-        return {"new_turns": 0, "late_votes": 0, "status": "db_not_found"}
+    """Audita turnos nuevos respecto al cursor y genera un informe Markdown compacto."""
+    cursor = _load_cursor(cursor_path)
+    min_id = 0 if force_all else int(cursor.get("last_audited_turn_id") or 0)
+    rows = _fetch_turn_rows(db_path, min_turn_id=min_id)
+    now_local = datetime.now(LOCAL_TZ)
+    report_path = reports_dir / f"{now_local.strftime('%Y-%m-%d')}_informe_auditoria.md"
+    if not rows:
+        return {"new_turns": 0, "report_path": ""}
+
+    total_tokens = 0
+    total_cost_usd = 0.0
+    guardrail_fails = 0
+    neg_feedback = 0
+    pos_feedback = 0
+    top_rows: list[tuple[int, float, int, str, str, int, bool]] = []
+
+    for r in rows:
+        usage = _parse_json_dict(r["usage_json"])
+        audit = _parse_json_dict(r["audit_json"])
+        tok = int(usage.get("total_tokens") or (int(usage.get("total_input_tokens") or 0) + int(usage.get("total_output_tokens") or 0)))
+        usd = estimate_turn_cost_usd(usage)
+        passed = bool(audit.get("passed", True))
+        lat_ms = _latency_ms_from_timings(r["timings_json"])
+        fb = str(r["user_feedback"] or "").upper()
+        total_tokens += tok
+        total_cost_usd += usd
+        if not passed:
+            guardrail_fails += 1
+        if "POSITIV" in fb:
+            pos_feedback += 1
+        elif "NEGATIV" in fb:
+            neg_feedback += 1
+        top_rows.append(
+            (
+                tok,
+                usd,
+                int(r["id"]),
+                str(r["session_id"]),
+                str(r["route_decision"] or ""),
+                lat_ms,
+                passed,
+            )
+        )
+
+    top_rows.sort(key=lambda item: (item[0], item[5]), reverse=True)
+    lines = [
+        f"# Auditoría AiHoreca ({now_local.strftime('%Y-%m-%d %H:%M')})",
+        "",
+        f"- **Turnos auditados:** {len(rows)}",
+        f"- **Tokens totales:** {total_tokens:,} | **Coste est.:** ${total_cost_usd:.5f} ({total_cost_usd * USD_TO_EUR_RATE:.5f} €)",
+        f"- **Guardrail Nodo 5 fallidos:** {guardrail_fails} | **Feedback:** +{pos_feedback} / -{neg_feedback}",
+        "",
+        "### Top 5 turnos por consumo",
+        "| Turn ID | Sesión | Ruta | Tokens | Coste USD | Latencia ms | Guardrail |",
+        "|---:|---|---|---:|---:|---:|:---:|",
+    ]
+    for tok, usd, tid, sid, route, lat_ms, passed in top_rows[:5]:
+        lines.append(f"| {tid} | `{sid}` | `{route}` | {tok:,} | ${usd:.5f} | {lat_ms} | {'OK' if passed else 'FAIL'} |")
+    lines.append("")
 
     reports_dir.mkdir(parents=True, exist_ok=True)
-    cursor = _load_cursor(cursor_path)
-    last_turn_id = 0 if force_all else int(cursor.get("last_audited_turn_id", 0) or 0)
-    last_feedback_at = "" if force_all else str(cursor.get("last_feedback_at", "") or "")
+    mode = "w" if force_all or not report_path.exists() else "a"
+    with report_path.open(mode, encoding="utf-8") as f:
+        if mode == "a":
+            f.write("\n---\n\n")
+        f.write("\n".join(lines))
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    try:
-        new_turns = conn.execute(
-            """
-            SELECT t.*, s.title AS session_title
-            FROM session_turns t JOIN sessions s ON t.session_id = s.session_id
-            WHERE t.id > ?
-            ORDER BY t.id ASC
-            """,
-            (last_turn_id,),
-        ).fetchall()
-
-        # Votos emitidos después de la última auditoría sobre turnos que ya estaban auditados
-        late_votes = []
-        if not force_all:
-            late_votes = conn.execute(
-                """
-                SELECT t.*, s.title AS session_title
-                FROM session_turns t JOIN sessions s ON t.session_id = s.session_id
-                WHERE t.id <= ? AND t.feedback_at IS NOT NULL AND t.feedback_at > ?
-                ORDER BY t.feedback_at ASC
-                """,
-                (last_turn_id, last_feedback_at),
-            ).fetchall()
-
-        max_feedback_row = conn.execute(
-            "SELECT MAX(feedback_at) AS m FROM session_turns WHERE feedback_at IS NOT NULL"
-        ).fetchone()
-        max_feedback_at = (max_feedback_row["m"] if max_feedback_row else "") or last_feedback_at
-    finally:
-        conn.close()
-
-    if not new_turns and not late_votes:
-        return {
-            "new_turns": 0,
-            "late_votes": 0,
-            "status": "up_to_date",
-            "last_audited_turn_id": last_turn_id,
-        }
-
-    now_local = _now_local()
-    catalog = pricing_catalog or load_pricing_catalog(fetch_live=True)
-    feedback_count = {FEEDBACK_POSITIVE: 0, FEEDBACK_NEGATIVE: 0, FEEDBACK_NONE: 0}
-    intents_count: dict[str, int] = {}
-    routes_count: dict[str, int] = {}
-    territorios_count: dict[str, int] = {}
-    unsupported_prov_counts: dict[str, int] = {}
-    latencies_ms: list[float] = []
-    unverified_total = 0
-    flagged: list[dict[str, Any]] = []
-
-    # Acumuladores de tokens, llamadas API, failovers, eficiencia del grafo y costes estimados
-    total_input_tokens = 0
-    total_output_tokens = 0
-    total_thoughts_tokens = 0
-    total_cached_tokens = 0
-    total_tokens = 0
-    total_llm_calls = 0
-    total_llm_failovers = 0
-    total_429 = 0
-    total_503_504 = 0
-    total_truncated = 0
-    total_other_failovers = 0
-    total_embedding_calls = 0
-    total_embedding_cache_hits = 0
-    total_embedding_chars = 0
-    total_cohere_calls = 0
-    total_cohere_search_units = 0
-    total_cohere_docs_reranked = 0
-
-    total_cost_gemini_real_usd = 0.0
-    total_cost_embeddings_usd = 0.0
-    total_cost_cohere_usd = 0.0
-    total_cost_real_usd = 0.0
-    total_cost_tier_lite_usd = 0.0
-    total_cost_tier_flash_usd = 0.0
-    session_batch_costs: dict[str, dict[str, Any]] = {}
-
-    turn_tokens_with_usage: list[int] = []
-    rag_tokens_with_usage: list[int] = []
-    model_stats: dict[tuple[str, str], dict[str, Any]] = {}
-    stage_stats: dict[str, dict[str, Any]] = {}
-    per_turn_usage_rows: list[tuple[sqlite3.Row, dict[str, Any]]] = []
-
-    short_circuits_count = 0
-    rag_turns_count = 0
-    a1_retry_turns = 0
-    a1_recovered_turns = 0
-    b2_hop_turns = 0
-    multi_territory_turns = 0
-
-    def _flag_entry(t: sqlite3.Row, m: dict[str, Any], reasons: list[str]) -> dict[str, Any]:
-        u_obj: TurnUsageSummary = m["usage"]
-        return {
-            "turn_id": t["id"],
-            "session_id": t["session_id"],
-            "turn_index": t["turn_index"],
-            "timestamp": t["timestamp"],
-            "query": t["user_query"],
-            "effective_query": t["effective_query"],
-            "territorio": t["territorio"],
-            "oficio": t["oficio_detectado"],
-            "intent": t["intent"],
-            "route": t["route_decision"],
-            "response": t["final_response"],
-            "feedback": m["feedback"],
-            "feedback_at": t["feedback_at"],
-            "unverified": m["unverified"],
-            "latency_ms": m["latency_ms"],
-            "total_tokens": u_obj.total_tokens,
-            "reasons": reasons,
-        }
-
-    def _reasons(m: dict[str, Any]) -> list[str]:
-        r = []
-        if m["feedback"] == FEEDBACK_NEGATIVE:
-            r.append("voto_negativo")
-        if m["unverified"]:
-            r.append("cifras_no_verificadas")
-        if not m["passed"]:
-            r.append("auditoria_numerica_fallida")
-        return r
-
-    for t in new_turns:
-        m = _turn_metrics(t)
-        u: TurnUsageSummary = m["usage"]
-        intents_count[t["intent"]] = intents_count.get(t["intent"], 0) + 1
-        routes_count[t["route_decision"]] = routes_count.get(t["route_decision"], 0) + 1
-        terr = t["territorio"] or "No especificado"
-        territorios_count[terr] = territorios_count.get(terr, 0) + 1
-        feedback_count[m["feedback"]] = feedback_count.get(m["feedback"], 0) + 1
-        latencies_ms.append(m["latency_ms"])
-        unverified_total += len(m["unverified"])
-
-        if t["intent"] == "UNSUPPORTED_PROVINCE":
-            prov_req = m.get("provincia_detectada")
-            if not prov_req and t["assistant_summary"]:
-                pm = _UNSUPPORTED_PROV_SUMMARY_RE.search(t["assistant_summary"])
-                if pm:
-                    prov_req = pm.group(1)
-            prov_label = (prov_req or "Desconocida").strip()
-            unsupported_prov_counts[prov_label] = unsupported_prov_counts.get(prov_label, 0) + 1
-
-        if t["route_decision"] in ("block_out_of_scope", "ask_clarification"):
-            short_circuits_count += 1
-        elif t["route_decision"] == "parallel_retrieve":
-            rag_turns_count += 1
-        if m["audit_retry_count"] > 0:
-            a1_retry_turns += 1
-            if m["passed"]:
-                a1_recovered_turns += 1
-        if m["retrieval_hop"] > 0:
-            b2_hop_turns += 1
-        if len(m["territorios_norm"]) > 1:
-            multi_territory_turns += 1
-
-        total_input_tokens += u.input_tokens
-        total_output_tokens += u.output_tokens
-        total_thoughts_tokens += u.thoughts_tokens
-        total_cached_tokens += u.cached_tokens
-        total_tokens += u.total_tokens
-        total_llm_calls += u.llm_calls
-        total_llm_failovers += u.llm_failovers
-        total_429 += u.rate_limit_429_count
-        total_503_504 += u.server_503_504_count
-        total_truncated += u.truncated_retries
-        total_other_failovers += max(
-            0,
-            u.llm_failovers - u.rate_limit_429_count - u.server_503_504_count - u.truncated_retries,
-        )
-        total_embedding_calls += u.embedding_calls
-        total_embedding_cache_hits += u.embedding_cache_hits
-        total_embedding_chars += u.embedding_chars
-        total_cohere_calls += u.cohere_calls
-        total_cohere_search_units += u.cohere_search_units
-        total_cohere_docs_reranked += u.cohere_docs_reranked
-
-        if m["has_usage_telemetry"]:
-            turn_tokens_with_usage.append(u.total_tokens)
-            if t["route_decision"] == "parallel_retrieve":
-                rag_tokens_with_usage.append(u.total_tokens)
-
-        tc = compute_turn_cost(u, catalog) if m["has_usage_telemetry"] else TurnCostBreakdown()
-        total_cost_gemini_real_usd += tc.coste_gemini_real_usd
-        total_cost_embeddings_usd += tc.coste_embeddings_usd
-        total_cost_cohere_usd += tc.coste_cohere_usd
-        total_cost_real_usd += tc.coste_total_real_usd
-        total_cost_tier_lite_usd += tc.coste_total_tier_lite_usd
-        total_cost_tier_flash_usd += tc.coste_total_tier_flash_usd
-
-        sb = session_batch_costs.setdefault(
-            t["session_id"],
-            {
-                "turnos": 0,
-                "tokens": 0,
-                "cohere_units": 0,
-                "real_usd": 0.0,
-                "lite_usd": 0.0,
-                "flash_usd": 0.0,
-            },
-        )
-        sb["turnos"] += 1
-        sb["tokens"] += u.total_tokens
-        sb["cohere_units"] += u.cohere_search_units
-        sb["real_usd"] += tc.coste_total_real_usd
-        sb["lite_usd"] += tc.coste_total_tier_lite_usd
-        sb["flash_usd"] += tc.coste_total_tier_flash_usd
-
-        for step in u.steps:
-            mkey = (step.provider or "-", step.model or "-")
-            ms = model_stats.setdefault(
-                mkey,
-                {
-                    "api_calls": 0,
-                    "ok": 0,
-                    "cache_hits": 0,
-                    "fail_429": 0,
-                    "fail_503_504": 0,
-                    "fail_trunc": 0,
-                    "fail_other": 0,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "thoughts_tokens": 0,
-                    "cached_tokens": 0,
-                    "total_tokens": 0,
-                    "chars": 0,
-                    "search_units": 0,
-                    "docs_reranked": 0,
-                },
-            )
-            ms["api_calls"] += step.api_calls
-            if step.status == "ok":
-                ms["ok"] += 1
-            elif step.status == "cache_hit" or step.cache_hit:
-                ms["cache_hits"] += 1
-            elif step.status == "failed_429":
-                ms["fail_429"] += 1
-            elif step.status == "failed_503_504":
-                ms["fail_503_504"] += 1
-            elif step.status == "failed_truncated":
-                ms["fail_trunc"] += 1
-            else:
-                ms["fail_other"] += 1
-            ms["input_tokens"] += step.input_tokens
-            ms["output_tokens"] += step.output_tokens
-            ms["thoughts_tokens"] += step.thoughts_tokens
-            ms["cached_tokens"] += step.cached_tokens
-            ms["total_tokens"] += step.total_tokens
-            ms["chars"] += step.chars
-            ms["search_units"] += step.search_units
-            ms["docs_reranked"] += step.docs_reranked
-
-            st_stat = stage_stats.setdefault(
-                step.step or "desconocido",
-                {
-                    "events": 0,
-                    "api_calls": 0,
-                    "cache_hits": 0,
-                    "errors": 0,
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "thoughts_tokens": 0,
-                    "total_tokens": 0,
-                    "latencies": [],
-                },
-            )
-            st_stat["events"] += 1
-            st_stat["api_calls"] += step.api_calls
-            if step.cache_hit or step.status == "cache_hit":
-                st_stat["cache_hits"] += 1
-            if step.status.startswith("failed_"):
-                st_stat["errors"] += 1
-            st_stat["input_tokens"] += step.input_tokens
-            st_stat["output_tokens"] += step.output_tokens
-            st_stat["thoughts_tokens"] += step.thoughts_tokens
-            st_stat["total_tokens"] += step.total_tokens
-            if step.latency_ms > 0:
-                st_stat["latencies"].append(step.latency_ms)
-
-        per_turn_usage_rows.append((t, m))
-
-        reasons = _reasons(m)
-        if reasons:
-            flagged.append(_flag_entry(t, m, reasons))
-
-    late_entries: list[dict[str, Any]] = []
-    for t in late_votes:
-        m = _turn_metrics(t)
-        entry = _flag_entry(t, m, _reasons(m))
-        late_entries.append(entry)
-        if m["feedback"] == FEEDBACK_NEGATIVE:
-            flagged.append(entry)
-
-    n_new = len(new_turns)
-    sessions_involved = {t["session_id"] for t in new_turns} | {t["session_id"] for t in late_votes}
-    avg_lat = round(sum(latencies_ms) / len(latencies_ms), 1) if latencies_ms else 0.0
-    lat_sorted = sorted(latencies_ms)
-    p95_lat = lat_sorted[min(len(lat_sorted) - 1, int(len(lat_sorted) * 0.95))] if lat_sorted else 0.0
-
-    avg_tokens_per_turn = (
-        round(sum(turn_tokens_with_usage) / len(turn_tokens_with_usage), 1)
-        if turn_tokens_with_usage
-        else 0.0
-    )
-    avg_tokens_rag = (
-        round(sum(rag_tokens_with_usage) / len(rag_tokens_with_usage), 1)
-        if rag_tokens_with_usage
-        else 0.0
-    )
-    tok_sorted = sorted(turn_tokens_with_usage)
-    p95_tokens_per_turn = (
-        tok_sorted[min(len(tok_sorted) - 1, int(len(tok_sorted) * 0.95))]
-        if tok_sorted
-        else 0
-    )
-
-    voted = feedback_count[FEEDBACK_POSITIVE] + feedback_count[FEEDBACK_NEGATIVE]
-    satisfaction = f"{round(100 * feedback_count[FEEDBACK_POSITIVE] / voted)}%" if voted else "n/d"
-    max_id = max((t["id"] for t in new_turns), default=last_turn_id)
-    max_ts = max((t["timestamp"] for t in new_turns), default=cursor.get("last_audited_timestamp", ""))
-
-    report_path = render_daily_audit_markdown(
-        reports_dir=reports_dir,
-        now_local=now_local,
-        force_all=force_all,
-        last_turn_id=last_turn_id,
-        max_id=max_id,
-        n_new=n_new,
-        late_entries=late_entries,
-        sessions_involved=sessions_involved,
-        feedback_count=feedback_count,
-        satisfaction=satisfaction,
-        avg_lat=avg_lat,
-        p95_lat=p95_lat,
-        unverified_total=unverified_total,
-        total_input_tokens=total_input_tokens,
-        total_output_tokens=total_output_tokens,
-        total_thoughts_tokens=total_thoughts_tokens,
-        total_cached_tokens=total_cached_tokens,
-        total_tokens=total_tokens,
-        avg_tokens_per_turn=avg_tokens_per_turn,
-        avg_tokens_rag=avg_tokens_rag,
-        p95_tokens_per_turn=p95_tokens_per_turn,
-        total_llm_calls=total_llm_calls,
-        total_llm_failovers=total_llm_failovers,
-        total_429=total_429,
-        total_503_504=total_503_504,
-        total_truncated=total_truncated,
-        total_other_failovers=total_other_failovers,
-        total_embedding_calls=total_embedding_calls,
-        total_embedding_cache_hits=total_embedding_cache_hits,
-        total_embedding_chars=total_embedding_chars,
-        total_cohere_calls=total_cohere_calls,
-        total_cohere_search_units=total_cohere_search_units,
-        total_cohere_docs_reranked=total_cohere_docs_reranked,
-        intents_count=intents_count,
-        routes_count=routes_count,
-        territorios_count=territorios_count,
-        short_circuits_count=short_circuits_count,
-        rag_turns_count=rag_turns_count,
-        a1_retry_turns=a1_retry_turns,
-        a1_recovered_turns=a1_recovered_turns,
-        b2_hop_turns=b2_hop_turns,
-        multi_territory_turns=multi_territory_turns,
-        model_stats=model_stats,
-        stage_stats=stage_stats,
-        catalog=catalog,
-        turn_tokens_with_usage=turn_tokens_with_usage,
-        total_cost_real_usd=total_cost_real_usd,
-        total_cost_gemini_real_usd=total_cost_gemini_real_usd,
-        total_cost_embeddings_usd=total_cost_embeddings_usd,
-        total_cost_cohere_usd=total_cost_cohere_usd,
-        total_cost_tier_lite_usd=total_cost_tier_lite_usd,
-        total_cost_tier_flash_usd=total_cost_tier_flash_usd,
-        session_batch_costs=session_batch_costs,
-        per_turn_usage_rows=per_turn_usage_rows,
-        unsupported_prov_counts=unsupported_prov_counts,
-        flagged=flagged,
-    )
-
-    # ---- Histórico de métricas (sin texto libre, conservación indefinida) ----
-    _append_metrics_history({
-        "fecha": now_local.strftime("%Y-%m-%d"),
-        "hora": now_local.strftime("%H:%M"),
-        "turn_id_desde": last_turn_id + 1 if n_new else "",
-        "turn_id_hasta": max_id if n_new else "",
-        "turnos_nuevos": n_new,
-        "sesiones": len(sessions_involved),
-        "votos_ok": feedback_count[FEEDBACK_POSITIVE],
-        "votos_ko": feedback_count[FEEDBACK_NEGATIVE],
-        "sin_voto": feedback_count[FEEDBACK_NONE],
-        "votos_tardios": len(late_entries),
-        "votos_tardios_ko": sum(1 for e in late_entries if e["feedback"] == FEEDBACK_NEGATIVE),
-        "latencia_media_ms": avg_lat,
-        "latencia_p95_ms": p95_lat,
-        "cifras_no_verificadas": unverified_total,
-        "turnos_marcados": len(flagged),
-        "reauditoria_completa": int(force_all),
-        "tokens_entrada_total": total_input_tokens,
-        "tokens_salida_total": total_output_tokens,
-        "tokens_thoughts_total": total_thoughts_tokens,
-        "tokens_cached_total": total_cached_tokens,
-        "tokens_total": total_tokens,
-        "tokens_media_turno": avg_tokens_per_turn,
-        "tokens_media_rag": avg_tokens_rag,
-        "tokens_p95_turno": p95_tokens_per_turn,
-        "llm_llamadas": total_llm_calls,
-        "llm_failovers": total_llm_failovers,
-        "rate_limit_429": total_429,
-        "server_503_504": total_503_504,
-        "reintentos_truncamiento": total_truncated,
-        "embeddings_llamadas": total_embedding_calls,
-        "embeddings_cache_hits": total_embedding_cache_hits,
-        "cohere_llamadas": total_cohere_calls,
-        "cohere_search_units": total_cohere_search_units,
-        "cortocircuitos": short_circuits_count,
-        "a1_reintentos": a1_retry_turns,
-        "b2_saltos": b2_hop_turns,
-        "multiterritorio_turnos": multi_territory_turns,
-        "coste_real_usd": round(total_cost_real_usd, 6),
-        "coste_tier_lite_usd": round(total_cost_tier_lite_usd, 6),
-        "coste_tier_lite_eur": round(total_cost_tier_lite_usd * catalog.usd_to_eur, 6),
-        "coste_tier_flash_usd": round(total_cost_tier_flash_usd, 6),
-        "coste_tier_flash_eur": round(total_cost_tier_flash_usd * catalog.usd_to_eur, 6),
-        "coste_cohere_usd": round(total_cost_cohere_usd, 6),
-        "coste_embeddings_usd": round(total_cost_embeddings_usd, 6),
-        "pricing_source": catalog.source,
-    })
-
-    candidates_added = 0
-    if export_candidates:
-        candidates_added = _export_golden_candidates(
-            [{**e, "exported_at": now_local.isoformat(timespec="seconds"), "estado": "pendiente_revision"} for e in flagged]
-        )
-
-    cursor["last_audited_turn_id"] = max_id
-    cursor["last_audited_timestamp"] = max_ts
-    cursor["last_feedback_at"] = max_feedback_at
+    cursor["last_audited_turn_id"] = max(int(r["id"]) for r in rows)
+    cursor["updated_at"] = now_local.isoformat(timespec="seconds")
     _save_cursor(cursor_path, cursor)
-
     return {
-        "new_turns": n_new,
-        "late_votes": len(late_entries),
-        "status": "audited",
+        "new_turns": len(rows),
+        "total_tokens": total_tokens,
+        "est_cost_usd": round(total_cost_usd, 6),
+        "guardrail_failures": guardrail_fails,
         "report_path": str(report_path),
-        "flagged_turns": len(flagged),
-        "feedback": feedback_count,
-        "satisfaction": satisfaction,
-        "avg_latency_ms": avg_lat,
-        "golden_candidates_added": candidates_added,
-        "tokens": {
-            "input": total_input_tokens,
-            "output": total_output_tokens,
-            "thoughts": total_thoughts_tokens,
-            "cached": total_cached_tokens,
-            "total": total_tokens,
-            "avg_per_turn": avg_tokens_per_turn,
-            "avg_per_rag_turn": avg_tokens_rag,
-            "p95_per_turn": p95_tokens_per_turn,
-        },
-        "api_calls": {
-            "llm": total_llm_calls,
-            "llm_failovers": total_llm_failovers,
-            "embedding": total_embedding_calls,
-            "embedding_cache_hits": total_embedding_cache_hits,
-            "cohere": total_cohere_calls,
-            "cohere_search_units": total_cohere_search_units,
-        },
-        "costs": {
-            "pricing_source": catalog.source,
-            "as_of_date": catalog.as_of_date,
-            "real_usd": round(total_cost_real_usd, 6),
-            "tier_lite_usd": round(total_cost_tier_lite_usd, 6),
-            "tier_lite_eur": round(total_cost_tier_lite_usd * catalog.usd_to_eur, 6),
-            "tier_flash_usd": round(total_cost_tier_flash_usd, 6),
-            "tier_flash_eur": round(total_cost_tier_flash_usd * catalog.usd_to_eur, 6),
-            "cohere_usd": round(total_cost_cohere_usd, 6),
-            "embeddings_usd": round(total_cost_embeddings_usd, 6),
-        },
     }
 
 
-# ---------------------------------------------------------------------------
-# 3. Retención local
-# ---------------------------------------------------------------------------
-
-
-def apply_local_retention(db_path: Path, retention_days: int = SESSION_RETENTION_DAYS) -> dict[str, int]:
-    """Aplica en local el mismo plazo de conservación que en origen.
-
-    - Transcripciones: se borran si la sesión ya no existe en la BD (purgada en producción)
-      o si su última actividad supera `retention_days`.
-    - Informes: se borran los de fecha (nombre de fichero) anterior a `retention_days`.
-      Sus métricas ya están en `historico_metricas.csv` desde el día en que se generaron.
-    - Candidatos al golden set: se eliminan los pendientes cuyo turno supera `retention_days`.
-    """
-    result = {"transcripts_deleted": 0, "reports_deleted": 0, "candidates_deleted": 0}
-    if retention_days <= 0:
-        return result
-
-    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=retention_days)
-    cutoff_date = (_now_local() - timedelta(days=retention_days)).date()
-
-    # Transcripciones
-    session_activity: dict[str, datetime | None] = {}
-    if db_path.exists():
-        conn = sqlite3.connect(str(db_path))
-        try:
-            for sid, updated in conn.execute("SELECT session_id, updated_at FROM sessions"):
-                session_activity[sid.replace("/", "_").replace("\\", "_")] = _parse_iso(updated)
-        finally:
-            conn.close()
-
-        if SESSION_ARCHIVE_DIR.exists():
-            for f in SESSION_ARCHIVE_DIR.glob("*.txt"):
-                m = _ARCHIVE_NAME_RE.match(f.name)
-                if not m:
-                    continue
-                sid = m.group(2)
-                updated = session_activity.get(sid)
-                if sid not in session_activity or (updated is not None and updated < cutoff_dt):
-                    f.unlink(missing_ok=True)
-                    result["transcripts_deleted"] += 1
-
-    # Informes
+def apply_local_retention(db_path: Path = SESSIONS_DB_PATH, retention_days: int = SESSION_RETENTION_DAYS) -> dict[str, int]:
+    """Aplica la ventana de retención RGPD sobre SQLite e informes/transcripciones antiguas."""
+    purged_db = SessionMemoryStore(db_path=db_path).prune_expired_sessions(retention_days) if db_path.exists() else 0
+    cutoff = datetime.now(LOCAL_TZ).date() - timedelta(days=retention_days)
+    deleted_reports = 0
     if AUDIT_REPORTS_DIR.exists():
         for f in AUDIT_REPORTS_DIR.glob("*_informe_auditoria.md"):
             m = _REPORT_NAME_RE.match(f.name)
-            if not m:
-                continue
+            if m:
+                try:
+                    if date.fromisoformat(m.group(1)) < cutoff:
+                        f.unlink()
+                        deleted_reports += 1
+                except ValueError:
+                    pass
+    deleted_archives = 0
+    if SESSION_ARCHIVE_DIR.exists():
+        for f in SESSION_ARCHIVE_DIR.glob("*.txt"):
             try:
-                report_date = date.fromisoformat(m.group(1))
-            except ValueError:
-                continue
-            if report_date < cutoff_date:
-                f.unlink(missing_ok=True)
-                result["reports_deleted"] += 1
-
-    # Candidatos al golden set (cola de revisión con texto literal)
-    if GOLDEN_CANDIDATES_PATH.exists():
-        kept: list[str] = []
-        for line in GOLDEN_CANDIDATES_PATH.read_text(encoding="utf-8").splitlines():
-            try:
-                ts = _parse_iso(json.loads(line).get("timestamp"))
-            except Exception:
-                ts = None
-            if ts is not None and ts < cutoff_dt:
-                result["candidates_deleted"] += 1
-                continue
-            kept.append(line)
-        if result["candidates_deleted"]:
-            GOLDEN_CANDIDATES_PATH.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-
-    return result
+                if date.fromtimestamp(f.stat().st_mtime) < cutoff:
+                    f.unlink()
+                    deleted_archives += 1
+            except OSError:
+                pass
+    return {"db_purged": purged_db, "reports_deleted": deleted_reports, "archives_deleted": deleted_archives}
 
 
-# ---------------------------------------------------------------------------
-# 4. Compactación mensual del historial en Hugging Face
-# ---------------------------------------------------------------------------
-
-
-def check_and_squash_hf_history(cursor_path: Path) -> dict[str, Any]:
-    """Compacta el historial Git del dataset remoto si han pasado HF_SQUASH_INTERVAL_DAYS."""
-    cursor = _load_cursor(cursor_path)
-    last_squash = cursor.get("last_hf_squash_date", "")
-    today = _now_local().date()
-
-    needs_squash = True
-    if last_squash:
-        try:
-            needs_squash = (today - date.fromisoformat(last_squash)).days >= HF_SQUASH_INTERVAL_DAYS
-        except ValueError:
-            needs_squash = True
-
-    if not needs_squash:
-        return {"squashed": False, "reason": f"Compactación al día (última: {last_squash})"}
-
+def check_and_squash_hf_history(cursor_path: Path = AUDIT_CURSOR_PATH) -> dict[str, Any]:
+    """Ejecuta compactación periódica del historial Git en Hugging Face Dataset si corresponde."""
     token, repo_id = get_hf_telemetry_config()
     if not token or not repo_id:
-        return {"squashed": False, "reason": "Credenciales HF no configuradas"}
-
-    from huggingface_hub import HfApi
-
+        return {"squashed": False, "reason": "HF no configurado"}
+    cursor = _load_cursor(cursor_path)
+    today = datetime.now(LOCAL_TZ).date()
+    last_raw = cursor.get("last_hf_squash_date") or ""
+    if last_raw:
+        try:
+            if (today - date.fromisoformat(last_raw)).days < HF_SQUASH_INTERVAL_DAYS:
+                return {"squashed": False, "reason": "No vencido"}
+        except ValueError:
+            pass
     try:
+        from huggingface_hub import HfApi
+
         HfApi(token=token).super_squash_history(
             repo_id=repo_id,
             repo_type="dataset",
-            commit_message=f"Monthly telemetry compaction ({today.isoformat()}): squash commit history",
+            commit_message=f"Monthly telemetry compaction ({today.isoformat()})",
         )
         cursor["last_hf_squash_date"] = today.isoformat()
         _save_cursor(cursor_path, cursor)
-        return {"squashed": True, "repo_id": repo_id, "date": today.isoformat()}
+        return {"squashed": True, "repo_id": repo_id}
     except Exception as exc:
         return {"squashed": False, "error": str(exc)}
-
-
-# ---------------------------------------------------------------------------
-# Orquestación y CLI
-# ---------------------------------------------------------------------------
 
 
 def run_daily_audit_pipeline(
     force_pull: bool = False,
     force_all_audit: bool = False,
-    export_candidates: bool = True,
-    fetch_live_pricing: bool = True,
 ) -> dict[str, Any]:
-    """Ejecuta el pipeline completo de sincronización, archivo, auditoría, analítica de costes y retención."""
+    """Ejecuta sincronización HF, retención RGPD, CSVs sin PII e informe Markdown ligero."""
     pull_res = HuggingFaceTelemetrySync().pull_latest_from_hf(force=force_pull)
-
     retention_res = apply_local_retention(db_path=SESSIONS_DB_PATH)
-
-    if SESSIONS_DB_PATH.exists():
-        SessionMemoryStore(db_path=SESSIONS_DB_PATH).export_flat_logs()
-
-    pricing_catalog = load_pricing_catalog(fetch_live=fetch_live_pricing)
-
-    archived_sessions = archive_session_transcripts(
-        db_path=SESSIONS_DB_PATH,
-        archive_dir=SESSION_ARCHIVE_DIR,
-        pricing_catalog=pricing_catalog,
-    )
-
-    cost_analytics = export_cost_analytics_csvs(
-        db_path=SESSIONS_DB_PATH,
-        pricing_catalog=pricing_catalog,
-    )
-
-    dashboard_res = generate_cost_dashboard_html(
-        pricing_catalog=pricing_catalog,
-        output_path=COST_DASHBOARD_PATH,
-    )
-
-    audit_res = extract_and_audit_deltas(
-        db_path=SESSIONS_DB_PATH,
-        cursor_path=AUDIT_CURSOR_PATH,
-        reports_dir=AUDIT_REPORTS_DIR,
-        force_all=force_all_audit,
-        export_candidates=export_candidates,
-        pricing_catalog=pricing_catalog,
-    )
-
+    csv_res = export_usage_csvs(db_path=SESSIONS_DB_PATH)
+    audit_res = extract_and_audit_deltas(db_path=SESSIONS_DB_PATH, force_all=force_all_audit)
     squash_res = check_and_squash_hf_history(cursor_path=AUDIT_CURSOR_PATH)
-
     return {
-        "timestamp": _now_local().isoformat(timespec="seconds"),
         "hf_sync": pull_res,
-        "local_retention": retention_res,
-        "sessions_archived": archived_sessions,
-        "cost_analytics": cost_analytics,
-        "dashboard": dashboard_res,
-        "pricing_radar": pricing_catalog.radar.model_dump(),
+        "retention": retention_res,
+        "csvs": csv_res,
         "audit": audit_res,
         "hf_squash": squash_res,
     }
 
 
 def _cli() -> None:
-    # Salida UTF-8 en consolas Windows (cp1252) para que tildes y emojis no se corrompan
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
         except Exception:
             pass
-
-    parser = argparse.ArgumentParser(description="Ejecutor de auditoría diaria de AiHoreca.")
-    parser.add_argument("--force-pull", action="store_true", help="Fuerza descarga desde HF.")
-    parser.add_argument(
-        "--force-audit-all",
-        action="store_true",
-        help="Reaudita todos los turnos y sobrescribe el informe del día (regenera línea base).",
-    )
-    parser.add_argument(
-        "--no-export-candidates",
-        action="store_true",
-        help="No añade los turnos marcados a data/logs/candidatos_golden.jsonl.",
-    )
-    parser.add_argument("--json", action="store_true", help="Imprime resultado en JSON.")
+    parser = argparse.ArgumentParser(description="Auditoría ligera de telemetría de AiHoreca.")
+    parser.add_argument("--force-pull", action="store_true")
+    parser.add_argument("--force-audit-all", action="store_true")
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-
-    result = run_daily_audit_pipeline(
-        force_pull=args.force_pull,
-        force_all_audit=args.force_audit_all,
-        export_candidates=not args.no_export_candidates,
-    )
+    result = run_daily_audit_pipeline(force_pull=args.force_pull, force_all_audit=args.force_audit_all)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
-
-    hf = result["hf_sync"]
     audit = result["audit"]
-    ret = result["local_retention"]
-    sq = result["hf_squash"]
-    print("[AiHoreca Audit Runner]")
-    print(f"- Sincronización HF: {hf.get('reason') or ('Descargado SHA ' + str(hf.get('sha', ''))[:8])}")
+    csvs = result["csvs"]
     print(
-        f"- Retención local: {ret['transcripts_deleted']} transcripciones, "
-        f"{ret['reports_deleted']} informes, {ret['candidates_deleted']} candidatos eliminados"
+        f"[AiHoreca Audit] Turnos nuevos={audit.get('new_turns', 0)} | "
+        f"Tokens={audit.get('total_tokens', 0):,} | Coste est=${audit.get('est_cost_usd', 0):.5f} | "
+        f"CSVs={csvs.get('sessions', 0)} ses/{csvs.get('turns', 0)} turnos"
     )
-    print(f"- Sesiones archivadas: {result['sessions_archived']}")
-    print(f"- Turnos nuevos: {audit.get('new_turns', 0)} | Votos tardíos: {audit.get('late_votes', 0)}")
-    tok = audit.get("tokens") or {}
-    apis = audit.get("api_calls") or {}
-    if tok:
-        print(
-            f"- Tokens: {tok.get('total', 0):,} total "
-            f"(in={tok.get('input', 0):,}, out={tok.get('output', 0):,}, "
-            f"thoughts={tok.get('thoughts', 0):,}, media={tok.get('avg_per_turn', 0):,.1f}/turno)"
-        )
-    if apis:
-        print(
-            f"- APIs: LLM={apis.get('llm', 0)} (failovers={apis.get('llm_failovers', 0)}) | "
-            f"Embeddings={apis.get('embedding', 0)} (cache_hit={apis.get('embedding_cache_hits', 0)}) | "
-            f"Cohere={apis.get('cohere', 0)} ({apis.get('cohere_search_units', 0)} search_units)"
-        )
-    costs = audit.get("costs") or {}
-    if costs:
-        print(
-            f"- Coste API pago est. ({costs.get('pricing_source')}): Real ${costs.get('real_usd', 0):.5f} | "
-            f"Tier Lite ${costs.get('tier_lite_usd', 0):.5f} | Tier Flash ${costs.get('tier_flash_usd', 0):.5f}"
-        )
-    ca = result.get("cost_analytics") or {}
-    if ca.get("sessions_total_csv"):
-        print(
-            f"- Analítica costes CSV ({ca.get('pricing_source')}): {ca.get('sessions_total_csv')} sesiones, "
-            f"{ca.get('turns_total_csv')} turnos"
-        )
-    dash = result.get("dashboard") or {}
-    if dash.get("dashboard_path"):
-        print(f"- Dashboard HTML: {dash['dashboard_path']} ({dash.get('bytes', 0):,} bytes)")
-    radar = result.get("pricing_radar") or {}
-    if radar.get("needs_attention"):
-        print(
-            f"- Radar modelos/tarifas: cambios={len(radar.get('price_changes') or [])}, "
-            f"deprecados_config={len(radar.get('deprecated_configured_models') or [])}, "
-            f"subidas_futuras={len(radar.get('upcoming_price_changes') or [])}, "
-            f"nuevos={len(radar.get('new_models') or [])}"
-        )
-    if audit.get("report_path"):
-        print(f"- Informe: {audit['report_path']}")
-        print(f"- Candidatos golden añadidos: {audit.get('golden_candidates_added', 0)}")
-    print(f"- Compactación HF: {sq.get('reason') or ('Realizada' if sq.get('squashed') else sq.get('error', ''))}")
 
 
 if __name__ == "__main__":

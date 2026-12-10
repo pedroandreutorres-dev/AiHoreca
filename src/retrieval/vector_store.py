@@ -651,109 +651,37 @@ class AiHorecaVectorStore:
     _DOC_SUBSECTOR_INCLUDE = tc.DOC_SUBSECTOR_INCLUDE
     _SPLIT_TERRITORIES_CACHE: Optional[tuple[tuple[int, int], set[str]]] = None
 
-    @staticmethod
-    def _extract_chunk_year(doc: RetrievedDocument) -> int:
-        """Delegado hacia `src.retrieval.table_classifier.extract_chunk_year`."""
-        return tc.extract_chunk_year(doc)
-
-    @classmethod
-    def _extract_chunk_date_span(cls, doc: RetrievedDocument) -> Optional[tuple[date, date]]:
-        """Delegado hacia `src.retrieval.table_classifier.extract_chunk_date_span`."""
-        return tc.extract_chunk_date_span(doc)
-
-    @classmethod
-    def _select_preferred_monetary_tables(
-        cls,
-        docs: list[RetrievedDocument],
-        explicit_years: list[int],
-        reference_date: Optional[date] = None,
-    ) -> set[str]:
-        """Delegado hacia `src.retrieval.table_classifier.select_preferred_monetary_tables`."""
-        return tc.select_preferred_monetary_tables(
-            docs=docs,
-            explicit_years=explicit_years,
-            reference_date=reference_date,
-        )
-
-    @staticmethod
-    def _extract_aleh_area_pattern(role_context: Optional[str]) -> Optional[re.Pattern]:
-        """Delegado hacia `src.retrieval.table_classifier.extract_aleh_area_pattern`."""
-        return tc.extract_aleh_area_pattern(role_context)
-
-    @staticmethod
-    def _doc_matches_area(doc: RetrievedDocument, area_pattern: Optional[re.Pattern]) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.doc_matches_area`."""
-        return tc.doc_matches_area(doc, area_pattern)
+    _extract_chunk_year = staticmethod(tc.extract_chunk_year)
+    _extract_chunk_date_span = staticmethod(tc.extract_chunk_date_span)
+    _select_preferred_monetary_tables = staticmethod(tc.select_preferred_monetary_tables)
+    _extract_aleh_area_pattern = staticmethod(tc.extract_aleh_area_pattern)
+    _doc_matches_area = staticmethod(tc.doc_matches_area)
+    _build_search_query = staticmethod(tc.build_search_query)
+    _is_remuneration_query = staticmethod(tc.is_remuneration_query)
+    _clean_intent_query = staticmethod(tc.clean_intent_query)
+    _needs_table_retrieval = staticmethod(tc.needs_table_retrieval)
+    _stem_variants = staticmethod(tc.stem_variants)
+    _build_role_stems = staticmethod(tc.build_role_stems)
+    _resolve_role_stems_for_docs = staticmethod(tc.resolve_role_stems_for_docs)
+    _line_matches_all_stems = staticmethod(tc.line_matches_all_stems)
+    _matches_role_stem = staticmethod(tc.matches_role_stem)
+    _matches_primary_role_stem = staticmethod(tc.matches_primary_role_stem)
+    _extract_query_agreement_subsector = staticmethod(tc.extract_query_agreement_subsector)
+    _extract_query_establishment_subsector = staticmethod(tc.extract_query_establishment_subsector)
+    _doc_matches_establishment_subsector = staticmethod(tc.doc_matches_establishment_subsector)
+    _extract_query_establishment_tier = staticmethod(tc.extract_query_establishment_tier)
+    _doc_establishment_tier_clauses = staticmethod(tc.doc_establishment_tier_clauses)
+    _doc_matches_establishment_tier = staticmethod(tc.doc_matches_establishment_tier)
+    _doc_declares_conflicting_establishment_tier = staticmethod(tc.doc_declares_conflicting_establishment_tier)
+    _is_monetary_table = staticmethod(tc.is_monetary_table)
+    _is_auxiliary_concepts_table = staticmethod(tc.is_auxiliary_concepts_table)
+    _is_classification_level_table = staticmethod(tc.is_classification_level_table)
 
     @staticmethod
     def _will_use_cohere(use_cohere_rerank: bool) -> bool:
         """Determina si Cohere Rerank está habilitado y dispone de clave configurada."""
         cohere_key = os.getenv("COHERE_API_KEY", "").strip()
         return bool(use_cohere_rerank and cohere_key and not cohere_key.startswith("..."))
-
-    @staticmethod
-    def _build_search_query(query: str, role_context: Optional[str]) -> str:
-        """Delegado hacia `src.retrieval.table_classifier.build_search_query`."""
-        return tc.build_search_query(query, role_context)
-
-    @staticmethod
-    def _is_remuneration_query(query: str) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.is_remuneration_query`."""
-        return tc.is_remuneration_query(query)
-
-    @classmethod
-    def _clean_intent_query(
-        cls,
-        query: str,
-        rerank_query: Optional[str] = None,
-        role_context: Optional[str] = None,
-    ) -> str:
-        """Delegado hacia `src.retrieval.table_classifier.clean_intent_query`."""
-        return tc.clean_intent_query(query, rerank_query=rerank_query, role_context=role_context)
-
-    @classmethod
-    def _needs_table_retrieval(
-        cls,
-        query: str,
-        rerank_query: Optional[str] = None,
-        role_context: Optional[str] = None,
-    ) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.needs_table_retrieval`."""
-        return tc.needs_table_retrieval(query, rerank_query=rerank_query, role_context=role_context)
-
-    @classmethod
-    def _stem_variants(cls, stem: str) -> tuple[str, ...]:
-        """Delegado hacia `src.retrieval.table_classifier.stem_variants`."""
-        return tc.stem_variants(stem)
-
-    @staticmethod
-    def _build_role_stems(role_context: Optional[str]) -> list[str]:
-        """Delegado hacia `src.retrieval.table_classifier.build_role_stems`."""
-        return tc.build_role_stems(role_context)
-
-    @classmethod
-    def _resolve_role_stems_for_docs(
-        cls,
-        role_context: Optional[str],
-        docs: list[RetrievedDocument],
-    ) -> list[str]:
-        """Delegado hacia `src.retrieval.table_classifier.resolve_role_stems_for_docs`."""
-        return tc.resolve_role_stems_for_docs(role_context, docs)
-
-    @classmethod
-    def _line_matches_all_stems(cls, surface: str, role_stems: list[str]) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.line_matches_all_stems`."""
-        return tc.line_matches_all_stems(surface, role_stems)
-
-    @classmethod
-    def _matches_role_stem(cls, doc: RetrievedDocument, role_stems: list[str]) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.matches_role_stem`."""
-        return tc.matches_role_stem(doc, role_stems)
-
-    @classmethod
-    def _matches_primary_role_stem(cls, doc: RetrievedDocument, role_stems: list[str]) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.matches_primary_role_stem`."""
-        return tc.matches_primary_role_stem(doc, role_stems)
 
     @classmethod
     def get_split_subsector_territories(cls) -> set[str]:
@@ -786,81 +714,6 @@ class AiHorecaVectorStore:
         cls._SPLIT_TERRITORIES_CACHE = (sig, split_terrs)
         return set(split_terrs)
 
-    @classmethod
-    def _extract_query_agreement_subsector(
-        cls,
-        clean_query: str,
-        role_context: Optional[str] = None,
-    ) -> Optional[str]:
-        """Delegado hacia `src.retrieval.table_classifier.extract_query_agreement_subsector`."""
-        return tc.extract_query_agreement_subsector(clean_query, role_context=role_context)
-
-    @classmethod
-    def _extract_query_establishment_subsector(cls, clean_query: str) -> Optional[str]:
-        """Delegado hacia `src.retrieval.table_classifier.extract_query_establishment_subsector`."""
-        return tc.extract_query_establishment_subsector(clean_query)
-
-    @classmethod
-    def _doc_matches_establishment_subsector(
-        cls,
-        doc: RetrievedDocument,
-        subsector: Optional[str],
-    ) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.doc_matches_establishment_subsector`."""
-        return tc.doc_matches_establishment_subsector(doc, subsector)
-
-    @staticmethod
-    def _extract_query_establishment_tier(clean_query: str) -> Optional[tuple[str, int]]:
-        """Delegado hacia `src.retrieval.table_classifier.extract_query_establishment_tier`."""
-        return tc.extract_query_establishment_tier(clean_query)
-
-    @staticmethod
-    def _doc_establishment_tier_clauses(
-        doc: RetrievedDocument,
-        tier_kind: Optional[str],
-    ) -> list[set[int]]:
-        """Delegado hacia `src.retrieval.table_classifier.doc_establishment_tier_clauses`."""
-        return tc.doc_establishment_tier_clauses(doc, tier_kind)
-
-    @classmethod
-    def _doc_matches_establishment_tier(
-        cls,
-        doc: RetrievedDocument,
-        tier_kind: Optional[str],
-        tier_num: Optional[int],
-    ) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.doc_matches_establishment_tier`."""
-        return tc.doc_matches_establishment_tier(doc, tier_kind, tier_num)
-
-    @classmethod
-    def _doc_declares_conflicting_establishment_tier(
-        cls,
-        doc: RetrievedDocument,
-        tier_kind: Optional[str],
-        tier_num: Optional[int],
-    ) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.doc_declares_conflicting_establishment_tier`."""
-        return tc.doc_declares_conflicting_establishment_tier(doc, tier_kind, tier_num)
-
-    @staticmethod
-    def _is_monetary_table(doc: RetrievedDocument) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.is_monetary_table`."""
-        return tc.is_monetary_table(doc)
-
-    @staticmethod
-    def _is_auxiliary_concepts_table(doc: RetrievedDocument) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.is_auxiliary_concepts_table`."""
-        return tc.is_auxiliary_concepts_table(doc)
-
-    @classmethod
-    def _is_classification_level_table(
-        cls,
-        doc: RetrievedDocument,
-        include_seniority_tables: bool = False,
-    ) -> bool:
-        """Delegado hacia `src.retrieval.table_classifier.is_classification_level_table`."""
-        return tc.is_classification_level_table(doc, include_seniority_tables=include_seniority_tables)
-
     @staticmethod
     def _deduplicate_docs(items: list[RetrievedDocument]) -> list[RetrievedDocument]:
         """Deduplica fragmentos preservando orden de llegada y primera aparición."""
@@ -872,16 +725,21 @@ class AiHorecaVectorStore:
                 seen_ids.add(item.chunk_id)
         return out
 
+    def _run_calls(self, calls: list[Callable[[], Any]]) -> list[Any]:
+        """Ejecuta múltiples llamadas en paralelo con Qdrant Cloud o secuencialmente en local."""
+        if self.is_cloud and len(calls) > 1:
+            with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+                return [fut.result() for fut in [pool.submit(fn) for fn in calls]]
+        return [fn() for fn in calls]
+
     def _run_query_specs(
         self,
         query_specs: list[tuple[str, dict]],
     ) -> dict[str, list[RetrievedDocument]]:
         """Ejecuta múltiples búsquedas híbridas en paralelo cuando se usa Qdrant Cloud."""
-        if self.is_cloud and len(query_specs) > 1:
-            with ThreadPoolExecutor(max_workers=len(query_specs)) as pool:
-                futures = {key: pool.submit(self.hybrid_search, **kw) for key, kw in query_specs}
-                return {key: fut.result() for key, fut in futures.items()}
-        return {key: self.hybrid_search(**kw) for key, kw in query_specs}
+        keys = [k for k, _ in query_specs]
+        results = self._run_calls([lambda kw=kw: self.hybrid_search(**kw) for _, kw in query_specs])
+        return dict(zip(keys, results))
 
     _ASPECT_STOPWORDS: frozenset[str] = frozenset({
         "para", "sobre", "como", "segun", "desde", "hasta", "entre", "este", "esta", "estos",
@@ -1060,92 +918,40 @@ class AiHorecaVectorStore:
             else None
         )
 
-        query_specs: list[tuple[str, dict]] = [
-            (
-                "prov_art",
+        def _spec(
+            name: str,
+            tipo: str,
+            top_k: int,
+            *,
+            q: str = search_query,
+            sp_vec: Any = s_vec,
+        ) -> tuple[str, dict]:
+            return (
+                name,
                 {
-                    "query": search_query,
+                    "query": q,
                     "capa_normativa": "convenio_provincial",
                     "provincia": norm_p,
-                    "tipo_contenido": "articulo",
+                    "tipo_contenido": tipo,
                     "subsector": agreement_subsector,
-                    "top_k": max(top_k_per_layer + 4, 10),
+                    "top_k": top_k,
                     "dense_query_vec": d_vec,
-                    "sparse_query_vec": s_vec,
+                    "sparse_query_vec": sp_vec,
                     "include_vectors": include_vectors,
                 },
-            ),
-        ]
+            )
+
+        query_specs: list[tuple[str, dict]] = [_spec("prov_art", "articulo", max(top_k_per_layer + 4, 10))]
         if pay_sparse_vec is not None:
-            query_specs.append(
-                (
-                    "prov_pay_art",
-                    {
-                        "query": search_query,
-                        "capa_normativa": "convenio_provincial",
-                        "provincia": norm_p,
-                        "tipo_contenido": "articulo",
-                        "subsector": agreement_subsector,
-                        "top_k": 6,
-                        "dense_query_vec": d_vec,
-                        "sparse_query_vec": pay_sparse_vec,
-                        "include_vectors": include_vectors,
-                    },
-                )
-            )
+            query_specs.append(_spec("prov_pay_art", "articulo", 6, sp_vec=pay_sparse_vec))
         if fetch_tables:
-            query_specs.append(
-                (
-                    "prov_tables",
-                    {
-                        "query": search_query,
-                        "capa_normativa": "convenio_provincial",
-                        "provincia": norm_p,
-                        "tipo_contenido": "tabla_salarial",
-                        "subsector": agreement_subsector,
-                        "top_k": max(top_k_per_layer * 6, 36),
-                        "dense_query_vec": d_vec,
-                        "sparse_query_vec": s_vec,
-                        "include_vectors": include_vectors,
-                    },
-                )
-            )
+            query_specs.append(_spec("prov_tables", "tabla_salarial", max(top_k_per_layer * 6, 36)))
             if is_remuneration_query:
                 cls_sparse_vec = self._get_query_sparse_vec(
                     f"anexo clasificación empresas establecimientos grupos categorías niveles retributivos {query}"
                 )
-                query_specs.append(
-                    (
-                        "prov_cls_tables",
-                        {
-                            "query": search_query,
-                            "capa_normativa": "convenio_provincial",
-                            "provincia": norm_p,
-                            "tipo_contenido": "tabla_salarial",
-                            "subsector": agreement_subsector,
-                            "top_k": 3,
-                            "dense_query_vec": d_vec,
-                            "sparse_query_vec": cls_sparse_vec,
-                            "include_vectors": include_vectors,
-                        },
-                    )
-                )
-        query_specs.append(
-            (
-                "prov_anexo",
-                {
-                    "query": query,
-                    "capa_normativa": "convenio_provincial",
-                    "provincia": norm_p,
-                    "tipo_contenido": "anexo_o_disposicion",
-                    "subsector": agreement_subsector,
-                    "top_k": 4 if is_remuneration_query else 2,
-                    "dense_query_vec": d_vec,
-                    "sparse_query_vec": s_vec,
-                    "include_vectors": include_vectors,
-                },
-            )
-        )
+                query_specs.append(_spec("prov_cls_tables", "tabla_salarial", 3, sp_vec=cls_sparse_vec))
+        query_specs.append(_spec("prov_anexo", "anexo_o_disposicion", 4 if is_remuneration_query else 2, q=query))
 
         layer_results = self._run_query_specs(query_specs)
 
@@ -1167,71 +973,38 @@ class AiHorecaVectorStore:
         )
         topic_art_docs: list[RetrievedDocument] = []
         if (matched_bm25_topics or cls_bm25_terms) and getattr(self, "qdrant", None) is not None:
-            raw_cls_docs: list[RetrievedDocument] = []
-            worker_count = len(matched_bm25_topics) + (1 if cls_bm25_terms else 0)
-            if self.is_cloud and worker_count > 1:
-                with ThreadPoolExecutor(max_workers=worker_count) as pool:
-                    topic_futures = [
-                        pool.submit(
-                            self.sparse_topic_search,
-                            t_terms,
-                            capa_normativa="convenio_provincial",
-                            provincia=norm_p,
-                            tipo_contenido=None,
-                            subsector=agreement_subsector,
-                            top_k=3,
-                        )
-                        for t_terms in matched_bm25_topics
-                    ]
-                    cls_fut = (
-                        pool.submit(
-                            self.sparse_topic_search,
-                            cls_bm25_terms,
-                            capa_normativa="convenio_provincial",
-                            provincia=norm_p,
-                            tipo_contenido="articulo",
-                            subsector=agreement_subsector,
-                            top_k=2,
-                        )
-                        if cls_bm25_terms
-                        else None
+            bm25_calls = [
+                lambda terms=t_terms: self.sparse_topic_search(
+                    terms,
+                    capa_normativa="convenio_provincial",
+                    provincia=norm_p,
+                    tipo_contenido=None,
+                    subsector=agreement_subsector,
+                    top_k=3,
+                )
+                for t_terms in matched_bm25_topics
+            ]
+            if cls_bm25_terms:
+                bm25_calls.append(
+                    lambda: self.sparse_topic_search(
+                        cls_bm25_terms,
+                        capa_normativa="convenio_provincial",
+                        provincia=norm_p,
+                        tipo_contenido="articulo",
+                        subsector=agreement_subsector,
+                        top_k=2,
                     )
-                    for fut in topic_futures:
-                        topic_art_docs.extend(
-                            d
-                            for d in fut.result()
-                            if d.tipo_contenido in ("articulo", "anexo_o_disposicion")
-                        )
-                    if cls_fut is not None:
-                        raw_cls_docs.extend(cls_fut.result())
-            else:
-                for t_terms in matched_bm25_topics:
-                    topic_art_docs.extend(
-                        d
-                        for d in self.sparse_topic_search(
-                            t_terms,
-                            capa_normativa="convenio_provincial",
-                            provincia=norm_p,
-                            tipo_contenido=None,
-                            subsector=agreement_subsector,
-                            top_k=3,
-                        )
-                        if d.tipo_contenido in ("articulo", "anexo_o_disposicion")
-                    )
-                if cls_bm25_terms:
-                    raw_cls_docs.extend(
-                        self.sparse_topic_search(
-                            cls_bm25_terms,
-                            capa_normativa="convenio_provincial",
-                            provincia=norm_p,
-                            tipo_contenido="articulo",
-                            subsector=agreement_subsector,
-                            top_k=2,
-                        )
-                    )
-            for cls_doc in raw_cls_docs:
-                if self._is_classification_level_table(cls_doc, include_seniority_tables):
-                    topic_art_docs.append(cls_doc)
+                )
+            bm25_results = self._run_calls(bm25_calls)
+            topic_batches = bm25_results[:-1] if cls_bm25_terms else bm25_results
+            for batch in topic_batches:
+                topic_art_docs.extend(
+                    d for d in batch if d.tipo_contenido in ("articulo", "anexo_o_disposicion")
+                )
+            if cls_bm25_terms:
+                for cls_doc in bm25_results[-1]:
+                    if self._is_classification_level_table(cls_doc, include_seniority_tables):
+                        topic_art_docs.append(cls_doc)
 
         raw_tables = self._deduplicate_docs(
             layer_results.get("prov_tables", []) + layer_results.get("prov_cls_tables", [])

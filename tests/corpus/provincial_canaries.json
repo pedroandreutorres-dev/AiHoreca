@@ -1,0 +1,2279 @@
+{
+  "validations": [
+    {
+      "file": "convenio_ourense.md",
+      "chunks_count": 53
+    },
+    {
+      "file": "convenio_ourense_tablas_2026.md",
+      "chunks_count": 3,
+      "pdf_decimals_count": 48,
+      "md_decimals_count": 48
+    },
+    {
+      "file": "convenio_huesca.md",
+      "chunks_count": 78,
+      "pdf_decimals_count": 171,
+      "md_decimals_count": 171
+    },
+    {
+      "file": "convenio_teruel.md",
+      "chunks_count": 73,
+      "pdf_decimals_count": 25,
+      "md_decimals_count": 25
+    },
+    {
+      "file": "convenio_valladolid.md",
+      "chunks_count": 100,
+      "pdf_decimals_count": 78,
+      "md_decimals_count": 79
+    },
+    {
+      "file": "convenio_valladolid_modificacion_2025.md",
+      "chunks_count": 16,
+      "pdf_decimals_count": 4,
+      "md_decimals_count": 4
+    },
+    {
+      "file": "convenio_salamanca.md",
+      "chunks_count": 84,
+      "pdf_decimals_count": 13,
+      "md_decimals_count": 13
+    },
+    {
+      "file": "convenio_salamanca_tablas_2026.md",
+      "chunks_count": 8,
+      "pdf_decimals_count": 0,
+      "md_decimals_count": 52
+    },
+    {
+      "file": "convenio_burgos.md",
+      "chunks_count": 54,
+      "pdf_decimals_count": 23,
+      "md_decimals_count": 23
+    },
+    {
+      "file": "convenio_burgos_modificacion_2025.md",
+      "chunks_count": 1,
+      "pdf_decimals_count": 1,
+      "md_decimals_count": 1
+    },
+    {
+      "file": "convenio_burgos_tablas_2026.md",
+      "chunks_count": 8,
+      "pdf_decimals_count": 3,
+      "md_decimals_count": 57
+    },
+    {
+      "file": "convenio_avila.md",
+      "chunks_count": 78,
+      "pdf_decimals_count": 56,
+      "md_decimals_count": 56
+    },
+    {
+      "file": "convenio_segovia.md",
+      "chunks_count": 111,
+      "pdf_decimals_count": 55,
+      "md_decimals_count": 55
+    },
+    {
+      "file": "convenio_zamora.md",
+      "chunks_count": 56,
+      "pdf_decimals_count": 4,
+      "md_decimals_count": 52
+    },
+    {
+      "file": "convenio_palencia.md",
+      "chunks_count": 67,
+      "pdf_decimals_count": 10,
+      "md_decimals_count": 84
+    },
+    {
+      "file": "convenio_palencia_modificacion_2026.md",
+      "chunks_count": 6,
+      "pdf_decimals_count": 21,
+      "md_decimals_count": 21
+    },
+    {
+      "file": "convenio_soria.md",
+      "chunks_count": 64,
+      "pdf_decimals_count": 238,
+      "md_decimals_count": 238
+    },
+    {
+      "file": "convenio_toledo.md",
+      "chunks_count": 96,
+      "pdf_decimals_count": 555,
+      "md_decimals_count": 555
+    },
+    {
+      "file": "convenio_ciudad_real.md",
+      "chunks_count": 85,
+      "pdf_decimals_count": 36,
+      "md_decimals_count": 36
+    },
+    {
+      "file": "convenio_albacete.md",
+      "chunks_count": 96,
+      "pdf_decimals_count": 34,
+      "md_decimals_count": 40
+    },
+    {
+      "file": "convenio_albacete_tablas_2025.md",
+      "chunks_count": 3,
+      "pdf_decimals_count": 19,
+      "md_decimals_count": 22
+    },
+    {
+      "file": "convenio_cuenca.md",
+      "chunks_count": 93,
+      "pdf_decimals_count": 58,
+      "md_decimals_count": 58
+    },
+    {
+      "file": "convenio_guadalajara.md",
+      "chunks_count": 82,
+      "pdf_decimals_count": 0,
+      "md_decimals_count": 0
+    },
+    {
+      "file": "convenio_guadalajara_tablas_2026.md",
+      "chunks_count": 4,
+      "pdf_decimals_count": 70,
+      "md_decimals_count": 70
+    },
+    {
+      "file": "convenio_badajoz.md",
+      "chunks_count": 70,
+      "pdf_decimals_count": 31,
+      "md_decimals_count": 43
+    },
+    {
+      "file": "convenio_badajoz_tablas_2026.md",
+      "chunks_count": 9,
+      "pdf_decimals_count": 33,
+      "md_decimals_count": 88
+    },
+    {
+      "file": "convenio_caceres.md",
+      "chunks_count": 64,
+      "pdf_decimals_count": 14,
+      "md_decimals_count": 20
+    },
+    {
+      "file": "convenio_ceuta.md",
+      "chunks_count": 74
+    },
+    {
+      "file": "convenio_melilla.md",
+      "chunks_count": 71
+    },
+    {
+      "file": "convenio_valencia.md",
+      "chunks_count": 107
+    },
+    {
+      "file": "convenio_vizcaya.md",
+      "chunks_count": 60
+    },
+    {
+      "file": "convenio_vizcaya_tablas_2026.md",
+      "chunks_count": 2
+    },
+    {
+      "file": "convenio_murcia.md",
+      "chunks_count": 57
+    },
+    {
+      "file": "convenio_murcia_tablas_2024_errata.md",
+      "chunks_count": 19
+    }
+  ],
+  "chunk_groups": [
+    {
+      "id": "TestOurenseIngestionAndRetrieval:base_chunks",
+      "source_files": [
+        "convenio_ourense.md"
+      ],
+      "min_count": 50,
+      "provincias_aplicables": [
+        "ourense"
+      ]
+    },
+    {
+      "id": "TestOurenseIngestionAndRetrieval:tablas_chunks",
+      "source_files": [
+        "convenio_ourense_tablas_2026.md"
+      ],
+      "min_count": 3,
+      "provincias_aplicables": [
+        "ourense"
+      ]
+    },
+    {
+      "id": "TestHuescaIngestionAndRetrieval:hu_chunks",
+      "source_files": [
+        "convenio_huesca.md"
+      ],
+      "min_count": 75,
+      "territorio": "huesca",
+      "provincias_aplicables": [
+        "huesca"
+      ]
+    },
+    {
+      "id": "TestTeruelIngestionAndRetrieval:te_chunks",
+      "source_files": [
+        "convenio_teruel.md"
+      ],
+      "expected_count": 73,
+      "territorio": "teruel",
+      "provincias_aplicables": [
+        "teruel"
+      ]
+    },
+    {
+      "id": "TestValladolidIngestionAndRetrieval:va_chunks",
+      "source_files": [
+        "convenio_valladolid.md"
+      ],
+      "expected_count": 100,
+      "provincias_aplicables": [
+        "valladolid"
+      ]
+    },
+    {
+      "id": "TestValladolidIngestionAndRetrieval:mod_chunks",
+      "source_files": [
+        "convenio_valladolid_modificacion_2025.md"
+      ],
+      "expected_count": 16,
+      "provincias_aplicables": [
+        "valladolid"
+      ]
+    },
+    {
+      "id": "TestSalamancaIngestionAndRetrieval:sa_chunks",
+      "source_files": [
+        "convenio_salamanca.md"
+      ],
+      "expected_count": 84,
+      "provincias_aplicables": [
+        "salamanca"
+      ]
+    },
+    {
+      "id": "TestSalamancaIngestionAndRetrieval:tablas_chunks",
+      "source_files": [
+        "convenio_salamanca_tablas_2026.md"
+      ],
+      "expected_count": 8,
+      "provincias_aplicables": [
+        "salamanca"
+      ]
+    },
+    {
+      "id": "TestBurgosIngestionAndRetrieval:bu_chunks",
+      "source_files": [
+        "convenio_burgos.md"
+      ],
+      "expected_count": 54,
+      "provincias_aplicables": [
+        "burgos"
+      ]
+    },
+    {
+      "id": "TestBurgosIngestionAndRetrieval:mod_chunks",
+      "source_files": [
+        "convenio_burgos_modificacion_2025.md"
+      ],
+      "expected_count": 1,
+      "provincias_aplicables": [
+        "burgos"
+      ]
+    },
+    {
+      "id": "TestBurgosIngestionAndRetrieval:tablas_chunks",
+      "source_files": [
+        "convenio_burgos_tablas_2026.md"
+      ],
+      "expected_count": 8,
+      "provincias_aplicables": [
+        "burgos"
+      ]
+    },
+    {
+      "id": "TestAvilaIngestionAndRetrieval:chunks",
+      "source_files": [
+        "convenio_avila.md"
+      ],
+      "expected_count": 78
+    },
+    {
+      "id": "TestSegoviaIngestionAndRetrieval:chunks",
+      "source_files": [
+        "convenio_segovia.md"
+      ],
+      "expected_count": 111
+    },
+    {
+      "id": "TestZamoraIngestionAndRetrieval:chunks",
+      "source_files": [
+        "convenio_zamora.md"
+      ],
+      "expected_count": 56
+    },
+    {
+      "id": "TestPalenciaIngestionAndRetrieval:pa_chunks",
+      "source_files": [
+        "convenio_palencia.md",
+        "convenio_palencia_modificacion_2026.md"
+      ],
+      "expected_count": 73
+    },
+    {
+      "id": "TestSoriaIngestionAndRetrieval:so_chunks",
+      "source_files": [
+        "convenio_soria.md"
+      ],
+      "expected_count": 64
+    },
+    {
+      "id": "TestToledoIngestionAndRetrieval:to_chunks",
+      "source_files": [
+        "convenio_toledo.md"
+      ],
+      "expected_count": 96
+    },
+    {
+      "id": "TestCiudadRealIngestionAndRetrieval:cr_chunks",
+      "source_files": [
+        "convenio_ciudad_real.md"
+      ],
+      "expected_count": 85,
+      "territorio": "ciudad_real"
+    },
+    {
+      "id": "TestAlbaceteIngestionAndRetrieval:ab_chunks",
+      "source_files": [
+        "convenio_albacete.md",
+        "convenio_albacete_tablas_2025.md"
+      ],
+      "expected_count": 99,
+      "territorio": "albacete"
+    },
+    {
+      "id": "TestCuencaIngestionAndRetrieval:cu_chunks",
+      "source_files": [
+        "convenio_cuenca.md"
+      ],
+      "expected_count": 93
+    },
+    {
+      "id": "TestGuadalajaraIngestionAndRetrieval:gu_chunks",
+      "source_files": [
+        "convenio_guadalajara.md",
+        "convenio_guadalajara_tablas_2026.md"
+      ],
+      "expected_count": 86
+    },
+    {
+      "id": "TestBadajozIngestionAndRetrieval:ba_chunks",
+      "source_files": [
+        "convenio_badajoz.md",
+        "convenio_badajoz_tablas_2026.md"
+      ],
+      "expected_count": 79
+    },
+    {
+      "id": "TestCaceresIngestionAndRetrieval:cc_chunks",
+      "source_files": [
+        "convenio_caceres.md"
+      ],
+      "expected_count": 64
+    },
+    {
+      "id": "TestCeutaAndMelillaIngestionAndRetrieval:ce_chunks",
+      "source_files": [
+        "convenio_ceuta.md"
+      ],
+      "expected_count": 74
+    },
+    {
+      "id": "TestCeutaAndMelillaIngestionAndRetrieval:ml_chunks",
+      "source_files": [
+        "convenio_melilla.md"
+      ],
+      "expected_count": 71
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:va_chunks",
+      "source_files": [
+        "convenio_valencia.md"
+      ],
+      "expected_count": 107
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:vi_chunks",
+      "source_files": [
+        "convenio_vizcaya.md",
+        "convenio_vizcaya_tablas_2026.md"
+      ],
+      "expected_count": 62
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:mu_chunks",
+      "source_files": [
+        "convenio_murcia.md",
+        "convenio_murcia_tablas_2024_errata.md"
+      ],
+      "expected_count": 76
+    }
+  ],
+  "retrieval_cases": [
+    {
+      "id": "TestOurenseIngestionAndRetrieval:sel_67",
+      "source_files": [
+        "convenio_ourense.md",
+        "convenio_ourense_tablas_2026.md"
+      ],
+      "territorios": [
+        "ourense"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Verín (Ourense) en 2026. ¿Cuál es mi salario base mensual en 2026, cuántas pagas extraordinarias anuales tengo, y qué importes corresponden por plus compensatorio de formación y por manutención?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina)",
+      "expected": [
+        "1340,17",
+        "25 euros",
+        "32,00",
+        "Anexo IV"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestOurenseIngestionAndRetrieval:sel_68",
+      "source_files": [
+        "convenio_ourense.md",
+        "convenio_ourense_tablas_2026.md"
+      ],
+      "territorios": [
+        "ourense"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en O Barco de Valdeorras (Ourense) en 2026. ¿Cuál es mi salario base mensual en 2026, cuál es la jornada semanal y el descanso semanal, cuántos días de vacaciones tengo, y cómo se retribuyen el trabajo nocturno y las horas extraordinarias?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+      "expected": [
+        "1300,01",
+        "40 horas semanales",
+        "30 días naturales",
+        "25%",
+        "100%"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestHuescaIngestionAndRetrieval:sel_69",
+      "source_files": [
+        "convenio_huesca.md"
+      ],
+      "territorios": [
+        "huesca"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Jaca (Huesca) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuántas pagas extraordinarias anuales tengo, y qué importes corresponden en 2026 por plus de transporte, plus de puntualidad y productividad, y manutención?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.298,39",
+        "19.475,85",
+        "3,72",
+        "12,44",
+        "22,90",
+        "45,93"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestHuescaIngestionAndRetrieval:sel_70",
+      "source_files": [
+        "convenio_huesca.md"
+      ],
+      "territorios": [
+        "huesca"
+      ],
+      "query": "Soy camarero en un restaurante en Barbastro (Huesca) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuál es la jornada anual y el descanso semanal, cuántos días de vacaciones tengo, y cómo se retribuyen la nocturnidad y las horas extraordinarias?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+      "expected": [
+        "1.298,39",
+        "19.475,85",
+        "1.790",
+        "25 %",
+        "65 por 100"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestTeruelIngestionAndRetrieval:sel_71",
+      "source_files": [
+        "convenio_teruel.md"
+      ],
+      "territorios": [
+        "teruel"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Alcañiz (Teruel). Según el convenio vigente publicado, ¿cuál es el salario base mensual en 2025, cuál es la jornada anual y el descanso semanal desde 2026, cuántas pagas extraordinarias anuales tengo y qué importes corresponden en 2025 por manutención y plus de transporte?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1084,80",
+        "1.796",
+        "dos días",
+        "72,35",
+        "2,67"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 14"
+      ]
+    },
+    {
+      "id": "TestTeruelIngestionAndRetrieval:sel_72",
+      "source_files": [
+        "convenio_teruel.md"
+      ],
+      "territorios": [
+        "teruel"
+      ],
+      "query": "Soy camarero en un restaurante en Calamocha (Teruel). Según el convenio vigente publicado, ¿cuál es mi salario base mensual en 2025, cuántos días de vacaciones, asuntos propios y descanso adicionales tengo y cómo se retribuyen las horas extraordinarias, la nocturnidad y los domingos y festivos en 2025?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1084,80",
+        "30 días",
+        "asuntos propios",
+        "12,27",
+        "30%",
+        "0,44"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 14"
+      ]
+    },
+    {
+      "id": "TestValladolidIngestionAndRetrieval:sel_73",
+      "source_files": [
+        "convenio_valladolid.md",
+        "convenio_valladolid_modificacion_2025.md"
+      ],
+      "territorios": [
+        "valladolid"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Laguna de Duero (Valladolid). Para 2026, ¿cuál es el salario base mensual y anual, cuál es la jornada máxima anual, cuántos días de vacaciones me corresponden, cuántas pagas extraordinarias hay y cómo se calcula la hora extraordinaria?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.206,26",
+        "16.887,64",
+        "1.782",
+        "40%",
+        "Artículo 6"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestValladolidIngestionAndRetrieval:sel_74",
+      "source_files": [
+        "convenio_valladolid.md",
+        "convenio_valladolid_modificacion_2025.md"
+      ],
+      "territorios": [
+        "valladolid"
+      ],
+      "query": "Soy camarero en un restaurante en Medina del Campo (Valladolid). Para 2026, ¿qué salario base mensual y anual me corresponde, cuántos días de descanso semanal tengo, cuánto es el plus de manutención corregido y cómo se retribuye la nocturnidad?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.206,26",
+        "16.887,64",
+        "dos días ininterrumpidos",
+        "600,00",
+        "25%",
+        "50,70"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestSalamancaIngestionAndRetrieval:sel_75",
+      "source_files": [
+        "convenio_salamanca.md",
+        "convenio_salamanca_tablas_2026.md"
+      ],
+      "territorios": [
+        "salamanca"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Béjar (Salamanca). En 2026, ¿cuál es el salario base mensual provisional con la subida del 2,9% a cuenta, cuántas pagas extraordinarias tengo, qué importes corresponden por plus de transporte y manutención en 2026 y cuál es el plus mensual si se reduce el descanso semanal en centros de hasta 12 trabajadores?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1265,67",
+        "15 de junio",
+        "44,25",
+        "25,15",
+        "36,02",
+        "CATEGORÍA 4"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestSalamancaIngestionAndRetrieval:sel_76",
+      "source_files": [
+        "convenio_salamanca.md",
+        "convenio_salamanca_tablas_2026.md"
+      ],
+      "territorios": [
+        "salamanca"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Santa Marta de Tormes (Salamanca). En 2026, ¿cuál es mi salario base mensual provisional, cuál es la jornada anual y los días de vacaciones, y cómo se retribuyen las horas extraordinarias y el plus de nocturnidad?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1255,38",
+        "1.784",
+        "30 días naturales",
+        "80 por 100",
+        "25 por 100",
+        "CATEGORÍA 2"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestBurgosIngestionAndRetrieval:sel_77",
+      "source_files": [
+        "convenio_burgos.md",
+        "convenio_burgos_modificacion_2025.md",
+        "convenio_burgos_tablas_2026.md"
+      ],
+      "territorios": [
+        "burgos"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Aranda de Duero (Burgos). En 2026, ¿cuál es mi salario base mensual y anual, cuánto importa la paga del sector, el plus de transporte mensual, cuántas pagas extraordinarias anuales tengo y cuál es el suplemento por manutención o gastos de locomoción en 2026?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.310,33",
+        "18.344,62",
+        "1.201,45",
+        "61,42",
+        "0,27"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestBurgosIngestionAndRetrieval:sel_78",
+      "source_files": [
+        "convenio_burgos.md",
+        "convenio_burgos_modificacion_2025.md",
+        "convenio_burgos_tablas_2026.md"
+      ],
+      "territorios": [
+        "burgos"
+      ],
+      "query": "Soy camarero en un restaurante en Miranda de Ebro (Burgos). En 2026, ¿qué salario base mensual y anual me corresponde, cuál es la jornada anual, el descanso semanal y los días de vacaciones, y cómo se retribuyen las horas extraordinarias y la nocturnidad?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.310,33",
+        "18.344,62",
+        "1.774",
+        "día y medio",
+        "31",
+        "75%",
+        "25%"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestAvilaIngestionAndRetrieval:sel_81",
+      "source_files": [
+        "convenio_avila.md"
+      ],
+      "territorios": [
+        "avila"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Arévalo (Ávila). En 2026, ¿cuál es mi salario base mensual y anual, cuántas pagas extraordinarias tengo al año y cuándo se abonan, qué importe corresponde por manutención en especie y cuál es la cuantía anual de cada cuatrienio de antigüedad?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.270,51",
+        "17.787,14",
+        "dos gratificaciones extraordinarias",
+        "2,55",
+        "301,23"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Articulo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestAvilaIngestionAndRetrieval:sel_82",
+      "source_files": [
+        "convenio_avila.md"
+      ],
+      "territorios": [
+        "avila"
+      ],
+      "query": "Soy camarero en un restaurante en Arenas de San Pedro (Ávila). En 2026, ¿qué salario base mensual y anual me corresponde, cuál es la jornada máxima anual, el descanso semanal y los días de vacaciones, y cómo se retribuyen las horas extraordinarias y el plus de nocturnidad?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.270,51",
+        "17.787,14",
+        "1.792",
+        "día y medio",
+        "treinta días naturales",
+        "25%"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Articulo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestSegoviaIngestionAndRetrieval:sel_79",
+      "source_files": [
+        "convenio_segovia.md"
+      ],
+      "territorios": [
+        "segovia"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Cuéllar (Segovia). En 2026, ¿cuál es mi salario base mensual y anual, cuántas pagas extraordinarias tengo al año y cuándo se abonan, qué importe mensual en metálico corresponde por manutención y alojamiento y cuánto importa la paga por cumplir 10 años de antigüedad?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.274,58",
+        "17.844,16",
+        "15 de julio",
+        "47 euros",
+        "15 euros",
+        "10 años"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Art. 2.",
+        "Art. 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestSegoviaIngestionAndRetrieval:sel_80",
+      "source_files": [
+        "convenio_segovia.md"
+      ],
+      "territorios": [
+        "segovia"
+      ],
+      "query": "Soy camarero en un restaurante en El Espinar (Segovia). En 2026, ¿qué salario base mensual y anual me corresponde, cuál es la jornada anual máxima, el descanso semanal y los días de vacaciones, y cómo se retribuyen las horas extraordinarias y la nocturnidad?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.274,58",
+        "17.844,16",
+        "1.792",
+        "día y medio",
+        "treinta y un días naturales",
+        "75%",
+        "25%"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Art. 2.",
+        "Art. 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestZamoraIngestionAndRetrieval:sel_83",
+      "source_files": [
+        "convenio_zamora.md"
+      ],
+      "territorios": [
+        "zamora"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Benavente (Zamora). En 2026, ¿cuál es mi salario base mensual y anual, cuántas pagas extraordinarias tengo al año y cuándo se abonan, cómo se calcula la antigüedad para contratados desde agosto de 2014 y cómo funciona la manutención?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.212,31",
+        "16.972,34",
+        "15 de Julio",
+        "1 de agosto de 2014",
+        "14,00 a 16,00"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Art. 2.",
+        "Art. 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestZamoraIngestionAndRetrieval:sel_84",
+      "source_files": [
+        "convenio_zamora.md"
+      ],
+      "territorios": [
+        "zamora"
+      ],
+      "query": "Soy camarero en un restaurante en Puebla de Sanabria (Zamora). En 2026, ¿qué salario base mensual y anual me corresponde, cuál es la jornada laboral semanal, el descanso semanal, los días de vacaciones y asuntos propios para fijos, y cómo se compensan los festivos trabajados y la nocturnidad?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.212,31",
+        "16.972,34",
+        "cuarenta",
+        "día y medio",
+        "34 días naturales",
+        "3 días",
+        "75 por",
+        "25 por"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Art. 2.",
+        "Art. 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestPalenciaIngestionAndRetrieval:sel_85",
+      "source_files": [
+        "convenio_palencia.md",
+        "convenio_palencia_modificacion_2026.md"
+      ],
+      "territorios": [
+        "palencia"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Aguilar de Campoo (Palencia). En 2026, ¿qué salario base mensual y anual me corresponde (y aplica distinción por categoría de establecimiento?), cuántas pagas extraordinarias hay y cuándo se pagan, cuánto es el plus de manutención en 2026 y qué plus compensatorio de formación existe?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.385,21",
+        "19.392,94",
+        "15 de julio",
+        "49,50",
+        "25 euros"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Art. 2.",
+        "Art. 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestPalenciaIngestionAndRetrieval:sel_86",
+      "source_files": [
+        "convenio_palencia.md",
+        "convenio_palencia_modificacion_2026.md"
+      ],
+      "territorios": [
+        "palencia"
+      ],
+      "query": "Soy camarero en un restaurante en Venta de Baños (Palencia). En 2026, ¿cuál es mi salario base mensual y anual, la jornada anual y semanal (incluyendo el descanso de bocadillo), los días de vacaciones, cómo se pagan los festivos no disfrutados y la nocturnidad, y si el convenio incorpora medidas LGTBI?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.256,06",
+        "17.584,87",
+        "1.796 horas",
+        "20 minutos",
+        "treinta y un días",
+        "85,00",
+        "25%",
+        "LGTBI"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Art. 2.",
+        "Art. 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestSoriaIngestionAndRetrieval:sel_87",
+      "source_files": [
+        "convenio_soria.md"
+      ],
+      "territorios": [
+        "soria"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Almazán (Soria). En 2026, ¿qué salario base mensual y anual me corresponde, cuántas pagas extraordinarias hay y cuándo se abonan, cómo se calcula la antigüedad para contratados desde 2015, cuánto es la manutención en 2026 y qué plus compensatorio de formación existe?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.298,44",
+        "18.178,16",
+        "1 de julio",
+        "23 de diciembre",
+        "39,24",
+        "20 euros",
+        "25%"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.8,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 12.",
+        "Artículo 15.",
+        "Artículo 16.",
+        "Artículo 31.",
+        "Artículo 39."
+      ]
+    },
+    {
+      "id": "TestSoriaIngestionAndRetrieval:sel_88",
+      "source_files": [
+        "convenio_soria.md"
+      ],
+      "territorios": [
+        "soria"
+      ],
+      "query": "Soy camarero en un restaurante en El Burgo de Osma (Soria). En 2026, ¿cuál es mi salario base mensual y anual, la jornada anual y semanal, el descanso semanal, los días de vacaciones, cómo se compensan los festivos trabajados, la nocturnidad y cuánto es la indemnización por ropa de trabajo en 2026?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.298,44",
+        "18.178,16",
+        "1.780",
+        "31 días",
+        "25%",
+        "28,60"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.8,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 6.",
+        "Artículo 7.",
+        "Artículo 8.",
+        "Artículo 18.",
+        "Artículo 27.",
+        "ÁREA FUNCIONAL TERCERA"
+      ]
+    },
+    {
+      "id": "TestToledoIngestionAndRetrieval:sel_89",
+      "source_files": [
+        "convenio_toledo.md"
+      ],
+      "territorios": [
+        "toledo"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Talavera de la Reina (Toledo). En el segundo semestre de 2026 (diciembre 2026), ¿qué grupo de establecimiento y nivel salarial me corresponde, cuál es mi salario base mensual, el plus convenio y el plus de transporte, cuántas pagas extraordinarias tengo y cómo funciona la manutención?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.289,89",
+        "33,50",
+        "4,18",
+        "Hoteles de 4 estrellas",
+        "Cocinero"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 41.",
+        "Artículo 42.",
+        "Artículo 45.",
+        "Artículo 47."
+      ]
+    },
+    {
+      "id": "TestToledoIngestionAndRetrieval:sel_90",
+      "source_files": [
+        "convenio_toledo.md"
+      ],
+      "territorios": [
+        "toledo"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Illescas (Toledo). En diciembre de 2026, ¿qué grupo de establecimiento, nivel salarial y salario base mensual me corresponden, cuál es la jornada anual, cómo se compensan los festivos trabajados y la nocturnidad, y si el convenio incorpora protocolo LGTBI?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.278,74",
+        "1.788",
+        "80,01",
+        "8,77",
+        "LGTBI",
+        "Restaurantes de 3 y 2 tenedores"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 26.",
+        "Artículo 32.",
+        "Artículo 43.",
+        "Artículo 62."
+      ]
+    },
+    {
+      "id": "TestCiudadRealIngestionAndRetrieval:sel_91",
+      "source_files": [
+        "convenio_ciudad_real.md"
+      ],
+      "territorios": [
+        "ciudad_real"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Puertollano (Ciudad Real). En 2026, ¿qué nivel salarial y salario base mensual me corresponden, cuánto es el plus de permanencia a jornada completa (31 a 40 horas), cuántas pagas extraordinarias tengo al año y cuándo se pagan, cuánto es la manutención en 2026 y qué plus de formación existe?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.194,41",
+        "95,12",
+        "84,24",
+        "225,00",
+        "tres pagas",
+        "Cocinero"
+      ],
+      "forbidden": [
+        "1.154,02"
+      ],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 41.",
+        "Artículo 43.",
+        "Artículo 45.",
+        "Artículo 48."
+      ]
+    },
+    {
+      "id": "TestCiudadRealIngestionAndRetrieval:sel_92",
+      "source_files": [
+        "convenio_ciudad_real.md"
+      ],
+      "territorios": [
+        "ciudad_real"
+      ],
+      "query": "Soy camarero en un restaurante en Tomelloso (Ciudad Real). En 2026, ¿qué nivel salarial y salario base mensual me corresponden, cuál es la jornada anual, cómo se compensan los festivos trabajados y la nocturnidad, y si el convenio incorpora protocolo LGTBI?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.194,41",
+        "1798 horas",
+        "85%",
+        "6,44",
+        "LGTBI",
+        "Camarero/a"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 15.",
+        "Artículo 19.",
+        "Artículo 42.",
+        "LGTBI"
+      ]
+    },
+    {
+      "id": "TestAlbaceteIngestionAndRetrieval:sel_93",
+      "source_files": [
+        "convenio_albacete.md",
+        "convenio_albacete_tablas_2025.md"
+      ],
+      "territorios": [
+        "albacete"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Hellín (Albacete). Con las tablas definitivas más recientes vigentes en ultraactividad en 2026, ¿qué grupo de establecimiento y nivel salarial me corresponden, cuál es el salario base mensual y en cuántas pagas anuales, cuánto es el plus convenio, la bolsa de vacaciones y el plus de locomoción?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.206,91",
+        "100,04",
+        "78,26",
+        "5,36",
+        "Grupo A",
+        "Cocinero/a",
+        "tres pagas"
+      ],
+      "forbidden": [
+        "1.205,10"
+      ],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 62.",
+        "Artículo 63.",
+        "Artículo 64.",
+        "Artículo 65."
+      ]
+    },
+    {
+      "id": "TestAlbaceteIngestionAndRetrieval:sel_94",
+      "source_files": [
+        "convenio_albacete.md",
+        "convenio_albacete_tablas_2025.md"
+      ],
+      "territorios": [
+        "albacete"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Villarrobledo (Albacete). Con el convenio vigente en ultraactividad en 2026, ¿qué grupo de establecimiento, nivel salarial y salario base mensual me corresponden, cuál es la jornada anual, cómo se compensan los festivos trabajados y la nocturnidad, y si el convenio incorpora protocolo LGTBI?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.157,54",
+        "1.794",
+        "75 %",
+        "15 %",
+        "LGTBI",
+        "Camarero/a",
+        "Grupo B"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 44.",
+        "Artículo 50.",
+        "Artículo 51.",
+        "Artículo 68."
+      ]
+    },
+    {
+      "id": "TestCuencaIngestionAndRetrieval:sel_96",
+      "source_files": [
+        "convenio_cuenca.md"
+      ],
+      "territorios": [
+        "cuenca"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Tarancón (Cuenca). En 2026, ¿qué grupo de establecimiento y nivel salarial me corresponden, cuál es el salario base anual y en cuántas pagas se abona, cuánto es el plus compensatorio, el complemento lineal de convenio y el complemento de calzado?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "16.444,51",
+        "1.438,79",
+        "1.007,45",
+        "47,43",
+        "Cocinero",
+        "grupo A"
+      ],
+      "forbidden": [
+        "16.175,05"
+      ],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 52.",
+        "Artículo 54.",
+        "Artículo 55.",
+        "Artículo 56."
+      ]
+    },
+    {
+      "id": "TestCuencaIngestionAndRetrieval:sel_97",
+      "source_files": [
+        "convenio_cuenca.md"
+      ],
+      "territorios": [
+        "cuenca"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Motilla del Palancar (Cuenca). En 2026, ¿qué grupo de establecimiento, nivel retributivo y salario base anual tengo, cuál es la jornada anual, cómo se computan el trabajo nocturno y los festivos, a qué porcentaje se pagan las horas extraordinarias no compensadas y si existe protocolo LGTBI?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "16.364,55",
+        "1.800 horas",
+        "1,25",
+        "1,75",
+        "175%",
+        "LGTBI",
+        "Camarero"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 38",
+        "Artículo 42.",
+        "Artículo 43.",
+        "Artículo 60.",
+        "LGTBI"
+      ]
+    },
+    {
+      "id": "TestGuadalajaraIngestionAndRetrieval:sel_98",
+      "source_files": [
+        "convenio_guadalajara.md",
+        "convenio_guadalajara_tablas_2026.md"
+      ],
+      "territorios": [
+        "guadalajara"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Azuqueca de Henares (Guadalajara). Con las tablas provisionales de 2026, ¿qué grupo de establecimiento y nivel retributivo me corresponden, cuál es el salario base mensual, el importe de la paga extra de septiembre y el salario anual con las tres pagas extras, y cuánto son los pluses de manutención, ropa de trabajo e idiomas?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.467,64",
+        "534,20",
+        "21.081,09",
+        "27,72",
+        "27,22",
+        "26,11",
+        "Cocinero/a",
+        "columna «A»"
+      ],
+      "forbidden": [
+        "1.438,86"
+      ],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 28.",
+        "Artículo 30."
+      ]
+    },
+    {
+      "id": "TestGuadalajaraIngestionAndRetrieval:sel_99",
+      "source_files": [
+        "convenio_guadalajara.md",
+        "convenio_guadalajara_tablas_2026.md"
+      ],
+      "territorios": [
+        "guadalajara"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Sigüenza (Guadalajara). En 2026, ¿qué grupo de establecimiento, nivel retributivo y salario base mensual y anual me corresponden, cuál es la jornada anual y los días de vacaciones, cómo se compensan los festivos trabajados y el plus de nocturnidad, y qué medidas LGTBI recoge el convenio?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.408,47",
+        "20.248,67",
+        "1784 horas",
+        "32 días",
+        "110%",
+        "25%",
+        "LGTBI",
+        "Camarero/a"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 12.",
+        "Artículo 13.",
+        "Artículo 15.",
+        "Artículo 29.",
+        "LGTBI"
+      ]
+    },
+    {
+      "id": "TestBadajozIngestionAndRetrieval:sel_100",
+      "source_files": [
+        "convenio_badajoz.md",
+        "convenio_badajoz_tablas_2026.md"
+      ],
+      "territorios": [
+        "badajoz"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Mérida (Badajoz). En 2026, ¿qué grupo profesional y salario base mensual tengo, cuántas pagas extraordinarias corresponden al año y en qué meses se pagan, cuánto son el plus de transporte, el salario en especie y la compensación por ropa de trabajo, y qué garantía existe respecto al SMI?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.066,61",
+        "90,73",
+        "998,05",
+        "36,99",
+        "20,17",
+        "Cocinero",
+        "octubre"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 26.",
+        "Artículo 28.",
+        "Artículo 32.",
+        "Artículo 33.",
+        "Tercera"
+      ]
+    },
+    {
+      "id": "TestBadajozIngestionAndRetrieval:sel_101",
+      "source_files": [
+        "convenio_badajoz.md",
+        "convenio_badajoz_tablas_2026.md"
+      ],
+      "territorios": [
+        "badajoz"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Don Benito (Badajoz). En 2026, ¿qué grupo profesional y salario base mensual me corresponden, cuál es la jornada anual y los días de vacaciones, cómo se compensan los festivos trabajados y las horas nocturnas, y si el convenio incorpora medidas LGTBI?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.066,61",
+        "1.784 horas",
+        "treinta y un días",
+        "2,56",
+        "205%",
+        "LGTBI",
+        "Camarero"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Preámbulo",
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 11.",
+        "Artículo 14.",
+        "Artículo 16.",
+        "Artículo 29.",
+        "LGTBI"
+      ]
+    },
+    {
+      "id": "TestCaceresIngestionAndRetrieval:sel_102",
+      "source_files": [
+        "convenio_caceres.md"
+      ],
+      "territorios": [
+        "caceres"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Plasencia (Cáceres). En 2026, ¿qué grupo profesional y salario base mensual me corresponden, cuántas pagas extraordinarias hay al año, cuánto es el plus único extrasalarial, cómo se calcula el complemento de antigüedad y qué garantía existe respecto al SMI?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.094,04",
+        "168,66",
+        "Beneficios",
+        "40%",
+        "Cocinero"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": [
+        "Artículo 11.",
+        "Artículo 14.",
+        "Artículo 34.",
+        "adicional"
+      ]
+    },
+    {
+      "id": "TestCaceresIngestionAndRetrieval:sel_103",
+      "source_files": [
+        "convenio_caceres.md"
+      ],
+      "territorios": [
+        "caceres"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Trujillo (Cáceres). En 2026, ¿qué grupo profesional y salario base mensual me corresponden, cuál es la jornada anual, el descanso semanal y los días de vacaciones, cómo se retribuye el trabajo nocturno y qué medidas LGTBI y de movilidad sostenible contempla el convenio?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.094,04",
+        "1.786 horas y 27 minutos",
+        "30 días naturales",
+        "56,52",
+        "LGTBI",
+        "9/2025",
+        "Camarero"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.85,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestCeutaAndMelillaIngestionAndRetrieval:sel_106",
+      "source_files": [
+        "convenio_ceuta.md"
+      ],
+      "territorios": [
+        "ceuta"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Ceuta. En 2026, ¿qué nivel salarial me corresponde, cuánto es el salario base mensual, el plus de residencia, el plus de transporte y el plus de vinculación, cuántas pagas extraordinarias se perciben al año y cuánto es la bolsa de vacaciones?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "928,20",
+        "232,05",
+        "34,29",
+        "74,26",
+        "75,16"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestCeutaAndMelillaIngestionAndRetrieval:sel_107",
+      "source_files": [
+        "convenio_ceuta.md"
+      ],
+      "territorios": [
+        "ceuta"
+      ],
+      "query": "Soy camarero en un restaurante en Ceuta. En 2026, ¿qué nivel y retribución mensual me corresponden, cuál es la jornada semanal y las vacaciones anuales, cómo se compensan los festivos y domingos trabajados, a qué recargo se pagan las horas extraordinarias y qué prevé el convenio sobre igualdad LGTBI?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "40 horas semanales",
+        "30 días",
+        "100 por 100",
+        "75 por ciento",
+        "4,93",
+        "LGTBI"
+      ],
+      "forbidden": [],
+      "normalize_ws": true,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestCeutaAndMelillaIngestionAndRetrieval:sel_108",
+      "source_files": [
+        "convenio_melilla.md"
+      ],
+      "territorios": [
+        "melilla"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Melilla. En 2026, ¿qué salario base mensual, plus de residencia, plus de transporte y pagas extraordinarias me corresponden, cuántas horas anuales de jornada máxima fija el convenio, cuántos días de vacaciones y cómo se retribuye el trabajo nocturno en hoteles?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "956,89",
+        "239,22",
+        "79,74",
+        "78,21",
+        "1.800 horas",
+        "15%"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestCeutaAndMelillaIngestionAndRetrieval:sel_109",
+      "source_files": [
+        "convenio_melilla.md"
+      ],
+      "territorios": [
+        "melilla"
+      ],
+      "query": "Soy camarero en un restaurante en Melilla. En 2026, ¿qué salario base mensual, plus de residencia y pagas extraordinarias tengo, cuál es el descanso semanal mínimo, qué opciones existen para los festivos trabajados y cómo se paga la nocturnidad en restaurantes frente a hoteles?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "956,89",
+        "1,5 días",
+        "10 euros",
+        "35%"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:sel_110",
+      "source_files": [
+        "convenio_valencia.md"
+      ],
+      "territorios": [
+        "valencia"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Gandia (Valencia). Con las tablas salariales de 2025 vigentes, ¿qué nivel retributivo y salario base mensual me corresponden, a cuánto se paga la hora extra y cada festivo abonable, cuántas pagas extraordinarias hay al año, y cuánto es el plus de transporte, la manutención y el complemento de útiles y herramientas?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.284,43",
+        "15,20",
+        "112,47",
+        "55,81",
+        "27,51",
+        "9,18"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "ARTÍCULO 1.",
+        "ARTÍCULO 2.",
+        "ARTÍCULO 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:sel_111",
+      "source_files": [
+        "convenio_valencia.md"
+      ],
+      "territorios": [
+        "valencia"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Torrent (Valencia). Con las tablas de 2025 vigentes, ¿qué nivel retributivo, salario base mensual y valor de hora extra me corresponden, cuál es la jornada anual y los días de vacaciones, cómo se retribuye el trabajo nocturno y qué opciones existen para compensar los festivos trabajados?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1214,84",
+        "14,21",
+        "105,27",
+        "1.794",
+        "20 por ciento"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "ARTÍCULO 1.",
+        "ARTÍCULO 2.",
+        "ARTÍCULO 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:sel_112",
+      "source_files": [
+        "convenio_vizcaya.md",
+        "convenio_vizcaya_tablas_2026.md"
+      ],
+      "territorios": [
+        "vizcaya"
+      ],
+      "query": "Trabajo como cocinero en un hotel en Bilbao (Bizkaia). Con las tablas salariales de 2026 aprobadas en el BOB, ¿qué calificación profesional me corresponde, cuál es mi salario base mensual, complementos, salario garantizado y valor de hora extra normal y festiva, cuántas pagas extraordinarias hay al año y cuánto es el plus de desgaste de herramientas?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "647,57",
+        "1047,17",
+        "1694,74",
+        "29,12",
+        "36,40",
+        "45,46"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:sel_113",
+      "source_files": [
+        "convenio_vizcaya.md",
+        "convenio_vizcaya_tablas_2026.md"
+      ],
+      "territorios": [
+        "vizcaya"
+      ],
+      "query": "Soy camarero en un restaurante en Getxo (Bizkaia). En 2026, ¿qué calificación profesional, salario garantizado mensual y plus de hora nocturna tengo, cuál es la jornada anual y el descanso semanal, cuántos días de vacaciones corresponden, cómo se compensa trabajar 8 o 10 festivos al año y en qué consiste la compensación por vinculación a la empresa?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1694,74",
+        "1,11",
+        "1.746",
+        "18 años",
+        "59 años"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:sel_114",
+      "source_files": [
+        "convenio_murcia.md",
+        "convenio_murcia_tablas_2024_errata.md"
+      ],
+      "territorios": [
+        "murcia"
+      ],
+      "query": "Trabajo como cocinero en un hotel de 4 estrellas en Cartagena (Región de Murcia). Según las tablas publicadas de 2024 (y teniendo en cuenta la revisión del convenio para 2025), ¿qué grupo profesional y salario base mensual tengo en tabla, cuántas pagas extraordinarias hay al año, qué es el premio de vinculación en el servicio y en qué consiste el Plus SMI del artículo 14?",
+      "role_context": "Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+      "expected": [
+        "1.129,96",
+        "Plus SMI",
+        "30 días",
+        "15 de septiembre"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    },
+    {
+      "id": "TestValenciaVizcayaMurciaIngestionAndRetrieval:sel_115",
+      "source_files": [
+        "convenio_murcia.md",
+        "convenio_murcia_tablas_2024_errata.md"
+      ],
+      "territorios": [
+        "murcia"
+      ],
+      "query": "Soy camarero en un restaurante de 2 tenedores en Lorca (Murcia). Según las tablas de 2024 del BORM 176 y el texto del convenio vigente en ultraactividad, ¿qué salario base mensual corresponde en tabla, cuál es la jornada anual, el descanso semanal y los días de vacaciones, cómo se paga el recargo de nocturnidad por franjas horarias y cuánto es el complemento de manutención?",
+      "role_context": "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+      "expected": [
+        "1.017,36",
+        "1.822",
+        "31 días",
+        "25%",
+        "7,20"
+      ],
+      "forbidden": [],
+      "normalize_ws": false,
+      "default_score": 0.88,
+      "low_score_prefixes": [
+        "Artículo 1.",
+        "Artículo 2.",
+        "Artículo 3."
+      ],
+      "high_score_prefixes": []
+    }
+  ],
+  "chunk_text_checks": [
+    {
+      "id": "TestOurense:tablas_and_anexo",
+      "source_files": [
+        "convenio_ourense_tablas_2026.md"
+      ],
+      "expected_in": [
+        "1340,17",
+        "1300,01",
+        "1768,38",
+        "1345,51"
+      ]
+    },
+    {
+      "id": "TestOurense:anexo_camarero",
+      "source_files": [
+        "convenio_ourense.md"
+      ],
+      "filter_articulo_any": [
+        "Anexo",
+        "Área funcional"
+      ],
+      "expected_in": [
+        "Ayudante de camarero/a"
+      ]
+    },
+    {
+      "id": "TestToledo:anexo_v",
+      "source_files": [
+        "convenio_toledo.md"
+      ],
+      "filter_titulo_contains": "ANEXO V —",
+      "expected_in": [
+        "1.289,89",
+        "1.278,74",
+        "33,50",
+        "4,18",
+        "80,01",
+        "8,77"
+      ],
+      "forbidden_titulos": [
+        "ANEXO IV",
+        "ANEXO VI"
+      ]
+    }
+  ],
+  "aliases": {
+    "positive": {
+      "ourense": [
+        "Ourense",
+        "Orense",
+        "Verín",
+        "O Barco de Valdeorras",
+        "O Carballiño",
+        "Xinzo de Limia",
+        "Barbadás",
+        "Allariz",
+        "Celanova",
+        "Ribadavia"
+      ],
+      "huesca": [
+        "Huesca",
+        "Jaca",
+        "Barbastro",
+        "Monzón",
+        "Fraga",
+        "Sabiñánigo",
+        "Binéfar",
+        "Benasque",
+        "Formigal",
+        "Aínsa"
+      ],
+      "teruel": [
+        "Teruel",
+        "Alcañiz",
+        "Calamocha",
+        "Calanda",
+        "Utrillas",
+        "Valderrobres",
+        "Mora de Rubielos",
+        "Albarracín",
+        "Monreal del Campo",
+        "Alfambra"
+      ],
+      "valladolid": [
+        "Valladolid",
+        "Laguna de Duero",
+        "Arroyo de la Encomienda",
+        "Medina del Campo",
+        "Tordesillas",
+        "Peñafiel",
+        "Olmedo",
+        "Simancas",
+        "Zaratán",
+        "Medina de Rioseco"
+      ],
+      "salamanca": [
+        "Salamanca",
+        "Béjar",
+        "Ciudad Rodrigo",
+        "Santa Marta de Tormes",
+        "Villamayor",
+        "Carbajosa de la Sagrada",
+        "Peñaranda de Bracamonte",
+        "Guijuelo",
+        "Alba de Tormes",
+        "La Alberca"
+      ],
+      "burgos": [
+        "Burgos",
+        "Miranda de Ebro",
+        "Aranda de Duero",
+        "Briviesca",
+        "Medina de Pomar",
+        "Villarcayo",
+        "Valle de Mena",
+        "Lerma",
+        "Roa",
+        "Salas de los Infantes"
+      ],
+      "avila": [
+        "Ávila",
+        "Arévalo",
+        "Arenas de San Pedro",
+        "Las Navas del Marqués",
+        "Candeleda",
+        "Sotillo de la Adrada",
+        "El Tiemblo",
+        "Cebreros",
+        "El Barco de Ávila",
+        "Piedrahíta"
+      ],
+      "segovia": [
+        "Segovia",
+        "Cuéllar",
+        "El Espinar",
+        "Real Sitio de San Ildefonso",
+        "Palazuelos de Eresma",
+        "Cantalejo",
+        "Nava de la Asunción",
+        "Carbonero el Mayor",
+        "Riaza",
+        "Sepúlveda",
+        "Pedraza",
+        "Coca"
+      ],
+      "zamora": [
+        "Zamora",
+        "Benavente",
+        "Morales del Vino",
+        "Villaralbo",
+        "Villalpando",
+        "Puebla de Sanabria",
+        "Fermoselle",
+        "Bermillo de Sayago",
+        "Alcañices",
+        "Fuentesaúco"
+      ],
+      "palencia": [
+        "Palencia",
+        "Aguilar de Campoo",
+        "Guardo",
+        "Venta de Baños",
+        "Villamuriel de Cerrato",
+        "Saldaña",
+        "Carrión de los Condes",
+        "Cervera de Pisuerga",
+        "Herrera de Pisuerga",
+        "Frómista"
+      ],
+      "soria": [
+        "Soria",
+        "Almazán",
+        "El Burgo de Osma",
+        "Ólvega",
+        "Ágreda",
+        "San Esteban de Gormaz",
+        "San Leonardo de Yagüe",
+        "Covaleda",
+        "Golmayo",
+        "Medinaceli"
+      ],
+      "toledo": [
+        "Toledo",
+        "Talavera de la Reina",
+        "Illescas",
+        "Seseña",
+        "Torrijos",
+        "Ocaña",
+        "Fuensalida",
+        "Sonseca",
+        "Quintanar de la Orden",
+        "Bargas"
+      ],
+      "ciudad_real": [
+        "Ciudad Real",
+        "Puertollano",
+        "Tomelloso",
+        "Alcázar de San Juan",
+        "Valdepeñas",
+        "Manzanares",
+        "Daimiel",
+        "La Solana",
+        "Miguelturra",
+        "Bolaños de Calatrava"
+      ],
+      "albacete": [
+        "Albacete",
+        "Hellín",
+        "Villarrobledo",
+        "Almansa",
+        "La Roda",
+        "Caudete",
+        "Tobarra",
+        "Madrigueras",
+        "Alcaraz",
+        "Alcalá del Júcar"
+      ],
+      "cuenca": [
+        "Cuenca",
+        "Tarancón",
+        "Quintanar del Rey",
+        "Las Pedroñeras",
+        "San Clemente",
+        "Mota del Cuervo",
+        "Motilla del Palancar",
+        "Iniesta",
+        "Horcajo de Santiago",
+        "Huete"
+      ],
+      "guadalajara": [
+        "Guadalajara",
+        "Azuqueca de Henares",
+        "Alovera",
+        "El Casar",
+        "Cabanillas del Campo",
+        "Marchamalo",
+        "Villanueva de la Torre",
+        "Sigüenza",
+        "Molina de Aragón",
+        "Brihuega"
+      ],
+      "badajoz": [
+        "Badajoz",
+        "Mérida",
+        "Don Benito",
+        "Almendralejo",
+        "Villanueva de la Serena",
+        "Zafra",
+        "Montijo",
+        "Olivenza",
+        "Jerez de los Caballeros",
+        "Llerena"
+      ],
+      "caceres": [
+        "Cáceres",
+        "Plasencia",
+        "Navalmoral de la Mata",
+        "Miajadas",
+        "Trujillo",
+        "Jaraíz de la Vera",
+        "Valencia de Alcántara",
+        "Guadalupe",
+        "Hervás",
+        "Valle del Jerte"
+      ],
+      "valencia": [
+        "Valencia",
+        "Gandia",
+        "Torrent",
+        "Sagunto",
+        "Paterna",
+        "Alzira",
+        "Xàtiva",
+        "Cullera",
+        "Ontinyent"
+      ],
+      "vizcaya": [
+        "Bilbao",
+        "Bizkaia",
+        "Vizcaya",
+        "Barakaldo",
+        "Getxo",
+        "Portugalete",
+        "Santurtzi",
+        "Basauri",
+        "Durango",
+        "Gernika"
+      ],
+      "murcia": [
+        "Murcia",
+        "Cartagena",
+        "Lorca",
+        "Molina de Segura",
+        "Yecla",
+        "Jumilla",
+        "Águilas",
+        "Mazarrón",
+        "San Javier",
+        "Torre-Pacheco"
+      ]
+    },
+    "ambiguous": {
+      "ourense": [
+        "Viana",
+        "A Rúa",
+        "Cea"
+      ],
+      "huesca": [
+        "Campo",
+        "Hecho",
+        "Fiscal",
+        "Casa"
+      ],
+      "teruel": [
+        "Andorra",
+        "Mora",
+        "Campo"
+      ],
+      "valladolid": [
+        "Tudela",
+        "Medina",
+        "Portillo",
+        "Laguna",
+        "Arroyo",
+        "Rueda",
+        "Viana"
+      ],
+      "salamanca": [
+        "Santa Marta",
+        "Alba",
+        "Alberca",
+        "Fuentes",
+        "Villares",
+        "Sierra"
+      ],
+      "burgos": [
+        "Medina",
+        "Miranda",
+        "Aranda",
+        "Silos",
+        "Sierra",
+        "Oña"
+      ],
+      "avila": [
+        "Sotillo",
+        "Casillas",
+        "Burguillos",
+        "Navas",
+        "Arenas"
+      ],
+      "segovia": [
+        "San Rafael",
+        "La Granja",
+        "San Ildefonso",
+        "Nava",
+        "Sierra"
+      ],
+      "zamora": [
+        "Toro",
+        "Morales",
+        "Sanabria",
+        "Vega",
+        "Fuentes"
+      ],
+      "palencia": [
+        "Dueñas",
+        "Herrera",
+        "Cervera",
+        "Paredes",
+        "Cisneros"
+      ],
+      "soria": [
+        "El Burgo",
+        "San Esteban",
+        "San Leonardo",
+        "Arcos",
+        "Berlanga"
+      ],
+      "toledo": [
+        "Quintanar",
+        "Talavera",
+        "Puebla",
+        "Corral",
+        "Mora"
+      ],
+      "ciudad_real": [
+        "Solana",
+        "Alcázar",
+        "Argamasilla",
+        "Calatrava",
+        "Infantes"
+      ],
+      "albacete": [
+        "Tarazona",
+        "Elche",
+        "Casas",
+        "Alcalá",
+        "Fuente"
+      ],
+      "cuenca": [
+        "Priego",
+        "Belmonte",
+        "Cañete",
+        "Mira",
+        "Villanueva"
+      ],
+      "guadalajara": [
+        "Humanes",
+        "Villanueva",
+        "Quer",
+        "Galápagos",
+        "Molina"
+      ],
+      "badajoz": [
+        "Jerez",
+        "Talavera",
+        "Oliva",
+        "Villanueva",
+        "Puebla"
+      ],
+      "caceres": [
+        "Coria",
+        "Valencia",
+        "Moraleja",
+        "Sierra",
+        "Vera"
+      ]
+    },
+    "exact": {
+      "Ceuta": "ceuta",
+      "Melilla": "melilla",
+      "Valencia de Alcántara": "caceres"
+    },
+    "not_in": {
+      "Ceutí": [
+        "ceuta",
+        "murcia"
+      ]
+    }
+  }
+}
