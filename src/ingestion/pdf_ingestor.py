@@ -84,8 +84,8 @@ from src.ingestion.pdf_tables import (
     _stitch_headless_continuation_tables,
     _synthesize_headless_headers,
 )
+from src.domain.text_cleaning import is_bulletin_noise_line
 from src.ingestion.pdf_text import (
-    _BULLETIN_HEADER_NOISE,
     _HEADING_PERIOD_SUBTITLE_RE,
     _NON_SPANISH_COOFFICIAL_TOKENS,
     _SPANISH_DECIMALS_RE,
@@ -139,7 +139,7 @@ def build_pdf_page_index(pdf_path: Path) -> tuple[int, str]:
             line.strip()
             for line in raw_text.splitlines()
             if line.strip()
-            and not _BULLETIN_HEADER_NOISE.match(line.strip())
+            and not is_bulletin_noise_line(line.strip(), include_standalone_territory_banners=True)
             and not re.fullmatch(r"\d{1,5}", line.strip())
         ]
         head = " | ".join(lines[:5])[:260]

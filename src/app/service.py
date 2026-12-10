@@ -162,6 +162,7 @@ class AiHorecaEngineService:
                         reload_order = (
                             "src.config",
                             "src.domain.territories",
+                            "src.domain.text_cleaning",
                             "src.llm.client",
                             "src.retrieval.table_classifier",
                             "src.retrieval.reranker",

@@ -100,12 +100,12 @@ DOC_SUBSECTOR_INCLUDE: dict[str, re.Pattern[str]] = {
         r"\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|lujo)\b"
     ),
     "restauracion": re.compile(
-        r"\b(?:restauraci[óo]n(?:\s+y\s+ocio)?|restaurantes?|rtes\b|casas?\s+de\s+comidas|bares?\b|cafet(?:ar[íi]as?|er[íi]as?|\.)?|tabernas?|chiringuitos?|ocio\s+nocturno|clasificaci[óo]n\s+3d)\b"
+        r"\b(?:restauraci[óo]n(?:\s+y\s+ocio)?|restaurantes?|rtes\b|casas?\s+de\s+comidas|bares?\b|cafet(?:ar[íi]as?|er[íi]as?|\.)?|tabernas?|chiringuitos?|ocio\s+nocturno)\b"
     ),
 }
 
 _DOC_RESTAURACION_EXCLUDE_RE = re.compile(
-    r"\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|hoteles?\s+y\s+pensiones|tabernas?\s+que\s+non\s+serven\s+comidas|apartamentos)\b"
+    r"\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|hoteles?\s+y\s+pensiones|(?:bares?|tabernas?)\s+que\s+(?:no|non)\s+(?:sirven|serven)\s+comidas|apartamentos)\b"
 )
 _DOC_RESTAURACION_SECONDARY_EXCLUDE_RE = re.compile(r"\b(?:colectividades|catering)\b")
 
@@ -122,17 +122,280 @@ _AGREEMENT_RESTAURACION_ROLE_RE = re.compile(
     r"(?i)\b(?:riders?|repartidor(?:es|as)?(?:\s+de\s+comida)?)\b"
 )
 
+# Catálogo único de materias laborales (query_pattern, article_pattern, bm25_terms, include_in_rerank_articles)
+LABOR_TOPIC_SPECS: tuple[tuple[str, str, str, str, bool], ...] = (
+    (
+        "pagas_extra",
+        r"(?i)pagas?\s+extra|gratificaci[óo][ns]",
+        r"(?i)gratificaci[óo]n(?:es|s)?\s+extraordinarias?|pagas?\s+extra(?:ordinaria)?s?",
+        "pagas extraordinarias gratificaciones extraordinarias gratificacións extraordinarias",
+        False,
+    ),
+    (
+        "horas_extra",
+        r"(?i)horas?\s+extra(?:ordinaria)?s?|divisor\s+anual",
+        r"(?i)horas?\s+extra(?:ordinaria)?s?",
+        "horas extraordinarias hora extraordinaria horas extras valor hora ordinaria recargo divisor anual",
+        True,
+    ),
+    (
+        "nocturnidad",
+        r"(?i)nocturn(?:idad(?:e)?)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?|\b(?:da|de\s+la)\s+noite\b",
+        r"(?i)nocturn(?:idad(?:e)?)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?|\b(?:da|de\s+la)\s+noite\b",
+        "nocturnidad nocturnidade jornada nocturna xornada nocturna horas nocturnas trabajo nocturno traballo nocturno complemento nocturno recargo",
+        True,
+    ),
+    (
+        "vacaciones",
+        r"(?i)vacaci[óo]n(?:es|s)",
+        r"(?i)vacaci[óo]n(?:es|s)",
+        "vacaciones vacacións anuales días naturales periodo disfrute desfrute",
+        True,
+    ),
+    (
+        "jornada",
+        r"(?i)(?:jornada|xornada)\s+(?:ordinaria|de\s+traba(?:jo|llo)|laboral|anual|semanal|m[áa]xima)|horas?\s+(?:anua(?:les|is)|semanales)",
+        r"(?i)^(?!.*(?:fraccionamiento|reducci[óo]n|adaptaci[óo]n|registro|parcial|irregular)).*\b(?:jornada|xornada)\b",
+        "jornada de trabajo jornada laboral xornada laboral xornada de traballo jornada máxima anual horas anuales 40 horas semanales",
+        True,
+    ),
+    (
+        "tiempo_parcial",
+        r"(?i)tiemp[oa]\s+parcial|tempo\s+parcial",
+        r"(?i)tiemp[oa]\s+parcial|tempo\s+parcial",
+        "",
+        True,
+    ),
+    (
+        "descanso_semanal",
+        r"(?i)descansos?\s+semanal(?:es)?",
+        r"(?i)descansos?\s+semanal(?:es)?",
+        "descanso semanal descansos semanales días consecutivos fin de semana libranza",
+        True,
+    ),
+    (
+        "ipc",
+        r"(?i)\bipc\b|revisi[óo]n\s+salarial|paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte",
+        "",
+        "revisión salarial ipc comisión paritaria cláusula garantía paga única plus transporte",
+        False,
+    ),
+    (
+        "economato",
+        r"(?i)economato",
+        r"(?i)economato|cooperativas?\s+de\s+consumo",
+        "economato cooperativas de consumo ayuda economato extrasalarial",
+        True,
+    ),
+    (
+        "manutencion",
+        r"(?i)\bmanutenci[óo]n\b",
+        r"(?i)manutenci[óo]n",
+        "complemento por manutención manutencion comidas cenas especie alojamiento",
+        True,
+    ),
+    (
+        "alojamiento",
+        r"(?i)(?:manutenci[óo]n\s+y\s+alojamiento|(?:plus|complemento|suplemento|importe|compensaci[óo]n|por)\s+(?:de\s+|sustitutorio\s+de\s+)?alojamiento)",
+        r"(?i)\balojamiento\b",
+        "",
+        True,
+    ),
+    (
+        "formacion",
+        r"(?i)(?:plus|complemento)(?:\s+\w+){0,2}\s+formaci[óo]n",
+        r"(?i)formaci[óo]n",
+        "plus compensatorio de formación complemento por formación planes de formación",
+        True,
+    ),
+    (
+        "ropa_trabajo",
+        r"(?i)ropa\s+de\s+trabajo|uniform(?:e|idad)",
+        r"(?i)ropa\s+de\s+trabajo|uniform(?:e|idad)",
+        "ropa de trabajo uniforme compensación vestuario",
+        True,
+    ),
+    (
+        "comision_paritaria",
+        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria",
+        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria",
+        "",
+        True,
+    ),
+    (
+        "paga_unica",
+        r"(?i)paga\s+[úu]nica",
+        r"(?i)paga\s+[úu]nica",
+        "",
+        True,
+    ),
+    (
+        "plus_transporte",
+        r"(?i)plus\s+(?:de\s+)?transporte",
+        r"(?i)plus\s+(?:de\s+)?transporte",
+        "",
+        True,
+    ),
+    (
+        "asuntos_propios",
+        r"(?i)asuntos?\s+propios?",
+        r"(?i)asuntos?\s+propios?",
+        "días por asuntos propios asuntos propios permiso licencia retribuida",
+        True,
+    ),
+    (
+        "festivos",
+        r"(?i)\b(?:d[íi]as?\s+)?festiv[oa]s?\b|fiestas?\s+abonables|domingos?\s+y\s+festivos?",
+        r"(?i)domingos?\s+y\s+festivos?|fiestas?\s+abonables|festivos?",
+        "fiestas abonables y no recuperables día festivo trabajado compensación en metálico",
+        True,
+    ),
+    (
+        "domingos_festivos",
+        r"(?i)\bdomingos?\b|domingos?\s+y\s+festivos?|plus(?:es)?\s+(?:de\s+|salarial\s+de\s+)?(?:domingos?|festivos?|puntualidad|productividad|asistencia)",
+        r"(?i)plus\s+(?:de\s+)?compensaci[óo]n|domingos?\s+trabajados?|domingos?\s+y\s+festivos?",
+        "plus salarial de domingos plus salarial de festivos plus salarial de productividad asistencia puntualidad domingos y festivos",
+        True,
+    ),
+    (
+        "lgtbi",
+        r"(?i)\blgtbi\+?\b|rd\s*1026/2024|diversidad\s+sexogen[ée]rica|igualdad\s+y\s+no\s+discriminaci[óo]n",
+        r"(?i)\blgtbi\+?\b|rd\s*1026/2024|diversidad\s+sexogen[ée]rica",
+        "medidas para la igualdad y no discriminación personas LGTBI protocolo acoso RD 1026/2024",
+        True,
+    ),
+    (
+        "bocadillo",
+        r"(?i)\bbocadillo\b|pausa\s+(?:en\s+|de\s+)?(?:la\s+)?jornada",
+        r"(?i)distribuci[óo]n\s+(?:diaria|de\s+la\s+jornada)|\bbocadillo\b",
+        "descanso de bocadillo veinte minutos trabajo efectivo distribución diaria jornada",
+        True,
+    ),
+    (
+        "desplazamiento",
+        r"(?i)plus\s+(?:de\s+)?(?:desplazamiento|distancia)",
+        r"(?i)desplazamiento|distancia",
+        "plus de desplazamiento plus de distancia límites urbanos medio de transporte locomoción",
+        True,
+    ),
+    (
+        "herramientas",
+        r"(?i)(?:desgaste\s+de\s+)?herramientas|[úu]tiles\s+y\s+herramientas",
+        r"(?i)herramientas|[úu]tiles\s+y\s+herramientas",
+        "desgaste de herramientas utiles y herramientas utensilios particulares cuchillos personal de cocina",
+        True,
+    ),
+    (
+        "plus_convenio",
+        r"(?i)plus\s+(?:de\s+)?convenio",
+        r"(?i)plus\s+(?:de\s+)?convenio",
+        "",
+        True,
+    ),
+    (
+        "pluses_asistencia",
+        r"(?i)plus(?:es)?(?:\s+\w+){0,2}\s+(?:asistencia|puntualidad|productividad|domingos?)",
+        r"(?i)domingos?|puntualidad|productividad|asistencia",
+        "",
+        True,
+    ),
+    (
+        "paga_sector",
+        r"(?i)paga\s+(?:del\s+sector|de\s+beneficios|de\s+octubre|de\s+septiembre)",
+        r"(?i)paga\s+(?:del\s+sector|de\s+beneficios|de\s+octubre|de\s+septiembre)",
+        "",
+        True,
+    ),
+    (
+        "locomocion",
+        r"(?i)(?:gastos?\s+de\s+|plus\s+(?:de\s+)?)?locomoci[óo]n|kilometraje",
+        r"(?i)locomoci[óo]n|kilometraje",
+        "",
+        True,
+    ),
+    (
+        "antiguedad",
+        r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
+        r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
+        "",
+        True,
+    ),
+    (
+        "extrasalarial",
+        r"(?i)plus(?:es)?\s+(?:[úu]nico\s+)?extrasalarial(?:es)?",
+        r"(?i)plus(?:\s+[úu]nico)?\s+extrasalarial|percepciones?\s+extrasalariales?",
+        "",
+        True,
+    ),
+    (
+        "movilidad_sostenible",
+        r"(?i)movilidad\s+sostenible|ley\s+9/2025",
+        r"(?i)movilidad\s+sostenible",
+        "",
+        True,
+    ),
+    (
+        "smi",
+        r"(?i)\bsmi\b|salario\s+m[íi]nimo\s+interprofesional",
+        r"(?i)\bsmi\b|salario\s+m[íi]nimo|garant[íi]a\s+smi",
+        "",
+        True,
+    ),
+    (
+        "residencia",
+        r"(?i)(?:plus|complemento|indemnizaci[óo]n)(?:es)?\s+(?:de\s+|por\s+)?residencia|\bresidencia\b",
+        r"(?i)(?:plus|complemento)\s+(?:de\s+|por\s+)?residencia",
+        "plus de residencia complemento residencia indemnizacion por residencia cuantia mensual porcentaje salario base",
+        True,
+    ),
+    (
+        "vinculacion",
+        r"(?i)(?:plus(?:es)?|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n(?:\s+(?:a\s+la\s+empresa|en\s+el\s+servicio))?\b",
+        r"(?i)(?:plus|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n\b",
+        "plus de vinculacion premio vinculacion compensacion por vinculacion antiguedad consolidada trienios cuatrienios",
+        True,
+    ),
+    (
+        "garantizado",
+        r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima|\bplus\s+smi\b",
+        r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima",
+        "salario garantizado complemento garantizado garantia minima salario minimo interprofesional smi",
+        True,
+    ),
+    (
+        "bolsa_vacaciones",
+        r"(?i)bolsa\s+de\s+vacaciones",
+        r"(?i)bolsa\s+de\s+vacaciones",
+        "bolsa de vacaciones cuantia anual vacaciones retribuidas",
+        True,
+    ),
+    (
+        "servicios_extras",
+        r"(?i)servicios?\s+extras?(?:ordinarios)?",
+        r"(?i)servicios?\s+extras?|servicios?\s+extraordinarios?",
+        "servicios extras servicios extraordinarios banquetes comuniones bautizos bodas",
+        True,
+    ),
+    (
+        "conceptos_no_salariales",
+        r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
+        r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
+        "conceptos no salariales concepto economico vestuario calzado mantenimiento ropa",
+        True,
+    ),
+)
+
 
 def extract_chunk_year(doc: RetrievedDocument) -> int:
     """Extrae el año específico de una tabla salarial descartando rangos generales de anexo (ej. '2023-2025') e importes en euros."""
     parent_vigencia_m = re.search(
-        r"(?i)\bvigencia(?:\s+(?:para\s+(?:el\s+)?)?a[ñn]o)?\s+(202[3-9])\b",
+        r"(?i)\bvigencia(?:\s+(?:para\s+(?:el\s+)?)?a[ñn]o)?\s+(20[2-9]\d)\b",
         doc.titulo_o_capitulo or "",
     )
     header_surface = f"{doc.titulo_o_capitulo} | {doc.articulo}"
-    cleaned = re.sub(r"\b2\.?02[2-9]\s*[-–—/]\s*2\.?02[2-9]\b(?!,\d)", "", header_surface)
+    cleaned = re.sub(r"\b2\.?0[2-9]\d\s*[-–—/]\s*2\.?0[2-9]\d\b(?!,\d)", "", header_surface)
     years: list[int] = []
-    for m in re.finditer(r"\b2\.?0(2[3-9])\b(?!,\d)", cleaned):
+    for m in re.finditer(r"\b2\.?0([2-9]\d)\b(?!,\d)", cleaned):
         years.append(2000 + int(m.group(1)))
     if years:
         if parent_vigencia_m:
@@ -141,8 +404,8 @@ def extract_chunk_year(doc: RetrievedDocument) -> int:
                 return parent_yr
         return years[-1]
     body = doc.text.split("\n\n", 1)[-1]
-    cleaned_body = re.sub(r"\b2\.?02[2-9]\s*[-–—/]\s*2\.?02[2-9]\b(?!,\d)", "", body)
-    for m in re.finditer(r"\b2\.?0(2[3-9])\b(?!,\d)", cleaned_body):
+    cleaned_body = re.sub(r"\b2\.?0[2-9]\d\s*[-–—/]\s*2\.?0[2-9]\d\b(?!,\d)", "", body)
+    for m in re.finditer(r"\b2\.?0([2-9]\d)\b(?!,\d)", cleaned_body):
         years.append(2000 + int(m.group(1)))
     return max(years) if years else 0
 
@@ -151,14 +414,14 @@ def extract_chunk_date_span(doc: RetrievedDocument) -> Optional[tuple[date, date
     """Resuelve el rango exacto de fechas de vigencia [inicio, fin] de una tabla o fragmento."""
     month_alts = "|".join(sorted(SPANISH_MONTHS.keys(), key=len, reverse=True))
     month_range_re = re.compile(
-        rf"(?i)\b(\d{{1,2}})\s*(?:de\s+)?({month_alts})\b(?:\s*(?:de\s+)?(202[2-9]|2[2-9]))?"
+        rf"(?i)\b(\d{{1,2}})\s*(?:de\s+)?({month_alts})\b(?:\s*(?:de\s+)?(20[2-9]\d|[2-9]\d))?"
         rf"\s*(?:[-–—]|\b(?:al?|hasta(?:\s+el)?)\b)\s*"
-        rf"(?:el\s+)?(\d{{1,2}})\s*(?:de\s+)?({month_alts})\b\s+(?:de\s+)?(202[2-9]|2[2-9])\b"
+        rf"(?:el\s+)?(\d{{1,2}})\s*(?:de\s+)?({month_alts})\b\s+(?:de\s+)?(20[2-9]\d|[2-9]\d)\b"
     )
     num_range_re = re.compile(
-        r"(?i)\b(\d{1,2})[/.-](\d{1,2})[/.-](202[2-9]|2[2-9])\b"
+        r"(?i)\b(\d{1,2})[/.-](\d{1,2})[/.-](20[2-9]\d|[2-9]\d)\b"
         r"\s*(?:[-–—]|\b(?:al?|hasta(?:\s+el)?)\b)\s*"
-        r"(?:el\s+)?(\d{1,2})[/.-](\d{1,2})[/.-](202[2-9]|2[2-9])\b"
+        r"(?:el\s+)?(\d{1,2})[/.-](\d{1,2})[/.-](20[2-9]\d|[2-9]\d)\b"
     )
 
     def _norm_year(raw_y: str) -> int:
@@ -200,15 +463,15 @@ def extract_chunk_date_span(doc: RetrievedDocument) -> Optional[tuple[date, date
     pipe_lines = [line for line in body.splitlines() if "|" in line]
     pipe_header_years: list[int] = []
     for line in pipe_lines[:3]:
-        for ym in re.finditer(r"(?<!\d)(2\.?02[2-9])(?!\d|,\d)", line):
+        for ym in re.finditer(r"(?<!\d)(2\.?0[2-9]\d)(?!\d|,\d)", line):
             pipe_header_years.append(int(ym.group(1).replace(".", "")))
     header_single_year = bool(
-        re.search(r"(?<!\d)2\.?02[2-9](?!\d|,\d)", header_surface)
+        re.search(r"(?<!\d)2\.?0[2-9]\d(?!\d|,\d)", header_surface)
     )
     if not header_single_year:
         for line in pipe_lines:
-            if re.match(r"(?i)^\|\s*(?:a[ñn]os?\s*)?20[12]\d\b", line.strip()):
-                for ym in re.finditer(r"(?<!\d)(2\.?02[2-9])(?!\d|,\d)", line):
+            if re.match(r"(?i)^\|\s*(?:a[ñn]os?\s*)?20[1-9]\d\b", line.strip()):
+                for ym in re.finditer(r"(?<!\d)(2\.?0[2-9]\d)(?!\d|,\d)", line):
                     pipe_header_years.append(int(ym.group(1).replace(".", "")))
     if len(set(pipe_header_years)) >= 2:
         return date(min(pipe_header_years), 1, 1), date(max(pipe_header_years), 12, 31)
@@ -218,7 +481,7 @@ def extract_chunk_date_span(doc: RetrievedDocument) -> Optional[tuple[date, date
         return date(yr, 1, 1), date(yr, 12, 31)
 
     year_range = re.search(
-        r"\b(202[2-9])\s*[-–—/]\s*(202[2-9])\b",
+        r"\b(20[2-9]\d)\s*[-–—/]\s*(20[2-9]\d)\b",
         f"{header_surface}\n{body[:350]}",
     )
     if year_range:

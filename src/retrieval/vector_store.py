@@ -35,7 +35,7 @@ from src.config import (
     get_qdrant_config,
     load_environment,
 )
-from src.domain.territories import CATALUNYA_SIBLING_PROVINCES
+from src.domain.territories import get_sibling_provinces
 from src.retrieval.chunker import _canonicalize_territory, chunk_all_processed_documents
 from src.retrieval.reranker import rerank_and_select_by_territory as _rerank_and_select_impl
 from src.retrieval.schemas import LegalChunk, RetrievedDocument
@@ -977,127 +977,10 @@ class AiHorecaVectorStore:
         layer_results = self._run_query_specs(query_specs)
         return self._deduplicate_docs(layer_results["et"] + layer_results["aleh"])
 
-    _TOPIC_BM25_SPECS: tuple[tuple[str, str, str], ...] = (
-        (
-            "pagas_extra",
-            r"(?i)pagas?\s+extra|gratificaci[óo][ns]",
-            "pagas extraordinarias gratificaciones extraordinarias gratificacións extraordinarias",
-        ),
-        (
-            "horas_extra",
-            r"(?i)horas?\s+extra|divisor\s+anual",
-            "horas extraordinarias hora extraordinaria horas extras valor hora ordinaria recargo divisor anual",
-        ),
-        (
-            "nocturnidad",
-            r"(?i)nocturn",
-            "nocturnidad nocturnidade jornada nocturna xornada nocturna horas nocturnas trabajo nocturno traballo nocturno complemento nocturno recargo",
-        ),
-        (
-            "jornada",
-            r"(?i)(?:jornada|xornada)\s+(?:ordinaria|de\s+traba(?:jo|llo)|laboral|anual|semanal|m[áa]xima)|horas?\s+(?:anua(?:les|is)|semanales)",
-            "jornada de trabajo jornada laboral xornada laboral xornada de traballo jornada máxima anual horas anuales 40 horas semanales",
-        ),
-        (
-            "descanso_semanal",
-            r"(?i)descansos?\s+semanal(?:es)?",
-            "descanso semanal descansos semanales días consecutivos fin de semana libranza",
-        ),
-        (
-            "vacaciones",
-            r"(?i)vacaci[óo]n(?:es|s)",
-            "vacaciones vacacións anuales días naturales periodo disfrute desfrute",
-        ),
-        (
-            "ipc",
-            r"(?i)\bipc\b|revisi[óo]n\s+salarial|paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte",
-            "revisión salarial ipc comisión paritaria cláusula garantía paga única plus transporte",
-        ),
-        (
-            "economato",
-            r"(?i)economato",
-            "economato cooperativas de consumo ayuda economato extrasalarial",
-        ),
-        (
-            "manutencion",
-            r"(?i)\bmanutenci[óo]n\b",
-            "complemento por manutención manutencion comidas cenas especie alojamiento",
-        ),
-        (
-            "formacion",
-            r"(?i)(?:plus|complemento)(?:\s+\w+){0,2}\s+formaci[óo]n",
-            "plus compensatorio de formación complemento por formación planes de formación",
-        ),
-        (
-            "domingos_festivos",
-            r"(?i)domingos?\s+y\s+festivos?|plus(?:es)?\s+(?:de\s+|salarial\s+de\s+)?(?:domingos?|festivos?|puntualidad|productividad|asistencia)",
-            "plus salarial de domingos plus salarial de festivos plus salarial de productividad asistencia puntualidad domingos y festivos",
-        ),
-        (
-            "ropa_trabajo",
-            r"(?i)ropa\s+de\s+trabajo|uniform(?:e|idad)",
-            "ropa de trabajo uniforme compensación vestuario",
-        ),
-        (
-            "asuntos_propios",
-            r"(?i)asuntos?\s+propios?",
-            "días por asuntos propios asuntos propios permiso licencia retribuida",
-        ),
-        (
-            "festivos",
-            r"(?i)\b(?:d[íi]as?\s+)?festiv[oa]s?\b|fiestas?\s+abonables",
-            "fiestas abonables y no recuperables día festivo trabajado compensación en metálico",
-        ),
-        (
-            "lgtbi",
-            r"(?i)\blgtbi\+?\b|diversidad\s+sexogen[ée]rica|igualdad\s+y\s+no\s+discriminaci[óo]n",
-            "medidas para la igualdad y no discriminación personas LGTBI protocolo acoso RD 1026/2024",
-        ),
-        (
-            "bocadillo",
-            r"(?i)\bbocadillo\b|pausa\s+(?:en\s+|de\s+)?(?:la\s+)?jornada",
-            "descanso de bocadillo veinte minutos trabajo efectivo distribución diaria jornada",
-        ),
-        (
-            "desplazamiento",
-            r"(?i)plus\s+(?:de\s+)?(?:desplazamiento|distancia)",
-            "plus de desplazamiento plus de distancia límites urbanos medio de transporte locomoción",
-        ),
-        (
-            "herramientas",
-            r"(?i)(?:desgaste\s+de\s+)?herramientas|[úu]tiles\s+y\s+herramientas",
-            "desgaste de herramientas utiles y herramientas utensilios particulares cuchillos personal de cocina",
-        ),
-        (
-            "residencia",
-            r"(?i)(?:plus|complemento|indemnizaci[óo]n)\s+(?:de\s+|por\s+)?residencia|\bresidencia\b",
-            "plus de residencia complemento residencia indemnizacion por residencia cuantia mensual porcentaje salario base",
-        ),
-        (
-            "vinculacion",
-            r"(?i)(?:plus|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n\b",
-            "plus de vinculacion premio vinculacion compensacion por vinculacion antiguedad consolidada trienios cuatrienios",
-        ),
-        (
-            "garantizado",
-            r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima|\bplus\s+smi\b",
-            "salario garantizado complemento garantizado garantia minima salario minimo interprofesional smi",
-        ),
-        (
-            "bolsa_vacaciones",
-            r"(?i)bolsa\s+de\s+vacaciones",
-            "bolsa de vacaciones cuantia anual vacaciones retribuidas",
-        ),
-        (
-            "servicios_extras",
-            r"(?i)servicios?\s+extras?(?:ordinarios)?",
-            "servicios extras servicios extraordinarios banquetes comuniones bautizos bodas",
-        ),
-        (
-            "conceptos_no_salariales",
-            r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
-            "conceptos no salariales concepto economico vestuario calzado mantenimiento ropa",
-        ),
+    _TOPIC_BM25_SPECS: tuple[tuple[str, str, str], ...] = tuple(
+        (topic_id, q_pat, bm25_terms)
+        for topic_id, q_pat, _, bm25_terms, _ in tc.LABOR_TOPIC_SPECS
+        if bm25_terms
     )
 
     def retrieve_territory_candidates(
@@ -1353,18 +1236,13 @@ class AiHorecaVectorStore:
         raw_tables = self._deduplicate_docs(
             layer_results.get("prov_tables", []) + layer_results.get("prov_cls_tables", [])
         )
-        sibling_provs = CATALUNYA_SIBLING_PROVINCES
-        other_siblings = sibling_provs - {norm_p} if norm_p in sibling_provs else set()
+        other_siblings = get_sibling_provinces(norm_p)
         filtered_tables = [
             t
             for t in raw_tables
             if not any(
                 sib in f"{t.titulo_o_capitulo} {t.articulo}".lower()
                 for sib in other_siblings
-            )
-            and (
-                norm_p != "girona"
-                or "a) barcelona" not in f"{t.titulo_o_capitulo} {t.articulo}".lower()
             )
         ]
 

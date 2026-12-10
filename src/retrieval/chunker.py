@@ -22,71 +22,21 @@ from src.config import PROCESSED_DATA_DIR
 from src.domain.territories import (
     AUTONOMOUS_COMMUNITY_EXPANSION,
     CANONICAL_TERRITORY_MAP as _CANONICAL_TERRITORY_MAP,
+    OFFICIAL_NORMA_TITLES as _OFFICIAL_NORMA_TITLES,
     PRETTY_TERRITORY_TITLES as _PRETTY_TERRITORY_TITLES,
     canonicalize_territory_strict as _canonicalize_territory,
+    get_known_territory_display_names,
+)
+from src.domain.text_cleaning import (
+    BULLETIN_NOISE_RE as _RESIDUAL_NOISE_LINE,
+    is_bulletin_noise_line,
 )
 from src.retrieval.schemas import ContentType, LegalChunk, NormativeLayer
 
 logger = logging.getLogger(__name__)
 
-_RESIDUAL_NOISE_LINE = re.compile(
-    r"(?i)^(?:"
-    r"dl\s+[a-z]{1,2}\s+\d+-\d+|"
-    r"issn\s+\d{4}-\d{3}[\dx]|"
-    r"\d{1,3}/\d{1,3}|"
-    r"legislaci[óo]n\s+consolidada|"
-    r"p[áa]gina\s+\d+(?:\s+de\s+(?:\d+|un\s+total\s+de\s+\d+))?|"
-    r"bolet[íi]n\s+oficial\s+de\s+la\s+provincia(?:\s+de\s+[a-záéíóúñ\s]{2,25})?(?:\s*[-–—:,]?\s*(?:n[úuº°]|p[áa]g|fecha|\d).*)?$|"
-    r"bolet[íi]n\s+oficial\s+del\s+principado\s+de\s+asturias.*|"
-    r"n[úu]m\.?\s*\d+\s+de\s+\d{1,2}-[ivx]+-\d{4}.*|"
-    r"c[óo]d\.?\s*20[12]\d-\d{4,6}.*|"
-    r"verificable\s+en\s+https?://\S+|"
-    r"sec\.\s+[ivx]+\.\s+p[áa]g\.\s*\d+|"
-    r"n[úu]m(?:ero)?\.?\s*\d+\s*(?:•|-)?\s*p[áa]gina\s*\d+.*|"
-    r"\[?n[úu]m(?:ero)?\.?\s*\d+\]?(?:\s*[-•]?\s*p[áa]gina\s*\d+)?|"
-    r"n[úu]mero\s+de\s+anuncio.*|"
-    r"p[áa]gina\s+\d+\s*/\s*\d+|"
-    r"20[12]\d/\d{3,6}|"
-    r"www\.dacoruna\.gal.*|"
-    r"\**n[úu]m(?:ero)?\.?\s*\d+\b.*(?:fasc[íi]culo|sec\.\s+[ivx]+|p[áa]g\.?\s*\d+).*|"
-    r"https?://\S+\s+d\.?\s*l\.?\s*:?\s*[a-z]{1,3}[\s-]*\d+.*|"
-    r"fasc[íi]culo\s+\d+.*|"
-    r"\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro)\s+de\s+\d{4}|"
-    r"boletin@dipuleon\.es|"
-    r"bocm-\d+-\d+|"
-    r"bocm|"
-    r"b\.?\s*o\.?\s*p\.?(?:\s+d[ae]\b|\s+n[úu]m\.?\b|\s+lugo$).*|"
-    r"bop|"
-    r"n[º°]\.?\s*\d+\s*[-–—]\s*(?:lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)\b.*|"
-    r"n[úu]m\.?\s*\d+\s*[-–—]\s*(?:lunes|luns|martes|mi[ée]rcoles|m[ée]rcores|jueves|xoves|viernes|venres|s[áa]bado|domingo)\b.*|"
-    r"anuncio\s+publicado\s+en:\s*num\s+bop\b.*|"
-    r"#*\s*b\s*<mark>o</mark>\s*\*\*<mark>cm</mark>\*\*|"
-    r"(?:lunes|luns|martes|mi[ée]rcoles|m[ée]rcores|jueves|xoves|viernes|venres|s[áa]bado|domingo),?\s+\d+\s+de\s+\w+\s+de\s+\d{4}|"
-    r"===\s*document\s+parser\s+messages\s*===|"
-    r"warning:\s*rapidocr\s+is\s+missing.*|"
-    r"cve:\s*\d{8}-\d+-\d+.*|"
-    r"cve:\s*bop[-a-z0-9]+.*|"
-    r"n[úu]mero\s+\d{6,}|"
-    r"centro\s+de\s+ediciones.*|"
-    r"tel[ée]fonos?:\s*\d.*|"
-    r"(?:e?k\\?cv\s+gao-[a-z0-9-]+.*)|"
-    r"gipuzkoako\s+aldizkari\s+ofiziala.*|"
-    r"bolet[íi]n\s+oficial\s+de\s+gipuzkoa.*|"
-    r"edita:\s*deputaci[oó]n\s+de\s+pontevedra.*|"
-    r"boppo|"
-    r"n[úu]m\.|"
-    r"pode\s+verificar\s+a\s+integridade.*|"
-    r"https?://sede\.depo\.gal\S*|"
-    r"c[óo]digo\s+seguro\s+de\s+verificaci[óo]n\s*:.*|"
-    r"boc\.cantabria\.es.*|"
-    r"cve-20[12]\d-\d{3,6}.*|"
-    r"bopz|"
-    r"n[úu]m\.\s+bop\s+\d+\s+·.*|"
-    r"firmado\s+de\s+conformidad\s+con\s+el\s+art\.\s*\d+\s+del\s+reglamento.*|"
-    r"documento\s+firmado\s+electr[óo]nicamente\.?\s+verificable\s+en.*|"
-    r"n[úu]m\.?\s*\d+|"
-    r"\d{1,2}\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro)\s+\d{4}"
-    r")$"
+_TERRITORY_HEADING_ALTS = "|".join(
+    re.escape(name) for name in get_known_territory_display_names()
 )
 
 _STANDALONE_TABLE_SECTION_RE = re.compile(
@@ -98,7 +48,7 @@ _STANDALONE_TABLE_SECTION_RE = re.compile(
     r"TAULES?\s+SALARIALS?|"
     r"CONVENIO\s+PROVINCIAL|"
     r"Conceptos\s+econ[óo]micos\s+no\s+incluidos\s+en\s+las\s+tablas\s+salariales|"
-    r"Desde\s+\d{2}/\d{2}/202\d)[^\n]*?)\**$"
+    r"Desde\s+\d{2}/\d{2}/20[2-9]\d)[^\n]*?)\**$"
 )
 
 _CHAPTER_OR_TITLE_RE = re.compile(
@@ -107,7 +57,7 @@ _CHAPTER_OR_TITLE_RE = re.compile(
 )
 
 _TABLE_YEAR_OR_PROVINCE_RE = re.compile(
-    r"(?i)^(?:#{1,4}\s*)?\**(?:TABLAS?\s+SALARIAL(?:ES)?\s+(?:A[ÑN]OS?\s+(?:DEL\s+\d{2}/\d{2}/)?|PARA\s+EL\s+A[ÑN]O\s+)?2\.?02[3-9][^\n]*|T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\s+2\.?02[3-9][^\n]*|TAULES?\s+SALARIALS?\s+(?:(?:1e|2º|3er)\s+any[^\n]*|(?:PER\s+A\s+L['’]ANY\s+)?2\.?02[3-9][^\n]*)|SALARIO\s+BASE\s+(?:MENSUAL|MANSUAL|ANUAL)\s+2\.?02[3-9][^\n]*|HORAS?\s+EXTRAS?\s+2\.?02[3-9][^\n]*|INCREMENTO\s+2\.?02[3-9][^\n]*|[A-D]\)\s*(?:Barcelona|Tarragona|Girona|Lleida)[^\n]*)\**$"
+    rf"(?i)^(?:#{{1,4}}\s*)?\**(?:TABLAS?\s+SALARIAL(?:ES)?\s+(?:A[ÑN]OS?\s+(?:DEL\s+\d{{2}}/\d{{2}}/)?|PARA\s+EL\s+A[ÑN]O\s+)?2\.?0[2-9]\d[^\n]*|T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\s+2\.?0[2-9]\d[^\n]*|TAULES?\s+SALARIALS?\s+(?:(?:1e|2º|3er)\s+any[^\n]*|(?:PER\s+A\s+L['’]ANY\s+)?2\.?0[2-9]\d[^\n]*)|SALARIO\s+BASE\s+(?:MENSUAL|ANUAL)\s+2\.?0[2-9]\d[^\n]*|HORAS?\s+EXTRAS?\s+2\.?0[2-9]\d[^\n]*|INCREMENTO\s+2\.?0[2-9]\d[^\n]*|[A-D]\)\s*(?:{_TERRITORY_HEADING_ALTS})\b[^\n]*)\**$"
 )
 
 _ARTICLE_START_RE = re.compile(
@@ -173,33 +123,12 @@ def _infer_document_metadata(
     if territorio and territorio != "estatal":
         territorio = _canonicalize_territory(territorio)
 
-    # Convenio provincial o autonómico multiprovincial
-    if territorio in {"catalunya", "cataluna", "barcelona", "catalunya_bcn"}:
-        return (
-            "Convenio Colectivo Interprovincial de Hostelería y Turismo de Cataluña",
-            "convenio_provincial",
-            "catalunya",
-            ["barcelona", "girona", "tarragona", "catalunya"],
-        )
-    if territorio == "madrid":
-        return (
-            "Convenio Colectivo de Hostelería y Actividades Turísticas de la Comunidad de Madrid",
-            "convenio_provincial",
-            "madrid",
-            ["madrid"],
-        )
-    if territorio == "leon":
-        return (
-            "Convenio Colectivo Provincial de Hostelería y Turismo de León",
-            "convenio_provincial",
-            "leon",
-            ["leon"],
-        )
-
     pretty_terr = _PRETTY_TERRITORY_TITLES.get(territorio, territorio.replace("_", " ").title())
     provincias_aplicables = list(AUTONOMOUS_COMMUNITY_EXPANSION.get(territorio, [territorio]))
     subsector = (cached.get("subsector") or "general").lower().strip()
-    if subsector == "alojamiento":
+    if territorio in _OFFICIAL_NORMA_TITLES and subsector == "general":
+        norma_title = _OFFICIAL_NORMA_TITLES[territorio]
+    elif subsector == "alojamiento":
         norma_title = f"Convenio Colectivo de Alojamientos de {pretty_terr}"
     elif subsector == "restauracion":
         norma_title = f"Convenio Colectivo de Empresas de Restauración de {pretty_terr}"
@@ -272,7 +201,7 @@ def _clean_markdown_lines(raw_text: str) -> list[str]:
     cleaned: list[str] = []
     for line in normalized.splitlines():
         stripped = line.strip()
-        if _RESIDUAL_NOISE_LINE.match(stripped):
+        if is_bulletin_noise_line(stripped, include_ingest_metadata=False):
             continue
         cleaned.append(line)
     return _strip_toc_index_block(cleaned)

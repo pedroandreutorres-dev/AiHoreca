@@ -27,10 +27,53 @@ CANONICAL_TERRITORY_MAP: dict[str, str] = dict(_RAW_DATA["canonical_territory_ma
 AUTONOMOUS_COMMUNITY_EXPANSION: dict[str, list[str]] = {
     k: list(v) for k, v in _RAW_DATA["autonomous_community_expansion"].items()
 }
-CATALUNYA_SIBLING_PROVINCES: frozenset[str] = frozenset(_RAW_DATA["catalunya_sibling_provinces"])
+CATALUNYA_SIBLING_PROVINCES: frozenset[str] = frozenset(
+    p
+    for p in AUTONOMOUS_COMMUNITY_EXPANSION.get("catalunya", [])
+    if p != "catalunya"
+)
+OFFICIAL_NORMA_TITLES: dict[str, str] = dict(_RAW_DATA.get("official_norma_titles", {}))
 PRETTY_TERRITORY_LABELS: dict[str, str] = dict(_RAW_DATA["pretty_territory_labels"])
 PRETTY_TERRITORY_TITLES: dict[str, str] = dict(_RAW_DATA["pretty_territory_titles"])
 INSULAR_SUBTERRITORIES: dict[str, str] = dict(_RAW_DATA["insular_subterritories"])
+
+
+def get_parent_community(territory: str) -> Optional[str]:
+    """Devuelve la clave del convenio multiprovincial padre si el territorio es una subprovincia."""
+    key = (territory or "").lower().strip()
+    if not key:
+        return None
+    for comm, members in AUTONOMOUS_COMMUNITY_EXPANSION.items():
+        if key in members and key != comm:
+            return comm
+    return None
+
+
+def get_sibling_provinces(territory: str) -> frozenset[str]:
+    """Devuelve las demás subprovincias hermanas dentro del mismo convenio multiprovincial."""
+    key = (territory or "").lower().strip()
+    if not key:
+        return frozenset()
+    for comm, members in AUTONOMOUS_COMMUNITY_EXPANSION.items():
+        if key in members:
+            return frozenset(m for m in members if m != key and m != comm)
+    return frozenset()
+
+
+def get_known_territory_display_names() -> tuple[str, ...]:
+    """Devuelve nombres legibles de todos los territorios conocidos para heurísticas agnósticas."""
+    names: set[str] = set()
+    for mapping in (PRETTY_TERRITORY_LABELS, PRETTY_TERRITORY_TITLES):
+        for k, v in mapping.items():
+            names.add(k.replace("_", " ").strip())
+            names.add(v.strip())
+    for comm, members in AUTONOMOUS_COMMUNITY_EXPANSION.items():
+        names.add(comm.replace("_", " ").strip())
+        for m in members:
+            names.add(m.replace("_", " ").strip())
+    for val in CANONICAL_TERRITORY_MAP.values():
+        names.add(val.replace("_", " ").strip())
+    return tuple(sorted((n for n in names if n), key=len, reverse=True))
 
 
 def normalize_text(text: str) -> str:
@@ -81,10 +124,10 @@ def get_indexed_territories() -> set[str]:
     if not indexed:
         for md_file in PROCESSED_DATA_DIR.glob("convenio_*.md"):
             stem = normalize_text(md_file.stem.replace("convenio_", "").replace("_texto", ""))
-            if "catalunya" in stem or "bcn" in stem:
-                indexed.update(["catalunya", *sorted(CATALUNYA_SIBLING_PROVINCES)])
-            else:
-                indexed.add(stem)
+            terr = canonicalize_territory(stem) or stem
+            indexed.add(terr)
+            if terr in AUTONOMOUS_COMMUNITY_EXPANSION:
+                indexed.update(AUTONOMOUS_COMMUNITY_EXPANSION[terr])
     return indexed
 
 

@@ -19,8 +19,9 @@ from src.config import (
     QUOTA_PROVINCIAL_TABLES,
     RETRIEVAL_FINAL_TOP_K,
 )
-from src.domain.territories import CATALUNYA_SIBLING_PROVINCES
+from src.domain.territories import get_parent_community
 from src.retrieval.schemas import RetrievedDocument
+from src.retrieval.table_classifier import LABOR_TOPIC_SPECS
 
 logger = logging.getLogger(__name__)
 
@@ -36,151 +37,10 @@ _ESTAB_CLS_RE = re.compile(
 )
 _REVISION_FILE_RE = re.compile(r"(?i)(?:_tablas|_revision|_modificacion|_paritaria)")
 
-_SPECIFIC_ARTICLE_PATTERNS: tuple[tuple[str, str], ...] = (
-    (
-        r"(?i)horas?\s+extra(?:ordinaria)?s?",
-        r"(?i)horas?\s+extra(?:ordinaria)?s?",
-    ),
-    (
-        r"(?i)nocturnidad(?:e)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?|de\s+10\s+(?:da|de\s+la)\s+noite|12\s+(?:da|de\s+la)\s+noite",
-        r"(?i)nocturnidad(?:e)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?|de\s+10\s+(?:da|de\s+la)\s+noite|12\s+(?:da|de\s+la)\s+noite",
-    ),
-    (
-        r"(?i)vacaci[óo]n(?:es|s)",
-        r"(?i)vacaci[óo]n(?:es|s)",
-    ),
-    (
-        r"(?i)(?:jornada|xornada)\s+(?:ordinaria|de\s+traba(?:jo|llo)|laboral|anual|semanal|m[áa]xima)|horas?\s+(?:anua(?:les|is)|semanales)",
-        r"(?i)^(?!.*(?:fraccionamiento|reducci[óo]n|adaptaci[óo]n|registro|parcial|irregular)).*\b(?:jornada|xornada)\b",
-    ),
-    (
-        r"(?i)tiemp[oa]\s+parcial|tempo\s+parcial",
-        r"(?i)tiemp[oa]\s+parcial|tempo\s+parcial",
-    ),
-    (
-        r"(?i)descansos?\s+semanal(?:es)?",
-        r"(?i)descansos?\s+semanal(?:es)?",
-    ),
-    (
-        r"(?i)economato",
-        r"(?i)economato|cooperativas?\s+de\s+consumo",
-    ),
-    (
-        r"(?i)\bmanutenci[óo]n\b",
-        r"(?i)manutenci[óo]n",
-    ),
-    (
-        r"(?i)(?:manutenci[óo]n\s+y\s+alojamiento|(?:plus|complemento|suplemento|importe|compensaci[óo]n|por)\s+(?:de\s+|sustitutorio\s+de\s+)?alojamiento)",
-        r"(?i)\balojamiento\b",
-    ),
-    (
-        r"(?i)(?:plus|complemento)(?:\s+\w+){0,2}\s+formaci[óo]n",
-        r"(?i)formaci[óo]n",
-    ),
-    (
-        r"(?i)ropa\s+de\s+trabajo|uniform(?:e|idad)",
-        r"(?i)ropa\s+de\s+trabajo|uniform(?:e|idad)",
-    ),
-    (
-        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria",
-        r"(?i)comisi[óo]n\s+(?:mixta\s+|mista\s+)?paritaria",
-    ),
-    (
-        r"(?i)paga\s+[úu]nica",
-        r"(?i)paga\s+[úu]nica",
-    ),
-    (
-        r"(?i)plus\s+(?:de\s+)?transporte",
-        r"(?i)plus\s+(?:de\s+)?transporte",
-    ),
-    (
-        r"(?i)asuntos?\s+propios?",
-        r"(?i)asuntos?\s+propios?",
-    ),
-    (
-        r"(?i)\b(?:d[íi]as?\s+)?festiv[oa]s?\b|fiestas?\s+abonables|domingos?\s+y\s+festivos?",
-        r"(?i)domingos?\s+y\s+festivos?|fiestas?\s+abonables|festivos?",
-    ),
-    (
-        r"(?i)\bdomingos?\b",
-        r"(?i)plus\s+(?:de\s+)?compensaci[óo]n|domingos?\s+trabajados?|domingos?\s+y\s+festivos?",
-    ),
-    (
-        r"(?i)\blgtbi\+?\b|rd\s*1026/2024",
-        r"(?i)\blgtbi\+?\b|rd\s*1026/2024|diversidad\s+sexogen[ée]rica",
-    ),
-    (
-        r"(?i)\bbocadillo\b|pausa\s+(?:en\s+|de\s+)?(?:la\s+)?jornada",
-        r"(?i)distribuci[óo]n\s+(?:diaria|de\s+la\s+jornada)|\bbocadillo\b",
-    ),
-    (
-        r"(?i)plus\s+(?:de\s+)?(?:desplazamiento|distancia)",
-        r"(?i)desplazamiento|distancia",
-    ),
-    (
-        r"(?i)(?:desgaste\s+de\s+)?herramientas",
-        r"(?i)herramientas",
-    ),
-    (
-        r"(?i)plus\s+(?:de\s+)?convenio",
-        r"(?i)plus\s+(?:de\s+)?convenio",
-    ),
-    (
-        r"(?i)plus(?:es)?(?:\s+\w+){0,2}\s+(?:asistencia|puntualidad|productividad|domingos?)",
-        r"(?i)domingos?|puntualidad|productividad|asistencia",
-    ),
-    (
-        r"(?i)paga\s+(?:del\s+sector|de\s+beneficios|de\s+octubre|de\s+septiembre)",
-        r"(?i)paga\s+(?:del\s+sector|de\s+beneficios|de\s+octubre|de\s+septiembre)",
-    ),
-    (
-        r"(?i)(?:gastos?\s+de\s+|plus\s+(?:de\s+)?)?locomoci[óo]n|kilometraje",
-        r"(?i)locomoci[óo]n|kilometraje",
-    ),
-    (
-        r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
-        r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
-    ),
-    (
-        r"(?i)plus(?:es)?\s+(?:[úu]nico\s+)?extrasalarial(?:es)?",
-        r"(?i)plus(?:\s+[úu]nico)?\s+extrasalarial|percepciones?\s+extrasalariales?",
-    ),
-    (
-        r"(?i)movilidad\s+sostenible|ley\s+9/2025",
-        r"(?i)movilidad\s+sostenible",
-    ),
-    (
-        r"(?i)\bsmi\b|salario\s+m[íi]nimo\s+interprofesional",
-        r"(?i)\bsmi\b|salario\s+m[íi]nimo|garant[íi]a\s+smi",
-    ),
-    (
-        r"(?i)plus(?:es)?\s+(?:de\s+|por\s+)?residencia",
-        r"(?i)(?:plus|complemento)\s+(?:de\s+|por\s+)?residencia",
-    ),
-    (
-        r"(?i)(?:plus(?:es)?|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n\s+(?:a\s+la\s+empresa|en\s+el\s+servicio)",
-        r"(?i)(?:plus|complemento|premio|compensaci[óo]n)\s+(?:de\s+|por\s+)?vinculaci[óo]n|(?<!\bno\s)\bvinculaci[óo]n\b",
-    ),
-    (
-        r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima",
-        r"(?i)(?:complemento|salario)\s+garantizado|garant[íi]a\s+m[íi]nima",
-    ),
-    (
-        r"(?i)bolsa\s+de\s+vacaciones",
-        r"(?i)bolsa\s+de\s+vacaciones",
-    ),
-    (
-        r"(?i)servicios?\s+extras?",
-        r"(?i)servicios?\s+extras?|servicios?\s+extraordinarios?",
-    ),
-    (
-        r"(?i)[úu]tiles\s+y\s+herramientas|desgaste\s+de\s+herramientas",
-        r"(?i)[úu]tiles\s+y\s+herramientas|desgaste\s+de\s+herramientas",
-    ),
-    (
-        r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
-        r"(?i)conceptos?\s+no\s+salariales?|concepto\s+econ[óo]mico",
-    ),
+_SPECIFIC_ARTICLE_PATTERNS: tuple[tuple[str, str], ...] = tuple(
+    (q_pat, art_pat)
+    for _, q_pat, art_pat, _, include_in_rerank in LABOR_TOPIC_SPECS
+    if include_in_rerank and art_pat
 )
 
 
@@ -394,7 +254,8 @@ def _belongs_to_territory(ctx: _SelectionState, doc: RetrievedDocument, terr_key
     doc_t = (doc.territorio or "").lower().strip()
     if doc_t == terr_key:
         return True
-    return terr_key in CATALUNYA_SIBLING_PROVINCES and doc_t == "catalunya"
+    parent_comm = get_parent_community(terr_key)
+    return bool(parent_comm and doc_t == parent_comm)
 
 
 def _is_normative_text(doc: RetrievedDocument) -> bool:

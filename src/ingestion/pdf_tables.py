@@ -8,8 +8,8 @@ from typing import Optional
 
 import pymupdf
 
+from src.domain.text_cleaning import is_bulletin_noise_line
 from src.ingestion.pdf_text import (
-    _BULLETIN_HEADER_NOISE,
     _SPANISH_DECIMALS_RE,
     _SPANISH_LANGUAGE_TOKENS,
     _count_missing_spanish_decimals,
@@ -130,7 +130,7 @@ def _extract_clean_vector_table_page_cpu(doc: pymupdf.Document, page_idx: int) -
         stripped = line.strip()
         if re.fullmatch(r"_{10,}", stripped):
             continue
-        if _BULLETIN_HEADER_NOISE.match(re.sub(r"[*_#<>\s]+", " ", stripped).strip()):
+        if is_bulletin_noise_line(re.sub(r"[*_#<>\s]+", " ", stripped).strip(), include_standalone_territory_banners=True):
             continue
         if re.fullmatch(r"[*_#\s]*\d{1,5}[*_#\s]*", stripped):
             continue
@@ -1054,7 +1054,7 @@ def _extract_bilingual_right_es_page_cpu(page: pymupdf.Page) -> str:
             for ln in raw_lines:
                 lx0, ly0, lx1, _ = [float(v) for v in ln["bbox"]]
                 ltxt = _normalize_unicode_spaces("".join(sp.get("text", "") for sp in ln.get("spans", []))).strip()
-                if not ltxt or _BULLETIN_HEADER_NOISE.match(ltxt):
+                if not ltxt or is_bulletin_noise_line(ltxt, include_standalone_territory_banners=True):
                     continue
                 if lx1 <= mid_x - 5.0:
                     left_lines.append((ly0, ltxt))
@@ -1076,7 +1076,7 @@ def _extract_bilingual_right_es_page_cpu(page: pymupdf.Page) -> str:
                 if lx0 >= x_right_margin:
                     continue
                 ltxt = _normalize_unicode_spaces("".join(sp.get("text", "") for sp in ln.get("spans", []))).strip()
-                if not ltxt or _BULLETIN_HEADER_NOISE.match(ltxt):
+                if not ltxt or is_bulletin_noise_line(ltxt, include_standalone_territory_banners=True):
                     continue
                 if re.fullmatch(r"\d{1,5}", ltxt) and (
                     ly0 <= 60.0 or ly0 >= page_height - 55.0 or len(raw_lines) == 1
@@ -1186,6 +1186,7 @@ def _extract_continuation_matrix_from_next_page(
             for c in r
             if c and c.strip()
         }
+        raw_hdr_words = set(re.findall(r"[a-záéíóúüñ0-9ªº]+", raw_hdr_blob))
         max_col_x1 = col_x_bounds[-1][1]
         zone_lines = [
             item
@@ -1193,7 +1194,7 @@ def _extract_continuation_matrix_from_next_page(
             if item[0] >= cont_y0 - 2.0
             and item[0] <= page_height - 40.0
             and item[2] <= max_col_x1 + 15.0
-            and not _BULLETIN_HEADER_NOISE.match(item[4])
+            and not is_bulletin_noise_line(item[4], include_standalone_territory_banners=True)
         ]
         if not zone_lines:
             continue
@@ -1207,10 +1208,24 @@ def _extract_continuation_matrix_from_next_page(
                 re.match(r"^(?:[ÁA]REA\s+FUNCIONAL|GRUPO\s+PROFESIONAL)\b", norm_txt, re.IGNORECASE)
             )
             if in_header_zone and not is_section_banner:
+                line_words = re.findall(r"[a-záéíóúüñ0-9ªº]+", low_txt)
+                is_hdr_subphrase = bool(line_words) and any(
+                    w in raw_hdr_words for w in line_words
+                ) and all(
+                    w in raw_hdr_words or w in {"y", "o", "a", "de", "del", "la", "las", "los", "el", "en", "secc"}
+                    for w in line_words
+                )
+                is_hdr_ordinal_frag = lx0 >= col_x_bounds[0][1] - 4.0 and bool(
+                    re.fullmatch(
+                        r"(?:secc\.?\s*)?(?:y\s+)?\d+[ªº]?(?:\s*(?:,|y|a|[-–/])\s*\d*[ªº]?)*",
+                        low_txt,
+                    )
+                )
                 is_hdr_tok = (
                     low_txt in raw_hdr_cells
                     or (len(low_txt) >= 3 and low_txt in raw_hdr_blob)
-                    or low_txt in {"2ª y", "tabernas", "secc. 6º", "y 8", "3ª y 4ª", "1ª y 2ª"}
+                    or is_hdr_subphrase
+                    or is_hdr_ordinal_frag
                 )
                 if is_hdr_tok:
                     continue
@@ -1602,7 +1617,7 @@ def _extract_coordinate_table_stream_cpu(
                 ).strip()
                 if not txt:
                     continue
-                if _BULLETIN_HEADER_NOISE.match(txt) or (
+                if is_bulletin_noise_line(txt, include_standalone_territory_banners=True) or (
                     (y0 < 85.0 or y1 > ph - 45.0) and re.search(r"(?i)p[áa]gina|bop|número", txt)
                 ):
                     continue
@@ -1617,7 +1632,7 @@ def _extract_coordinate_table_stream_cpu(
                 seg for _, seg in sorted(rows_by_y[y_key], key=lambda item: item[0])
             )
             joined = re.sub(r"\s{2,}", " ", joined).strip()
-            if not joined or _BULLETIN_HEADER_NOISE.match(joined):
+            if not joined or is_bulletin_noise_line(joined, include_standalone_territory_banners=True):
                 continue
             # Reensambla líneas partidas de Área Funcional (ej. '... Pista' + 'para Catering')
             if (

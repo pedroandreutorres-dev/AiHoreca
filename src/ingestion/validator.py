@@ -44,7 +44,7 @@ _LEVEL_TOKEN_RE = re.compile(r"^(?:[IVXLCDM]+(?:\s*-\s*[A-Z])?|\d{1,2})$")
 _LOWERCASE_HEADING_RE = re.compile(r"^(#{1,6})\s+([a-záéíóúüñ])")
 _LOWERCASE_ARTICLE_HEADING_RE = re.compile(r"^#{2,4}\s+art[íi]culo\b")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?:\s*:?-{2,}:?\s*\|?)?\s*$")
-_YEAR_TOKEN_RE = re.compile(r"\b(202[3-9])\b(?!,\d)")
+_YEAR_TOKEN_RE = re.compile(r"\b(20[2-9]\d)\b(?!,\d)")
 
 
 def _load_manifest(cache_path: Path) -> dict[str, DocumentManifestEntry]:

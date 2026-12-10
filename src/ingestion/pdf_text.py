@@ -8,136 +8,9 @@ from typing import Optional
 
 import pymupdf
 
-_BULLETIN_HEADER_NOISE = re.compile(
-    r"(?i)^(?:"
-    r"bolet[íi]n\s+oficial\s+(?:d[ae]l?\b|provincia\s+de\b)|"
-    r"b\.?\s*o\.?\s*p\.?(?:\s+d[ae]\b|\s+n[úu]m\.?\b)|"
-    r"bop(?:\|[a-záéíóúñ]+)?$|"
-    r"d[ei]putaci[óo]n\s+provincial\s+de\b|"
-    r"csv:\s*[a-z0-9-]+$|"
-    r"c[óo]d(?:igo)?\.?\s*validaci[óo]n\s*:|"
-    r"id\s+documento\s*:|"
-    r"verificar(?:ci[óo]n)?:\s*https?://|"
-    r"verificaci[óo]n(?:\s+c[óo]digo)?:\s*https?://|"
-    r"documento\s+firmado\s+electr[óo]nicamente\.?\s+(?:verificable\s+en|desde\s+la\s+plataforma)\b|"
-    r"butllet[íi]\s+oficial\s+de|"
-    r"edita\s+excma\.?\s+diputaci[óo]n?\s+provincial|"
-    r"b\.?\s*o\.?\s*c\.?\s*m\.?(?:\s+n[úu]m)?|"
-    r"bocm-\d+|"
-    r"diari\s+oficial\s+de\s+la\s+generalitat|"
-    r"cve-dogc-|cve:\s*[a-z0-9-]+|issn\s+\d|"
-    r"centro\s+de\s+ediciones\s+de\s+la\s+diputaci[óo]n|"
-    r"https?://\S+|www\.\S+|e-mail:\s*\S+|tel[ée]fonos?:\s*\d|"
-    r"p[áa]g(?:ina)?\.?\s*\d+(?:\s*(?:de|/)\s*(?:un\s+total\s+de\s+)?\d+)?|"
-    r"fasc[íi]culo\s+\d+|"
-    r"n[º°o]\.?\s*\d+\s+de\s+\d{1,2}/\d{2}/\d{4}|"
-    r"n[º°o]\.?\s*\d+\s*[-•]\s*(?:lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)\b|"
-    r"n[úu.]?m?\.?[º°o]?\s*\d+\s*(?:[·\-–—•|]\s*)(?:lunes|luns|martes|mi[ée]rcoles|m[ée]rcores|jueves|xoves|viernes|venres|s[áa]bado|domingo)\b|"
-    r"anuncio\s+publicado\s+en:\s*num\s+bop\b|"
-    r"b\.?\s*o\.?\s*p\.?(?:\s+lugo)$|"
-    r"\[?n[úu]m(?:ero)?\.?\s*\d+\]?(?:\s*[-•]?\s*p[áa]gina\s*\d+)?$|"
-    r"n[úu]m\.?\s*\d+\s+de\s+\d{1,2}-[ivx]+-\d{4}|"
-    r"c[óo]d\.?\s*20[12]\d-\d{4,6}\b|"
-    r"n[úu]m(?:ero)?\.?\s*\d+\s*[-•]?\s*p[áa]gina\s*\d+|"
-    r"n[úu]mero\s+de\s+anuncio\b|"
-    r"\d{1,5}\s*/\s*20[12]\d$|"
-    r"20[12]\d/\d{3,6}$|"
-    r"\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro)\s+de\s+\d{4}$|"
-    r"d\.?\s*l\.?\s*:?\s*[a-z]{1,3}\.?[\s-]*\d+|"
-    r"20[12]\d-\d{5}$|"
-    r"\d{1,3}/\d{1,3}$|"
-    r"(?:lunes|luns|martes|mi[ée]rcoles|m[ée]rcores|jueves|xoves|viernes|venres|s[áa]bado|domingo),?\s+\d+\s+(?:de\s+)?\w+\s+de\s+\d{4}|"
-    r"(?:e?k\\?cv\s+gao-[a-z0-9-]+)|"
-    r"gipuzkoako\s+aldizkari\s+ofiziala|"
-    r"n[úu]mero\s*\|\s*zenbakia\b|"
-    r"www\.gipuzkoa\.eus\b|"
-    r"lg\.?:?\s*s\.?s\.?\s*\d+|"
-    r"eusko\s+jaurlaritza|"
-    r"edita:\s*deputaci[oó]n\s+de\s+pontevedra\b|"
-    r"boppo$|"
-    r"n[úu]m\.?$|"
-    r"pode\s+verificar\s+a\s+integridade\s+deste\s+documento\b|"
-    r"c[óo]digo\s+seguro\s+de\s+verificaci[óo]n\s*:|"
-    r"boc\.cantabria\.es\b|"
-    r"cve-20[12]\d-\d{3,6}\b|"
-    r"bopz$|"
-    r"bon\s+\d+,\s*de\b|"
-    r"bolet[íi]n\s+oficial$|"
-    r"de\s+la\s+provincia$|"
-    r"de\s+c[óo]rdoba$|"
-    r"n[º°o]\.?\s*\d+\s+p\.\s*\d+$|"
-    r"c[óo]digo\s+seguro\s+de\s+verificaci[óo]n(?:\s*\([^)]+\))?\s*:|"
-    r"fecha\s+firma\s*:|"
-    r"fi[r]?ma\s+autom[áa]tica$|"
-    r"[0-9a-f]{16,24}$|"
-    r"(?:[0-9a-f]{4}\s+){4}[0-9a-f]{4}$|"
-    r"\d{2}-\d{2}-20[12]\d\s+\d{2}:\d{2}:\d{2}$|"
-    r"este\s+documento\s+es\s+una\s+copia\s+electr[óo]nica\s+de\s+un\s+documento\s+original\s+digitalizado\.?$|"
-    r"powered\s+by\s+tcpdf\b|"
-    r"hay\s+varias\s+firmas\s+ilegibles\.?$|"
-    r"firmado\s+de\s+conformidad\s+con\s+el\s+art\.\s*\d+\s+del\s+reglamento\b|"
-    r"documento\s+firmado\s+electr[óo]nicamente\.?\s+verificable\s+en\b|"
-    r"_{10,}$|"
-    r"n[úu]m\.?\s*\d+$|"
-    r"n\.?[º°o]\.?\s*\d+$|"
-    r"n[úu]m(?:ero)?\.?\s*20[12]\d/\d+$|"
-    r"n[º°o]\.?\s*i\.?-\d+$|"
-    r"c\.?v\.?e\.?:\s*bop|"
-    r"[–—-]\s*\d+\s*[–—-]$|"
-    r"e$|"
-    r"burgos$|"
-    r"salamanca$|"
-    r"diputaci[óo]n\s+de\s+burgos$|"
-    r"bolet[íi]n\s+oficial\s+de\s+la\s+provincia\s+de\s+salamanca$|"
-    r"bops$|"
-    r"bop[a-z]*@\S+$|"
-    r"r-20[12]\d{5,7}$|"
-    r"bopso-\d+(?:-\d+)?$|"
-    r"administraci[óo]n:\s*excma\.\s*diputaci[óo]n\s+provincial\b|"
-    r"provincia\s+de\s+toledo$|"
-    r"c[óo]digo\s+de\s+verificaci[óo]n:\s*20\d{2}\.\d+$|"
-    r"puede\s+realizar\s+la\s+verificaci[óo]n\s+del\s+documento\s+en\b|"
-    r"firmado\s+electr[óo]nicamente\.?\s+puede\s+consultar\s+su\s+autenticidad\b|"
-    r"c[óo]digo\s+de\s+verificaci[óo]n\s+electr[óo]nica\b|"
-    r"s\s+e\s+d\s+e\s+e\s+l\s+e\s+c\s+t\s+r\s+[óo]\s+n\s+i\s+c\s+a\b|"
-    r"b\s+o\s+p$|"
-    r"ciudad\s+real$|"
-    r"documento\s+firmado\s+electr[óo]nicamente\s+en\s+el\s+marco\s+de\s+la\s+normativa\s+vigente\.|"
-    r"reflejado\s+al\s+margen\s+en\s+la\s+sede\s+electr[óo]nica\s+corporativa\s+expresada\.?$|"
-    r"documento\s+firmado\s+electr[óo]nicamente\.\s*c[óo]digo\s+seguro\s+de\s+verificaci[óo]n:|"
-    r"firmado\s+por\s+.*\s+el\s+\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2}$|"
-    r"el\s+documento\s+consta\s+de\s+\d+\s+p[áa]gina/s\.\s*p[áa]gina\s+\d+\s+de\s+\d+$|"
-    r"anuncio\s+n[úu]mero\s+\d+$|"
-    r"b\s+o\s+l\s+e\s+t\s+i\s+n\s+o\s+f\s+i\s+c\s+i\s+a\s+l\s+d\s+e\s+l\s+a\s+p\s+r\s+o\s+v\s+i\s+n\s+c\s+i\s+a\s+d\s+e\s+c\s+u\s+e\s+n\s+c\s+a$|"
-    r"n[úu]m\.?\s*\d+\s+.*?\bp[áa]g\.?\s*\d+$|"
-    r"b\.?\s*o\.?\s*p\.?\s+de\s+guadalajara,?\s+n\.?[º°o]\.?\s*\d+\s+fecha:|"
-    r"bolet[íi]n\s+oficial\s+de\s+la\s+provincia\s+de\s+guadalajara$|"
-    r"diario\s+oficial\s+de\s+extremadura$|"
-    r"sede\s+electr[óo]nica:\s*https://boletin\.dguadalajara\.es\b|"
-    r"cod\.?\s*verificaci[óo]n:\s*[0-9a-f]{24,64}$|"
-    r"este\s+documento\s+se\s+ha\s+almacenado\s+en\s+el\s+repositorio\s+de\s+documentos\s+electr[óo]nicos\b|"
-    r"bolet[íi]n\s+oficial\s+de\s+la\s+rioja\b|"
-    r"iii\.\d{3,5}$|"
-    r"\d{15}$|"
-    r"bocce\s+n[º°o]\.?\s*\d[\d.]*$|"
-    r"bolet[íi]n\s+oficial\s+de\s+la\s+ciudad\s+de\s+ceuta\b|"
-    r"bome\s+n[úu]mero\s+\d+|"
-    r"melilla,\s+(?:lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)\b|"
-    r"(?:bolet[íi]n|art[íi]culo|p[áa]gina):\s*bome-[a-z]-\d+-\d+|"
-    r"cve\s+verificable\s+en\s+https?://|"
-    r"c\s+o\s+n\s+s\s+e\s+l\s+l\b|"
-    r"bopv-\d+/\d+$|"
-    r"p[áa]g\.?$|"
-    r"\d{1,2}-\d{1,2}-20[12]\d$|"
-    r"cve:\s*bob-[a-z0-9()-]+|"
-    r"bolet[íi]n\s+oficial\s+de\s+bizkaia\b|"
-    r"bob$|"
-    r"n[úu]m\.?\s*\d+\s+p[áa]g\.?\s*\d+$|"
-    r"npe:\s*a-\d+-\d+|"
-    r"d\.l\.\s*mu-\d+/\d+.*$|"
-    r"bop$|"
-    r"\d{1,2}\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro)\s+\d{4}$"
-    r").*$"
+from src.domain.text_cleaning import (
+    BULLETIN_NOISE_RE as _BULLETIN_HEADER_NOISE,
+    is_bulletin_noise_line,
 )
 
 
@@ -317,7 +190,7 @@ def _format_plain_page_to_markdown(page_text: str) -> str:
                         and len(nxt2) <= 60
                         and nxt2 == nxt2.upper()
                         and any(ch.isalpha() for ch in nxt2)
-                        and not _BULLETIN_HEADER_NOISE.match(nxt2)
+                        and not is_bulletin_noise_line(nxt2, include_standalone_territory_banners=True)
                         and not re.match(
                             r"(?i)^(?:art[íi]culo|artigo|article|cap[íi]tulo|t[íi]tulo|anexo|disposici[óo]n)\b",
                             nxt2,
@@ -338,7 +211,7 @@ def _format_plain_page_to_markdown(page_text: str) -> str:
         if not stripped:
             cleaned_lines.append("")
             continue
-        if _BULLETIN_HEADER_NOISE.match(stripped):
+        if is_bulletin_noise_line(stripped, include_standalone_territory_banners=True):
             continue
         if re.fullmatch(r"\d{1,5}", stripped):
             continue
@@ -382,7 +255,7 @@ def _format_plain_page_to_markdown(page_text: str) -> str:
         elif (
             stripped == stripped.upper()
             and re.match(
-                r"^(?:T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\.?\b[^\n]*|TABLAS?\s+SALARIAL(?:ES)?\s+20[23]\d\b[^\n]*|SALARIO\s+BASE\s+(?:MENSUAL|MANSUAL|ANUAL)\s+20[23]\d\b[^\n]*|HORAS?\s+EXTRAS?\s+20[23]\d\b[^\n]*|INCREMENTO\s+20[23]\d\b[^\n]*)$",
+                r"^(?:T[ÁA]BOAS?\s+SALARIA(?:IS|LES)\.?\b[^\n]*|TABLAS?\s+SALARIAL(?:ES)?\s+20[2-9]\d\b[^\n]*|SALARIO\s+BASE\s+(?:MENSUAL|ANUAL)\s+20[2-9]\d\b[^\n]*|HORAS?\s+EXTRAS?\s+20[2-9]\d\b[^\n]*|INCREMENTO\s+20[2-9]\d\b[^\n]*)$",
                 stripped,
             )
         ):
@@ -391,7 +264,7 @@ def _format_plain_page_to_markdown(page_text: str) -> str:
             len(stripped) <= 90
             and not stripped.endswith(".")
             and re.match(
-                r"^(?:Tabla(?:s)?\s+salarial(?:es)?|TABLA(?:S)?\s+SALARIAL(?:ES)?|T[áa]boa(?:s)?\s+salarial(?:is|es)?|T[ÁA]BOA(?:S)?\s+SALARIA(?:IS|LES)?)\b[^\n]*\b20[23]\d\b[^\n]*$",
+                r"^(?:Tabla(?:s)?\s+salarial(?:es)?|TABLA(?:S)?\s+SALARIAL(?:ES)?|T[áa]boa(?:s)?\s+salarial(?:is|es)?|T[ÁA]BOA(?:S)?\s+SALARIA(?:IS|LES)?)\b[^\n]*\b20[2-9]\d\b[^\n]*$",
                 stripped,
             )
         ):
@@ -399,7 +272,7 @@ def _format_plain_page_to_markdown(page_text: str) -> str:
         elif (
             len(stripped) <= 95
             and re.match(
-                r"^(?:\d+\.-?\s+(?:Descripci[óo]n\s+de\s+establecimientos|Niveles\s+y\s+salario\s+base|Categor[íi]as\s+y\s+niveles|Actualizaci[óo]n\s+(?:de\s+)?tablas?\s+(?:salarial(?:es)?|nocturnidad)|Actualizaci[óo]n\s+tabla\s+nocturnidad)|Pluses\s+para\s+los\s+a[ñn]os\s+20[23]\d)\b[^\n]*$",
+                r"^(?:\d+\.-?\s+(?:Descripci[óo]n|Niveles|Categor[íi]as|Actualizaci[óo]n|Tablas?|Pluses|Retribuciones|Complementos|Salarios?)\b[^\n]*|(?:Pluses|Complementos|Retribuciones)\s+(?:para\s+(?:los\s+)?a[ñn]os?\s+)?20[2-9]\d\b[^\n]*)$",
                 stripped,
                 flags=re.IGNORECASE,
             )
@@ -483,7 +356,7 @@ def _extract_bilingual_right_es_page_text(
             for ln in raw_lines:
                 lx0, ly0, lx1, ly1 = [float(v) for v in ln["bbox"]]
                 ltxt = _normalize_unicode_spaces("".join(sp.get("text", "") for sp in ln.get("spans", []))).strip()
-                if not ltxt or _BULLETIN_HEADER_NOISE.match(ltxt):
+                if not ltxt or is_bulletin_noise_line(ltxt, include_standalone_territory_banners=True):
                     continue
                 if lx1 <= mid_x - 5.0:
                     left_lines.append((ly0, lx0, ltxt))
@@ -511,7 +384,7 @@ def _extract_bilingual_right_es_page_text(
             ltxt = _normalize_unicode_spaces("".join(sp.get("text", "") for sp in ln.get("spans", []))).strip()
             if not ltxt:
                 continue
-            if _BULLETIN_HEADER_NOISE.match(ltxt):
+            if is_bulletin_noise_line(ltxt, include_standalone_territory_banners=True):
                 continue
             if re.fullmatch(r"\d{1,5}", ltxt) and (
                 ly0 <= 60.0 or ly0 >= page_height - 55.0 or len(raw_lines) == 1

@@ -1321,11 +1321,11 @@
       "catalunya"
     ]
   },
-  "catalunya_sibling_provinces": [
-    "barcelona",
-    "girona",
-    "tarragona"
-  ],
+  "official_norma_titles": {
+    "catalunya": "Convenio Colectivo Interprovincial de Hostelería y Turismo de Cataluña",
+    "madrid": "Convenio Colectivo de Hostelería y Actividades Turísticas de la Comunidad de Madrid",
+    "leon": "Convenio Colectivo Provincial de Hostelería y Turismo de León"
+  },
   "pretty_territory_labels": {
     "a_coruna": "A Coruña",
     "alava": "Álava",
