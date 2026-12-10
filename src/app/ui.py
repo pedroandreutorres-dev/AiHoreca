@@ -7,6 +7,7 @@ Ejecutar con:
 from __future__ import annotations
 
 import html
+import importlib
 from pathlib import Path
 import sys
 import time
@@ -19,13 +20,24 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import src.config as _cfg
+if not all(
+    hasattr(_cfg, name)
+    for name in (
+        "CONTACT_EMAIL",
+        "DEMO_MAX_TURNS_PER_SESSION",
+        "DEMO_MIN_SECONDS_BETWEEN_TURNS",
+        "SESSION_RETENTION_DAYS",
+    )
+):
+    _cfg = importlib.reload(_cfg)
+
 from src.app.service import AiHorecaEngineService, SessionSummary, TurnExecutionPayload
-from src.config import (
-    CONTACT_EMAIL,
-    DEMO_MAX_TURNS_PER_SESSION,
-    DEMO_MIN_SECONDS_BETWEEN_TURNS,
-    SESSION_RETENTION_DAYS,
-)
+
+CONTACT_EMAIL: str = getattr(_cfg, "CONTACT_EMAIL", "pedroandreutorres@gmail.com")
+DEMO_MAX_TURNS_PER_SESSION: int = int(getattr(_cfg, "DEMO_MAX_TURNS_PER_SESSION", 15))
+DEMO_MIN_SECONDS_BETWEEN_TURNS: float = float(getattr(_cfg, "DEMO_MIN_SECONDS_BETWEEN_TURNS", 4.0))
+SESSION_RETENTION_DAYS: int = int(getattr(_cfg, "SESSION_RETENTION_DAYS", 90))
 
 ASSISTANT_AVATAR_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
