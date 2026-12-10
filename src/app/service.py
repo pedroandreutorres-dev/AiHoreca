@@ -50,6 +50,11 @@ from src.retrieval.schemas import RetrievedDocument
 from src.retrieval.vector_store import AiHorecaVectorStore
 
 
+def _to_plain_dict(obj: Any) -> Any:
+    """Convierte instancias Pydantic (incluso tras recargas importlib) a dict plano compatible con validación."""
+    return obj.model_dump() if hasattr(obj, "model_dump") else obj
+
+
 class SessionSummary(BaseModel):
     """Resumen estructurado de una sesión almacenada en SQLite."""
 
@@ -200,6 +205,7 @@ class AiHorecaEngineService:
             ("src.app.telemetry_sync", ("HuggingFaceTelemetrySync",)),
             ("src.graph.workflow", ("build_aihoreca_graph", "run_legal_query", "stream_legal_query")),
             ("src.graph.nodes", ("_format_supported_territories_display", "get_indexed_territories")),
+            ("src.graph.state", ("build_turn_usage_summary",)),
             ("src.config", ("SESSION_RETENTION_DAYS",)),
         )
         for mod_name, attr_names in rebind_map:
@@ -333,7 +339,8 @@ class AiHorecaEngineService:
             "warnings": [],
         }
         raw_citas = state_out.get("citas_normativas") or []
-        raw_slots = state_out.get("session_slots") or self.memory_store.get_slots(session_id).model_dump()
+        raw_docs = state_out.get("retrieved_docs") or []
+        raw_slots = state_out.get("session_slots") or self.memory_store.get_slots(session_id)
 
         return TurnExecutionPayload(
             session_id=session_id,
@@ -352,15 +359,15 @@ class AiHorecaEngineService:
             area_funcional_aleh=state_out.get("area_funcional_aleh"),
             query_busqueda_hibrida=state_out.get("query_busqueda_hibrida", ""),
             jerarquia_normativa_aplicada=state_out.get("jerarquia_normativa_aplicada", ""),
-            citas_normativas=[LegalCitation.model_validate(c) for c in raw_citas],
+            citas_normativas=[LegalCitation.model_validate(_to_plain_dict(c)) for c in raw_citas],
             cifras_y_datos_criticos=state_out.get("cifras_y_datos_criticos") or [],
-            retrieved_docs=state_out.get("retrieved_docs") or [],
-            audit_report=AuditReport.model_validate(raw_audit),
-            updated_slots=SessionContextSlots.model_validate(raw_slots),
+            retrieved_docs=[RetrievedDocument.model_validate(_to_plain_dict(d)) for d in raw_docs],
+            audit_report=AuditReport.model_validate(_to_plain_dict(raw_audit)),
+            updated_slots=SessionContextSlots.model_validate(_to_plain_dict(raw_slots)),
             node_timings_ms=timings,
             total_latency_ms=total_ms,
             models_used=state_out.get("models_used") or {},
-            token_usage=build_turn_usage_summary(state_out),
+            token_usage=TurnUsageSummary.model_validate(_to_plain_dict(build_turn_usage_summary(state_out))),
             final_response=state_out.get("final_response", ""),
         )
 

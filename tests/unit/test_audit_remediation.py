@@ -1915,6 +1915,94 @@ class TestAuditRemediation(unittest.TestCase):
             )
         self.assertEqual(res.final_response, "OK legacy")
 
+    def test_service_turn_payload_survives_state_module_reload(self) -> None:
+        """Verifica que `TurnExecutionPayload` acepta instancias Pydantic de distinta generación tras hot-reload."""
+        import threading
+        from pydantic import BaseModel, Field
+
+        class ForeignUsage(BaseModel):
+            input_tokens: int = 12
+            output_tokens: int = 34
+            thoughts_tokens: int = 0
+            cached_tokens: int = 0
+            total_tokens: int = 46
+            llm_calls: int = 1
+            embedding_calls: int = 1
+            rerank_calls: int = 1
+            rerank_search_units: int = 1
+            failed_attempts: int = 0
+            quota_retries: int = 0
+            transient_retries: int = 0
+            steps: list[dict] = Field(default_factory=list)
+
+        class ForeignDoc(BaseModel):
+            chunk_id: str = "doc-1"
+            source_file: str = "aleh_vi_estatal.md"
+            norma_titulo: str = "VI ALEH"
+            capa_normativa: str = "aleh_estatal"
+            territorio: str = "estatal"
+            titulo_o_capitulo: str = "Cap. VIII"
+            articulo: str = "Art. 40"
+            tipo_contenido: str = "articulo"
+            text: str = "Robo o hurto en el ámbito de la empresa."
+            score: float = 0.9
+
+        svc = AiHorecaEngineService.__new__(AiHorecaEngineService)
+        svc._exec_lock = threading.Lock()
+        svc._db_lock = threading.Lock()
+        svc.vector_store = MagicMock()
+        svc.vector_store.is_cloud = True
+        svc.memory_store = MagicMock()
+        svc.memory_store.get_slots.return_value = SessionContextSlots()
+        svc.telemetry_sync = MagicMock()
+        svc.compiled_graph = MagicMock()
+        svc._last_retention_check = time.monotonic()
+
+        def _reloaded_stream(**kwargs):
+            yield (
+                "final_state",
+                {
+                    "effective_query": kwargs["query"],
+                    "intent": "HOSPITALITY_CORE",
+                    "route_decision": "parallel_retrieve",
+                    "final_response": "Art. 40 VI ALEH.",
+                    "retrieved_docs": [ForeignDoc()],
+                    "citas_normativas": [
+                        {
+                            "norma": "VI ALEH",
+                            "capa_normativa": "aleh_estatal",
+                            "articulo_o_tabla": "Art. 40",
+                            "extracto_clave": "Falta muy grave.",
+                        }
+                    ],
+                    "audit_report": {
+                        "passed": True,
+                        "has_explicit_citations": True,
+                        "verified_numbers": [],
+                        "unverified_numbers": [],
+                        "warnings": [],
+                    },
+                    "node_timings_ms": {"audit_output": 1.0},
+                    "models_used": {},
+                    "session_slots": SessionContextSlots().model_dump(),
+                },
+            )
+
+        with (
+            patch("src.app.service.stream_legal_query", side_effect=_reloaded_stream),
+            patch("src.app.service.build_turn_usage_summary", return_value=ForeignUsage()),
+        ):
+            payload = svc.process_chat_turn(
+                session_id="ses-reload",
+                query="robo en bar",
+                on_node_event=lambda _n, _u: None,
+            )
+
+        self.assertEqual(payload.final_response, "Art. 40 VI ALEH.")
+        self.assertEqual(payload.token_usage.total_tokens, 46)
+        self.assertEqual(len(payload.retrieved_docs), 1)
+        self.assertEqual(payload.retrieved_docs[0].chunk_id, "doc-1")
+
 
 if __name__ == "__main__":
     unittest.main()
