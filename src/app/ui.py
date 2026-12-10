@@ -32,7 +32,12 @@ if not all(
 ):
     _cfg = importlib.reload(_cfg)
 
-from src.app.service import AiHorecaEngineService, SessionSummary, TurnExecutionPayload
+import src.app.service as _svc_mod
+if not hasattr(_svc_mod.AiHorecaEngineService, "_rebind_reloaded_symbols"):
+    _svc_mod = importlib.reload(_svc_mod)
+AiHorecaEngineService = _svc_mod.AiHorecaEngineService
+SessionSummary = _svc_mod.SessionSummary
+TurnExecutionPayload = _svc_mod.TurnExecutionPayload
 
 CONTACT_EMAIL: str = getattr(_cfg, "CONTACT_EMAIL", "pedroandreutorres@gmail.com")
 DEMO_MAX_TURNS_PER_SESSION: int = int(getattr(_cfg, "DEMO_MAX_TURNS_PER_SESSION", 15))
@@ -902,6 +907,8 @@ def main() -> None:
                     err_label, err_msg = _format_user_friendly_turn_error(exc)
                     status.update(label=err_label, state="error", expanded=False)
                     st.warning(err_msg)
+                    if technical_mode:
+                        st.caption(f"Detalle técnico ({type(exc).__name__}): {str(exc)[:260]}")
                     return
 
                 st.session_state["demo_turns_used"] = int(st.session_state.get("demo_turns_used", 0)) + 1

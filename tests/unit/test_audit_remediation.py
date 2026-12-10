@@ -1866,6 +1866,55 @@ class TestAuditRemediation(unittest.TestCase):
                 )
         mock_sleep.assert_not_called()
 
+    def test_service_rebind_reloaded_symbols_and_hydrogen_fallback(self) -> None:
+        """Verifica inclusión de gemini-4-hydrogen, refresco de símbolos recargados y tolerancia sin _db_lock/db_lock."""
+        import threading
+        import src.app.service as svc_mod
+        import src.graph.workflow as wf_mod
+        from src.config import GEMINI_FALLBACK_MODELS
+
+        self.assertIn("gemini-4-hydrogen", GEMINI_FALLBACK_MODELS)
+
+        orig_stream = svc_mod.stream_legal_query
+        try:
+            svc_mod.stream_legal_query = lambda *a, **k: iter(())
+            AiHorecaEngineService._rebind_reloaded_symbols()
+            self.assertIs(svc_mod.stream_legal_query, wf_mod.stream_legal_query)
+        finally:
+            svc_mod.stream_legal_query = orig_stream
+
+        svc = AiHorecaEngineService.__new__(AiHorecaEngineService)
+        svc._exec_lock = threading.Lock()
+        svc.vector_store = MagicMock()
+        svc.vector_store.is_cloud = True
+        svc.memory_store = MagicMock()
+        svc.memory_store.get_slots.return_value = SessionContextSlots()
+        svc.telemetry_sync = MagicMock()
+        svc.compiled_graph = MagicMock()
+        svc._last_retention_check = time.monotonic()
+
+        def _legacy_stream(query, session_id=None, memory_store=None, compiled_graph=None):
+            yield (
+                "final_state",
+                {
+                    "effective_query": query,
+                    "intent": "HOSPITALITY_CORE",
+                    "route_decision": "parallel_retrieve",
+                    "final_response": "OK legacy",
+                    "node_timings_ms": {},
+                    "models_used": {},
+                    "session_slots": SessionContextSlots().model_dump(),
+                },
+            )
+
+        with patch("src.app.service.stream_legal_query", _legacy_stream):
+            res = svc.process_chat_turn(
+                session_id="ses-legacy",
+                query="consulta sin db_lock",
+                on_node_event=lambda _n, _u: None,
+            )
+        self.assertEqual(res.final_response, "OK legacy")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 import hashlib
 import importlib
+import inspect
 import json
 import sys
 import threading
@@ -181,12 +182,47 @@ class AiHorecaEngineService:
                             mod = sys.modules.get(mod_name)
                             if mod is not None:
                                 importlib.reload(mod)
+                        cls._rebind_reloaded_symbols()
                     cached_inst = cls()
                     setattr(sys, "_aihoreca_service_instance", cached_inst)
                     setattr(sys, "_aihoreca_service_version", ver)
                     cls._instance = cached_inst
                     cls._instance_version = ver
         return cached_inst
+
+    @staticmethod
+    def _rebind_reloaded_symbols() -> None:
+        """Refresca las referencias importadas a nivel de módulo tras `importlib.reload()`."""
+        g = globals()
+        rebind_map = (
+            ("src.retrieval.vector_store", ("AiHorecaVectorStore",)),
+            ("src.graph.memory", ("SessionMemoryStore",)),
+            ("src.app.telemetry_sync", ("HuggingFaceTelemetrySync",)),
+            ("src.graph.workflow", ("build_aihoreca_graph", "run_legal_query", "stream_legal_query")),
+            ("src.graph.nodes", ("_format_supported_territories_display", "get_indexed_territories")),
+            ("src.config", ("SESSION_RETENTION_DAYS",)),
+        )
+        for mod_name, attr_names in rebind_map:
+            mod = sys.modules.get(mod_name)
+            if mod is not None:
+                for attr in attr_names:
+                    if hasattr(mod, attr):
+                        g[attr] = getattr(mod, attr)
+
+    def _get_db_lock(self) -> threading.Lock:
+        """Devuelve `_db_lock` con respaldo sobre `_exec_lock` en instancias previas a recarga."""
+        db_lock = getattr(self, "_db_lock", None)
+        return db_lock if db_lock is not None else self._exec_lock
+
+    @staticmethod
+    def _accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+        try:
+            sig = inspect.signature(fn)
+            return kwarg_name in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            return False
 
     def close(self) -> None:
         """Cierra limpiamente la conexión de Qdrant local."""
@@ -222,7 +258,7 @@ class AiHorecaEngineService:
 
     def record_turn_feedback(self, session_id: str, turn_index: int, feedback: str) -> bool:
         """Registra la valoración 👍 ('OK') / 👎 ('KO') de un turno y encola sincronización remota."""
-        with self._db_lock:
+        with self._get_db_lock():
             updated = self.memory_store.update_turn_feedback(
                 session_id=session_id,
                 turn_index=turn_index,
@@ -234,7 +270,7 @@ class AiHorecaEngineService:
 
     def reset_or_delete_session(self, session_id: str) -> None:
         """Elimina una sesión y sus turnos asociados en SQLite y agenda regeneración asíncrona de logs."""
-        with self._db_lock:
+        with self._get_db_lock():
             self.memory_store.delete_session(session_id)
         self.telemetry_sync.trigger_async_sync()
 
@@ -251,17 +287,20 @@ class AiHorecaEngineService:
 
         # Qdrant Local usa bloqueo de fichero exclusivo (`portalocker`), pero Qdrant Cloud es concurrente:
         # serializar todo el grafo en Cloud provoca inanición global si un visitante o un rerun cancelado tarda.
+        db_lock = self._get_db_lock()
         lock_ctx = nullcontext() if self.vector_store.is_cloud else self._exec_lock
         with lock_ctx:
             if on_node_event is not None:
                 state_out = None
-                for event_type, payload in stream_legal_query(
-                    query=clean_query,
-                    session_id=session_id,
-                    memory_store=self.memory_store,
-                    compiled_graph=self.compiled_graph,
-                    db_lock=self._db_lock,
-                ):
+                stream_kwargs: dict[str, Any] = {
+                    "query": clean_query,
+                    "session_id": session_id,
+                    "memory_store": self.memory_store,
+                    "compiled_graph": self.compiled_graph,
+                }
+                if self._accepts_kwarg(stream_legal_query, "db_lock"):
+                    stream_kwargs["db_lock"] = db_lock
+                for event_type, payload in stream_legal_query(**stream_kwargs):
                     if event_type == "node_update":
                         on_node_event(payload["node"], payload.get("update") or {})
                     elif event_type == "final_state":
@@ -269,17 +308,19 @@ class AiHorecaEngineService:
                 if state_out is None:
                     raise RuntimeError("La ejecución en streaming finalizó sin estado resultante.")
             else:
-                state_out = run_legal_query(
-                    query=clean_query,
-                    session_id=session_id,
-                    memory_store=self.memory_store,
-                    compiled_graph=self.compiled_graph,
-                    db_lock=self._db_lock,
-                )
+                run_kwargs: dict[str, Any] = {
+                    "query": clean_query,
+                    "session_id": session_id,
+                    "memory_store": self.memory_store,
+                    "compiled_graph": self.compiled_graph,
+                }
+                if self._accepts_kwarg(run_legal_query, "db_lock"):
+                    run_kwargs["db_lock"] = db_lock
+                state_out = run_legal_query(**run_kwargs)
 
         # Disparar exportación local y sincronización remota asíncrona con debounce (0 ms en el camino crítico del chat)
         self.telemetry_sync.trigger_async_sync()
-        with self._db_lock:
+        with db_lock:
             self._apply_retention_policy_if_due()
 
         timings = state_out.get("node_timings_ms") or {}
