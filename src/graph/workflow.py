@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import logging
 from typing import Any, Iterator, Optional
@@ -116,18 +117,20 @@ def _prepare_initial_state(
     session_id: Optional[str] = None,
     memory_store: Optional[SessionMemoryStore] = None,
     conversation_history: Optional[list[dict[str, str]]] = None,
+    db_lock: Optional[Any] = None,
 ) -> tuple[Optional[SessionMemoryStore], str, LegalGraphState]:
     """Inicializa sesión SQLite, working memory slots e historial compacto para una ejecución del grafo."""
     store = memory_store or (SessionMemoryStore() if session_id else None)
 
     if store and session_id:
-        sid = store.ensure_session(session_id)
-        slots = store.get_slots(sid).model_dump()
-        history = (
-            conversation_history
-            if conversation_history is not None
-            else store.get_compact_history(sid, max_turns=4)
-        )
+        with (db_lock or nullcontext()):
+            sid = store.ensure_session(session_id)
+            slots = store.get_slots(sid).model_dump()
+            history = (
+                conversation_history
+                if conversation_history is not None
+                else store.get_compact_history(sid, max_turns=4)
+            )
     else:
         sid = session_id or "stateless-session"
         slots = {}
@@ -162,6 +165,7 @@ def stream_legal_query(
     memory_store: Optional[SessionMemoryStore] = None,
     conversation_history: Optional[list[dict[str, str]]] = None,
     compiled_graph=None,
+    db_lock: Optional[Any] = None,
 ) -> Iterator[tuple[str, Any]]:
     """Ejecuta el grafo en streaming (`updates` + `values`), emitiendo eventos nodo a nodo y el estado final persistido."""
     graph = compiled_graph or build_aihoreca_graph()
@@ -170,6 +174,7 @@ def stream_legal_query(
         session_id=session_id,
         memory_store=memory_store,
         conversation_history=conversation_history,
+        db_lock=db_lock,
     )
 
     final_state: Optional[LegalGraphState] = None
@@ -187,7 +192,8 @@ def stream_legal_query(
         final_state = graph.invoke(initial_state)
 
     if store and session_id:
-        updated_slots = store.save_turn_and_update_slots(sid, final_state)
+        with (db_lock or nullcontext()):
+            updated_slots = store.save_turn_and_update_slots(sid, final_state)
         final_state["session_slots"] = updated_slots.model_dump()
 
     yield ("final_state", final_state)
@@ -199,6 +205,7 @@ def run_legal_query(
     memory_store: Optional[SessionMemoryStore] = None,
     conversation_history: Optional[list[dict[str, str]]] = None,
     compiled_graph=None,
+    db_lock: Optional[Any] = None,
 ) -> LegalGraphState:
     """Ejecuta una consulta laboral a través del grafo agéntico con soporte de memoria persistente por `session_id`."""
     graph = compiled_graph or build_aihoreca_graph()
@@ -207,12 +214,14 @@ def run_legal_query(
         session_id=session_id,
         memory_store=memory_store,
         conversation_history=conversation_history,
+        db_lock=db_lock,
     )
 
     result_state: LegalGraphState = graph.invoke(initial_state)
 
     if store and session_id:
-        updated_slots = store.save_turn_and_update_slots(sid, result_state)
+        with (db_lock or nullcontext()):
+            updated_slots = store.save_turn_and_update_slots(sid, result_state)
         result_state["session_slots"] = updated_slots.model_dump()
 
     return result_state

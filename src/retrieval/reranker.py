@@ -85,17 +85,76 @@ def _deduplicate_candidates_with_territories(
     return unique_candidates, chunk_territories
 
 
+def _doc_fallback_rank_score(doc: RetrievedDocument) -> float:
+    """Devuelve la puntuación neuronal si existe o, en su defecto, el score RRF híbrido original."""
+    return float(doc.rerank_score) if doc.rerank_score is not None else float(doc.score or 0.0)
+
+
+def _pretrim_candidates_for_massive_rerank(
+    unique_candidates: list[RetrievedDocument],
+    chunk_territories: dict[str, set[str]],
+    norm_territorios: list[str],
+    needs_tables: bool,
+) -> list[RetrievedDocument]:
+    """Acota candidatos redundantes por territorio en comparativas masivas (>6) antes de Cohere sin perder cobertura."""
+    kept: list[RetrievedDocument] = []
+    seen_ids: set[str] = set()
+
+    state_count = 0
+    for doc in unique_candidates:
+        if doc.capa_normativa in ("estatuto_trabajadores", "aleh_estatal"):
+            if doc.chunk_id not in seen_ids:
+                kept.append(doc)
+                seen_ids.add(doc.chunk_id)
+                state_count += 1
+                if state_count >= 8:
+                    break
+
+    for terr_key in norm_territorios:
+        tbl_count = 0
+        art_count = 0
+        for doc in unique_candidates:
+            if doc.capa_normativa != "convenio_provincial":
+                continue
+            tagged = chunk_territories.get(doc.chunk_id, set())
+            if tagged:
+                belongs = terr_key in tagged
+            else:
+                doc_t = (doc.territorio or "").lower().strip()
+                parent_comm = get_parent_community(terr_key)
+                belongs = doc_t == terr_key or bool(parent_comm and doc_t == parent_comm)
+            if not belongs:
+                continue
+
+            if doc.tipo_contenido == "tabla_salarial":
+                if not needs_tables or tbl_count >= 3:
+                    continue
+                tbl_count += 1
+            else:
+                if art_count >= 3:
+                    continue
+                art_count += 1
+
+            if doc.chunk_id not in seen_ids:
+                kept.append(doc)
+                seen_ids.add(doc.chunk_id)
+            if (not needs_tables or tbl_count >= 3) and art_count >= 3:
+                break
+
+    return kept
+
+
 def _run_cohere_rerank(
     store: Any,
     unique_candidates: list[RetrievedDocument],
     effective_rerank_query: str,
     use_cohere_rerank: bool,
     usage_out: Optional[list[dict[str, Any]]],
+    cohere_batch_size: int = 100,
 ) -> list[RetrievedDocument]:
     if not store._will_use_cohere(use_cohere_rerank):
-        return sorted(unique_candidates, key=lambda d: d.rerank_score or 0.0, reverse=True)
+        return sorted(unique_candidates, key=_doc_fallback_rank_score, reverse=True)
 
-    cohere_batch_size = 80
     doc_batches = [
         unique_candidates[i : i + cohere_batch_size]
         for i in range(0, len(unique_candidates), cohere_batch_size)
@@ -103,7 +162,10 @@ def _run_cohere_rerank(
     reranked_all: list[RetrievedDocument] = []
     t_rerank = time.perf_counter()
     try:
-        co_client = cohere.ClientV2(api_key=os.getenv("COHERE_API_KEY", "").strip())
+        co_client = cohere.ClientV2(
+            api_key=os.getenv("COHERE_API_KEY", "").strip(),
+            timeout=15.0,
+        )
         for batch_idx, batch_docs in enumerate(doc_batches, start=1):
             t_batch = time.perf_counter()
             rerank_resp = co_client.rerank(
@@ -133,7 +195,7 @@ def _run_cohere_rerank(
                 doc = batch_docs[item.index].model_copy()
                 doc.rerank_score = float(item.relevance_score)
                 reranked_all.append(doc)
-        reranked_all.sort(key=lambda d: d.rerank_score or 0.0, reverse=True)
+        reranked_all.sort(key=_doc_fallback_rank_score, reverse=True)
         return reranked_all
     except Exception as exc:
         elapsed_rerank_ms = round((time.perf_counter() - t_rerank) * 1000, 1)
@@ -155,7 +217,9 @@ def _run_cohere_rerank(
             "Aviso: fallo o clave ausente en Cohere Rerank (%s). Usando ordenación RRF híbrida.",
             exc,
         )
-        return sorted(unique_candidates, key=lambda d: d.rerank_score or 0.0, reverse=True)
+        reranked_ids = {d.chunk_id for d in reranked_all}
+        combined = reranked_all + [d for d in unique_candidates if d.chunk_id not in reranked_ids]
+        return sorted(combined, key=_doc_fallback_rank_score, reverse=True)
 
 
 def _select_state_only_documents(
@@ -984,17 +1048,7 @@ def rerank_and_select_by_territory(
 
     unique_candidates, chunk_territories = _deduplicate_candidates_with_territories(candidates)
     effective_rerank_query = (rerank_query or query).strip()
-    reranked_candidates = _run_cohere_rerank(
-        store=store,
-        unique_candidates=unique_candidates,
-        effective_rerank_query=effective_rerank_query,
-        use_cohere_rerank=use_cohere_rerank,
-        usage_out=usage_out,
-    )
-
     norm_territorios = list(dict.fromkeys(t.lower().strip() for t in territorios if t and t.strip()))
-    if not norm_territorios:
-        return _select_state_only_documents(reranked_candidates, final_top_k)
 
     clean_intent_q = store._clean_intent_query(query, effective_rerank_query, role_context=role_context)
     explicit_years = [2000 + int(m.group(1)) for m in re.finditer(r"\b2\.?0([2-9]\d)\b", clean_intent_q)]
@@ -1023,7 +1077,29 @@ def rerank_and_select_by_territory(
         norm_territorios=norm_territorios,
         final_top_k=final_top_k,
         needs_tables=needs_tables,
+    ) if norm_territorios else (False, 0, final_top_k)
+
+    candidates_for_rerank = unique_candidates
+    if is_massive_comp and store._will_use_cohere(use_cohere_rerank):
+        candidates_for_rerank = _pretrim_candidates_for_massive_rerank(
+            unique_candidates=unique_candidates,
+            chunk_territories=chunk_territories,
+            norm_territorios=norm_territorios,
+            needs_tables=needs_tables,
+        )
+
+    reranked_candidates = _run_cohere_rerank(
+        store=store,
+        unique_candidates=candidates_for_rerank,
+        effective_rerank_query=effective_rerank_query,
+        use_cohere_rerank=use_cohere_rerank,
+        usage_out=usage_out,
+        cohere_batch_size=250 if is_massive_comp else 100,
     )
+
+    if not norm_territorios:
+        return _select_state_only_documents(reranked_candidates, final_top_k)
+
     if len(norm_territorios) == 1 and len(reranked_candidates) <= total_budget:
         if not needs_tables:
             return [d for d in reranked_candidates if d.tipo_contenido != "tabla_salarial"][:total_budget]
@@ -1068,5 +1144,5 @@ def rerank_and_select_by_territory(
         ctx.active_budget = total_budget
 
     _select_state_quota_and_fill(ctx, norm_territorios)
-    ctx.selected.sort(key=lambda d: d.rerank_score or 0.0, reverse=True)
+    ctx.selected.sort(key=_doc_fallback_rank_score, reverse=True)
     return ctx.selected

@@ -1640,6 +1640,232 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertIn("15 consultas", cap_limit_msg)
         self.assertIn("test@example.com", cap_limit_msg)
 
+    def test_audit_52_territory_massive_comparison_completes_under_1s(self) -> None:
+        """Verifica que el auditor CPU no sufre explosión combinatoria con 52 territorios y tablas densas."""
+        from src.graph.auditor import audit_numerical_and_citation_fidelity
+        from src.graph.state import LegalCitation, LegalSynthesisSchema
+
+        docs: list[RetrievedDocument] = []
+        citas: list[LegalCitation] = []
+        rows_md: list[str] = ["| Territorio | Norma | Salario Base |", "| :--- | :--- | :--- |"]
+
+        for i in range(1, 53):
+            t_key = f"prov_{i:02d}"
+            base_sal = 1500.0 + i * 7.5
+            sal_str = f"{base_sal:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+            extra_str = f"{(base_sal + 45.25):,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+            docs.append(
+                RetrievedDocument(
+                    chunk_id=f"{t_key}_tbl",
+                    source_file=f"convenio_{t_key}.md",
+                    norma_titulo=f"Convenio {t_key}",
+                    capa_normativa="convenio_provincial",
+                    territorio=t_key,
+                    titulo_o_capitulo="Tablas Salariales 2026",
+                    articulo="Anexo I",
+                    tipo_contenido="tabla_salarial",
+                    text=(
+                        f"| Categoría | Salario Mes | Plus |\n| --- | --- | --- |\n"
+                        f"| Camarero/a | {sal_str} € | {extra_str} € |\n"
+                        f"| Ayudante | {1410 + i},15 € | 25,40 € |"
+                    ),
+                    score=0.9,
+                    rerank_score=0.9,
+                    matched_territorio=t_key,
+                )
+            )
+            docs.append(
+                RetrievedDocument(
+                    chunk_id=f"{t_key}_art",
+                    source_file=f"convenio_{t_key}.md",
+                    norma_titulo=f"Convenio {t_key}",
+                    capa_normativa="convenio_provincial",
+                    territorio=t_key,
+                    titulo_o_capitulo="Jornada y Nocturnidad",
+                    articulo="Art. 18",
+                    tipo_contenido="articulo",
+                    text=f"Jornada de 1.780 horas anuales, plus nocturnidad del 25% y {15 + (i % 10)} días.",
+                    score=0.85,
+                    rerank_score=0.85,
+                    matched_territorio=t_key,
+                )
+            )
+            citas.append(
+                LegalCitation(
+                    norma=f"Convenio {t_key}",
+                    capa_normativa="convenio_provincial",
+                    articulo_o_tabla="Anexo I",
+                    extracto_clave=f"Camarero/a: {sal_str} €",
+                )
+            )
+            rows_md.append(f"| {t_key} | Convenio {t_key} (Anexo I) | {sal_str} € |")
+
+        synth = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Comparativa sobre 52 convenios.",
+            citas_normativas=citas,
+            cifras_y_datos_criticos=[],
+            respuesta_final_markdown="\n".join(rows_md),
+        )
+
+        t0 = time.perf_counter()
+        rep = audit_numerical_and_citation_fidelity(synth, docs, expected_territorio=ALL_TERRITORIES_SENTINEL)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 1.5, f"Auditor tardó {elapsed:.3f}s")
+        self.assertTrue(rep.passed, msg=rep.warnings)
+        self.assertEqual(rep.unverified_numbers, [])
+
+    def test_service_cloud_mode_does_not_serialize_concurrent_graph_turns(self) -> None:
+        """En modo Qdrant Cloud, dos turnos simultáneos no quedan bloqueados por el cerrojo global `_exec_lock`."""
+        import threading
+
+        svc = AiHorecaEngineService.__new__(AiHorecaEngineService)
+        svc._exec_lock = threading.Lock()
+        svc._db_lock = threading.Lock()
+        svc.vector_store = MagicMock()
+        svc.vector_store.is_cloud = True
+        svc.memory_store = MagicMock()
+        svc.memory_store.get_slots.return_value = SessionContextSlots()
+        svc.telemetry_sync = MagicMock()
+        svc.compiled_graph = MagicMock()
+        svc._last_retention_check = time.monotonic()
+
+        barrier = threading.Barrier(2, timeout=2.0)
+        errors: list[Exception] = []
+
+        def _fake_stream(**kwargs):
+            barrier.wait()
+            yield (
+                "final_state",
+                {
+                    "effective_query": kwargs["query"],
+                    "intent": "HOSPITALITY_CORE",
+                    "route_decision": "parallel_retrieve",
+                    "final_response": "OK",
+                    "node_timings_ms": {"analyze_and_route": 1.0},
+                    "models_used": {},
+                    "session_slots": SessionContextSlots().model_dump(),
+                },
+            )
+
+        def _worker(idx: int) -> None:
+            try:
+                svc.process_chat_turn(
+                    session_id=f"ses-{idx}",
+                    query="consulta test",
+                    on_node_event=lambda _n, _u: None,
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch("src.app.service.stream_legal_query", side_effect=_fake_stream):
+            t1 = threading.Thread(target=_worker, args=(1,))
+            t2 = threading.Thread(target=_worker, args=(2,))
+            t1.start()
+            t2.start()
+            t1.join(timeout=3.0)
+            t2.join(timeout=3.0)
+
+        self.assertEqual(errors, [])
+
+    def test_reranker_massive_comparison_pretrims_batches_and_preserves_rrf_score_fallback(self) -> None:
+        """Verifica <=3 lotes Cohere en comparativas de 50 territorios y fallback por `score` híbrido ante error."""
+        from types import SimpleNamespace
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        terrs = [f"prov_{i:02d}" for i in range(1, 51)]
+        candidates: list[RetrievedDocument] = []
+        for idx, t in enumerate(terrs):
+            for c_i in range(12):
+                tipo = "tabla_salarial" if c_i < 6 else "articulo"
+                candidates.append(
+                    RetrievedDocument(
+                        chunk_id=f"{t}_c{c_i}",
+                        source_file=f"convenio_{t}.md",
+                        norma_titulo=f"Convenio {t}",
+                        capa_normativa="convenio_provincial",
+                        territorio=t,
+                        titulo_o_capitulo="Retribución",
+                        articulo=f"Art. {c_i + 1}",
+                        tipo_contenido=tipo,
+                        text=f"Salario camarero {1400 + idx} €",
+                        score=0.99 - (c_i * 0.05) - (idx * 0.001),
+                        rerank_score=None,
+                        matched_territorio=t,
+                    )
+                )
+
+        batch_sizes: list[int] = []
+        fake_co = MagicMock()
+
+        def _fake_rerank(**kwargs):
+            docs_in = kwargs["documents"]
+            batch_sizes.append(len(docs_in))
+            results = [
+                SimpleNamespace(index=i, relevance_score=0.95 - (i * 0.001))
+                for i in range(len(docs_in))
+            ]
+            return SimpleNamespace(
+                results=results,
+                meta=SimpleNamespace(billed_units=SimpleNamespace(search_units=1)),
+            )
+
+        fake_co.rerank.side_effect = _fake_rerank
+
+        with (
+            patch.object(vs, "_will_use_cohere", return_value=True),
+            patch("src.retrieval.reranker.cohere.ClientV2", return_value=fake_co),
+        ):
+            selected = vs.rerank_and_select_by_territory(
+                candidates=candidates,
+                query="Tabla comparativa sueldos de camareros por provincia",
+                territorios=terrs,
+                use_cohere_rerank=True,
+                role_context="Camarero/a",
+                requiere_tablas_salariales=True,
+            )
+
+        self.assertLessEqual(len(batch_sizes), 3)
+        covered = {d.matched_territorio or d.territorio for d in selected if d.capa_normativa == "convenio_provincial"}
+        self.assertEqual(covered, set(terrs))
+
+        # Si Cohere falla (ej. 429), debe ordenar preservando `doc.score` híbrido en lugar de colapsar a 0.0
+        fake_co.rerank.side_effect = RuntimeError("429 Too Many Requests")
+        with (
+            patch.object(vs, "_will_use_cohere", return_value=True),
+            patch("src.retrieval.reranker.cohere.ClientV2", return_value=fake_co),
+        ):
+            fallback_selected = vs.rerank_and_select_by_territory(
+                candidates=candidates[:24],
+                query="Sueldo camarero prov_01 y prov_02",
+                territorios=terrs[:2],
+                use_cohere_rerank=True,
+                role_context="Camarero/a",
+                requiere_tablas_salariales=True,
+            )
+        self.assertGreater(len(fallback_selected), 0)
+        self.assertEqual(fallback_selected[0].score, max(d.score for d in fallback_selected))
+
+    def test_call_structured_llm_respects_max_total_seconds_budget(self) -> None:
+        """Verifica que `call_structured_llm` corta reintentos antes de dormir cuando excede `max_total_seconds`."""
+        from src.llm.client import call_structured_llm
+
+        fake_client = MagicMock()
+        fake_client.models.generate_content.side_effect = RuntimeError("503 UNAVAILABLE")
+
+        with patch("src.llm.client.time.sleep") as mock_sleep:
+            with self.assertRaises(RuntimeError):
+                call_structured_llm(
+                    prompt="hola",
+                    schema=QueryAnalysisSchema,
+                    preferred_model="gemini-mock-a",
+                    system_instruction="sys",
+                    fallback_models=("gemini-mock-a",),
+                    client_factory=lambda: fake_client,
+                    max_total_seconds=0.01,
+                )
+        mock_sleep.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

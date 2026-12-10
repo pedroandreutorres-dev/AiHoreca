@@ -864,7 +864,26 @@ def main() -> None:
         with st.chat_message("assistant", avatar=ASSISTANT_AVATAR_SVG):
             status_title = "Analizando consulta laboral..." if technical_mode else "Consultando normativa aplicable..."
             with st.status(status_title, expanded=True) as status:
+                terr_progress: dict[str, Any] = {"total": 0, "done": 0, "slot": None}
+
                 def _on_node_update(node_name: str, update: dict[str, Any]) -> None:
+                    if node_name == "analyze_and_route":
+                        terr_progress["total"] = len(update.get("territorios_normalizados") or [])
+                    if node_name == "retrieve_territory" and terr_progress["total"] > 6:
+                        terr_progress["done"] += 1
+                        done = terr_progress["done"]
+                        total = terr_progress["total"]
+                        status.update(
+                            label=f"Recuperando convenios ({done}/{total})...",
+                            state="running",
+                        )
+                        if terr_progress["slot"] is None:
+                            terr_progress["slot"] = st.empty()
+                        terr_progress["slot"].markdown(
+                            f"- Convenios provinciales recuperados: **{done}/{total}**"
+                        )
+                        return
+
                     label, detail = _format_stream_node_event(
                         node_name,
                         update,

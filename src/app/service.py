@@ -7,6 +7,7 @@ un cerrojo de concurrencia (`threading.Lock`) para entornos web (Streamlit/FastA
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import importlib
 import json
@@ -103,6 +104,7 @@ class AiHorecaEngineService:
 
     def __init__(self) -> None:
         self._exec_lock = threading.Lock()
+        self._db_lock = threading.Lock()
         self.vector_store = AiHorecaVectorStore()
         self.memory_store = SessionMemoryStore()
         self.telemetry_sync = HuggingFaceTelemetrySync(db_path=self.memory_store.db_path)
@@ -220,7 +222,7 @@ class AiHorecaEngineService:
 
     def record_turn_feedback(self, session_id: str, turn_index: int, feedback: str) -> bool:
         """Registra la valoración 👍 ('OK') / 👎 ('KO') de un turno y encola sincronización remota."""
-        with self._exec_lock:
+        with self._db_lock:
             updated = self.memory_store.update_turn_feedback(
                 session_id=session_id,
                 turn_index=turn_index,
@@ -232,7 +234,7 @@ class AiHorecaEngineService:
 
     def reset_or_delete_session(self, session_id: str) -> None:
         """Elimina una sesión y sus turnos asociados en SQLite y agenda regeneración asíncrona de logs."""
-        with self._exec_lock:
+        with self._db_lock:
             self.memory_store.delete_session(session_id)
         self.telemetry_sync.trigger_async_sync()
 
@@ -247,7 +249,10 @@ class AiHorecaEngineService:
         if not clean_query:
             raise ValueError("La consulta del usuario no puede estar vacía.")
 
-        with self._exec_lock:
+        # Qdrant Local usa bloqueo de fichero exclusivo (`portalocker`), pero Qdrant Cloud es concurrente:
+        # serializar todo el grafo en Cloud provoca inanición global si un visitante o un rerun cancelado tarda.
+        lock_ctx = nullcontext() if self.vector_store.is_cloud else self._exec_lock
+        with lock_ctx:
             if on_node_event is not None:
                 state_out = None
                 for event_type, payload in stream_legal_query(
@@ -255,6 +260,7 @@ class AiHorecaEngineService:
                     session_id=session_id,
                     memory_store=self.memory_store,
                     compiled_graph=self.compiled_graph,
+                    db_lock=self._db_lock,
                 ):
                     if event_type == "node_update":
                         on_node_event(payload["node"], payload.get("update") or {})
@@ -268,11 +274,12 @@ class AiHorecaEngineService:
                     session_id=session_id,
                     memory_store=self.memory_store,
                     compiled_graph=self.compiled_graph,
+                    db_lock=self._db_lock,
                 )
 
         # Disparar exportación local y sincronización remota asíncrona con debounce (0 ms en el camino crítico del chat)
         self.telemetry_sync.trigger_async_sync()
-        with self._exec_lock:
+        with self._db_lock:
             self._apply_retention_policy_if_due()
 
         timings = state_out.get("node_timings_ms") or {}

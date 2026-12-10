@@ -206,7 +206,7 @@ class AiHorecaGraphNodes:
             temperature=0.0,
             usage_out=step_usage,
             step_name="analyze_and_route",
-            timeout_ms=10000,
+            timeout_ms=12000,
             thinking_level="minimal",
         )
 
@@ -1501,10 +1501,11 @@ class AiHorecaGraphNodes:
         )
 
         current_retry = int(state.get("audit_retry_count") or 0)
+        is_massive_comp = len(state.get("territorios_normalizados") or []) > MASSIVE_COMPARISON_BATCH_THRESHOLD
         if audit.passed:
             audit_needs_retry = False
             next_retry = current_retry
-        elif current_retry < 1:
+        elif current_retry < 1 and not is_massive_comp:
             audit_needs_retry = True
             next_retry = current_retry + 1
             logger.warning(

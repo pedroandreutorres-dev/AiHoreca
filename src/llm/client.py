@@ -23,7 +23,7 @@ _INGEST_COOLDOWN_UNTIL: dict[str, float] = {}
 _COOLDOWN_SECONDS = 45.0
 _QUOTA_COOLDOWN_SECONDS = 120.0
 NOT_FOUND_COOLDOWN_SECONDS = 86400.0
-_TRANSIENT_RETRY_BACKOFFS: tuple[float, ...] = (8.0, 15.0, 25.0)
+_TRANSIENT_RETRY_BACKOFFS: tuple[float, ...] = (3.0, 6.0)
 
 
 def extract_genai_usage(response: Any) -> dict[str, int]:
@@ -66,8 +66,10 @@ def call_structured_llm(
     fallback_models: Optional[Sequence[str]] = None,
     client_factory: Optional[Any] = None,
     default_fallback_models: Optional[Sequence[str]] = None,
+    max_total_seconds: Optional[float] = 75.0,
 ) -> tuple[T, str]:
     """Ejecuta una llamada estructurada (JSON Schema Pydantic) con failover multi-modelo y reintento ante 503/504."""
+    call_t0 = time.perf_counter()
     client = (client_factory or get_genai_client)()
     base_fallbacks = fallback_models if fallback_models is not None else (
         default_fallback_models if default_fallback_models is not None else GEMINI_FALLBACK_MODELS
@@ -259,6 +261,16 @@ def call_structured_llm(
             if not next_models:
                 break
             backoff_sec = _TRANSIENT_RETRY_BACKOFFS[round_idx]
+            elapsed_total = time.perf_counter() - call_t0
+            if max_total_seconds is not None and (elapsed_total + backoff_sec) >= max_total_seconds:
+                logger.warning(
+                    "Presupuesto temporal agotado en %s (%.1fs + %.1fs >= %.1fs). Abortando reintentos.",
+                    step_name,
+                    elapsed_total,
+                    backoff_sec,
+                    max_total_seconds,
+                )
+                break
             logger.warning(
                 "Todos los modelos sufrieron fallos transitorios/cuota (ronda %d/%d). Esperando %.0fs para reintentar %s...",
                 round_idx + 1,

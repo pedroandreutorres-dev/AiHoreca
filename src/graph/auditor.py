@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import itertools
 import re
 from typing import Any, Optional
@@ -314,6 +315,208 @@ def audit_collapsed_comparative_tables(markdown_text: str) -> list[str]:
     return warnings
 
 
+def _has_close_float(sorted_vals: list[float], target: float, tol: float = 0.02) -> bool:
+    """Comprueba en O(log N) si existe algún float en `sorted_vals` dentro de `tol` respecto a `target`."""
+    if not sorted_vals:
+        return False
+    idx = bisect.bisect_left(sorted_vals, target)
+    if idx < len(sorted_vals) and abs(sorted_vals[idx] - target) <= tol:
+        return True
+    if idx > 0 and abs(sorted_vals[idx - 1] - target) <= tol:
+        return True
+    return False
+
+
+def _extract_numbers_and_products(
+    text: str,
+) -> tuple[set[str], list[float], set[float], set[float]]:
+    """Extrae tokens numéricos normalizados, floats positivos, productos inline y cuantías en euros."""
+    norm_numbers = {
+        normalize_number_token(m.group(0))
+        for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", text)
+    }
+    for tm in re.finditer(r"\b([1-9]\d{0,2})\.(\d{3})\b(?!,\d)", text):
+        int_val = int(tm.group(1) + tm.group(2))
+        if not (2000 <= int_val <= 2035):
+            norm_numbers.add(str(int_val))
+
+    inline_products: set[float] = set()
+    for pm in re.finditer(
+        r"\b(\d+(?:[.,]\d+)?)\s*[x×\*]\s*(\d+(?:[.,]\d+)?)\b", text, flags=re.IGNORECASE
+    ):
+        try:
+            p_a = float(normalize_number_token(pm.group(1)))
+            p_b = float(normalize_number_token(pm.group(2)))
+            if p_a > 0 and p_b > 0:
+                prod_val = round(p_a * p_b, 4)
+                inline_products.add(prod_val)
+                norm_numbers.add(
+                    str(int(round(prod_val)))
+                    if abs(prod_val - round(prod_val)) < 1e-6
+                    else f"{prod_val:g}"
+                )
+        except ValueError:
+            pass
+
+    floats_out: list[float] = []
+    for n_str in norm_numbers:
+        try:
+            val = float(n_str)
+            if val > 0:
+                floats_out.append(val)
+        except ValueError:
+            pass
+
+    euro_floats: set[float] = set()
+    for em in re.finditer(
+        r"\b(\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?)\s*(?:€|euros?)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        try:
+            euro_floats.add(float(normalize_number_token(em.group(1))))
+        except ValueError:
+            pass
+
+    return norm_numbers, floats_out, inline_products, euro_floats
+
+
+def _collect_group_auto_derived(
+    group_docs: list[RetrievedDocument],
+    query_floats: list[float],
+    standard_constants: set[str],
+    is_massive_group: bool,
+) -> set[float]:
+    """Calcula cifras derivables acotadas por grupo territorial evitando explosiones combinatorias."""
+    group_text = "\n".join(d.text for d in group_docs)
+    _, group_floats, group_inline_products, euro_group_floats = _extract_numbers_and_products(
+        group_text
+    )
+
+    surcharge_multipliers: set[float] = {1.0}
+    pct_values: list[float] = []
+    seen_pct: set[float] = set()
+    for pm in re.finditer(
+        r"\b(\d+(?:[.,]\d+)?)\s*(?:%|por\s+ciento\b)",
+        group_text,
+        flags=re.IGNORECASE,
+    ):
+        try:
+            p_val = float(normalize_number_token(pm.group(1)))
+        except ValueError:
+            continue
+        if 1.0 <= p_val <= 100.0 and p_val not in seen_pct:
+            seen_pct.add(p_val)
+            pct_values.append(p_val)
+            if len(pct_values) >= 30:
+                break
+
+    for p_val in pct_values:
+        dec_factor = round(p_val / 100.0, 4)
+        mult_factor = round(1.0 + (p_val / 100.0), 4)
+        standard_constants.add(f"{dec_factor:g}")
+        standard_constants.add(f"{mult_factor:g}")
+        surcharge_multipliers.add(mult_factor)
+        surcharge_multipliers.add(dec_factor)
+
+    revision_multipliers = {1.0} | {m for m in surcharge_multipliers if 1.0 < m <= 1.25}
+    ratios_jornada = [1.0] + [h_val / 40.0 for h_val in query_floats]
+
+    annual_hours_matched: list[float] = []
+    seen_hours: set[float] = set()
+    for hm in re.finditer(
+        r"(?i)(?:\b(1\.?[5-9]\d{2}|2\.?000)(?:,\d+)?\s*(?:horas?(?:\s+anuales)?|h\b)"
+        r"|(?:jornada|anual|divisor)[^\n]{0,30}\b(1\.?[5-9]\d{2}|2\.?000)(?:,\d+)?\b)",
+        group_text,
+    ):
+        raw_tok = hm.group(1) or hm.group(2) or ""
+        try:
+            h_val = float(raw_tok.replace(".", "").replace(",", "."))
+        except ValueError:
+            continue
+        if 1500.0 <= h_val <= 2000.0 and h_val not in seen_hours:
+            seen_hours.add(h_val)
+            annual_hours_matched.append(h_val)
+            if len(annual_hours_matched) >= 8:
+                break
+
+    if annual_hours_matched:
+        annual_hours_in_corpus = annual_hours_matched[:8]
+    else:
+        annual_hours_in_corpus = sorted(
+            {
+                v
+                for v in group_floats
+                if 1500.0 <= v <= 2000.0
+                and abs(v - round(v)) < 1e-6
+                and v not in euro_group_floats
+            }
+        )[:8]
+
+    monthly_divisors_in_corpus = sorted(
+        {
+            v
+            for v in (set(group_floats) | group_inline_products)
+            if 100.0 <= v <= 250.0 and v not in euro_group_floats
+        }
+    )[:10]
+
+    group_derived: set[float] = set()
+    for c_val in group_floats:
+        if 0.5 <= c_val < 500.0:
+            for rev_mult in revision_multipliers:
+                group_derived.add(round(c_val * rev_mult, 2))
+            for mult in (11.0, 12.0, 20.0, 21.0, 22.0, 30.0):
+                group_derived.add(round(c_val * mult, 2))
+        if c_val >= 500.0:
+            for r_jor in ratios_jornada:
+                scaled_val = c_val * r_jor
+                for rev_mult in revision_multipliers:
+                    rev_val = scaled_val * rev_mult
+                    group_derived.add(round(rev_val, 2))
+                    for pagas in (12.0, 14.0, 15.0):
+                        group_derived.add(round(rev_val / pagas, 2))
+                        group_derived.add(round(rev_val * pagas, 2))
+                        group_derived.add(round(rev_val * (pagas / 12.0), 2))
+            for div_val in annual_hours_in_corpus:
+                for pagas in (12.0, 14.0, 15.0):
+                    base_hour = (c_val * pagas) / div_val
+                    group_derived.add(round(base_hour, 2))
+                    for rec in surcharge_multipliers:
+                        group_derived.add(round(base_hour * rec, 2))
+                if c_val >= 8000.0:
+                    base_hour_direct = c_val / div_val
+                    group_derived.add(round(base_hour_direct, 2))
+                    for rec in surcharge_multipliers:
+                        group_derived.add(round(base_hour_direct * rec, 2))
+            for m_div in monthly_divisors_in_corpus:
+                base_month_hour = c_val / m_div
+                group_derived.add(round(base_month_hour, 2))
+                for rec in surcharge_multipliers:
+                    group_derived.add(round(base_month_hour * rec, 2))
+
+    monetary_pluses = (
+        {v for v in euro_group_floats if 1.0 <= v <= 500.0}
+        | {v for v in group_floats if 1.0 <= v <= 500.0 and abs(v - round(v)) > 1e-6}
+    )
+    candidate_pluses = sorted(monetary_pluses)[:10]
+    raw_bases = [v for v in dict.fromkeys(group_floats) if 400.0 <= v <= 4500.0]
+    if is_massive_group:
+        candidate_bases = raw_bases[:40]
+        max_k = 3
+    else:
+        derived_bases = [v for v in group_derived if 400.0 <= v <= 4500.0]
+        candidate_bases = list(dict.fromkeys(raw_bases + derived_bases))[:120]
+        max_k = 5
+
+    for base_val in candidate_bases:
+        for k_terms in range(1, min(len(candidate_pluses) + 1, max_k)):
+            for comb in itertools.combinations(candidate_pluses, k_terms):
+                group_derived.add(round(base_val + sum(comb), 2))
+
+    return group_derived
+
+
 def audit_numerical_and_citation_fidelity(
     synthesis: LegalSynthesisSchema,
     docs: list[RetrievedDocument],
@@ -322,54 +525,12 @@ def audit_numerical_and_citation_fidelity(
 ) -> AuditReport:
     """Nodo 5 (Guardrail Determinista de Salida): verifica citas explícitas, coherencia territorial, cifras literales y cálculos derivados."""
     combined_corpus = "\n".join(d.text for d in docs)
-    norm_corpus_numbers = {
-        normalize_number_token(m.group(0))
-        for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", combined_corpus)
-    }
-    for tm in re.finditer(r"\b([1-9]\d{0,2})\.(\d{3})\b(?!,\d)", combined_corpus):
-        int_val = int(tm.group(1) + tm.group(2))
-        if not (2000 <= int_val <= 2035):
-            norm_corpus_numbers.add(str(int_val))
+    norm_corpus_numbers, _, _, _ = _extract_numbers_and_products(combined_corpus)
     norm_query_numbers = {
         normalize_number_token(m.group(0))
         for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", user_query)
     }
     standard_constants = {"1", "11", "12", "14", "15", "30", "40", "100"}
-
-    corpus_inline_products: set[float] = set()
-    for pm in re.finditer(r"\b(\d+(?:[.,]\d+)?)\s*[x×\*]\s*(\d+(?:[.,]\d+)?)\b", combined_corpus, flags=re.IGNORECASE):
-        try:
-            p_a = float(normalize_number_token(pm.group(1)))
-            p_b = float(normalize_number_token(pm.group(2)))
-            if p_a > 0 and p_b > 0:
-                prod_val = round(p_a * p_b, 4)
-                corpus_inline_products.add(prod_val)
-                norm_corpus_numbers.add(
-                    str(int(round(prod_val)))
-                    if abs(prod_val - round(prod_val)) < 1e-6
-                    else f"{prod_val:g}"
-                )
-        except ValueError:
-            pass
-
-    corpus_floats: list[float] = []
-    for n_str in norm_corpus_numbers:
-        try:
-            val = float(n_str)
-            if val > 0:
-                corpus_floats.append(val)
-        except ValueError:
-            pass
-
-    surcharge_multipliers: set[float] = {1.0}
-    for c_val in corpus_floats:
-        if 1.0 <= c_val <= 100.0:
-            dec_factor = round(c_val / 100.0, 4)
-            mult_factor = round(1.0 + (c_val / 100.0), 4)
-            standard_constants.add(f"{dec_factor:g}")
-            standard_constants.add(f"{mult_factor:g}")
-            surcharge_multipliers.add(mult_factor)
-            surcharge_multipliers.add(dec_factor)
 
     query_floats: list[float] = []
     for q_str in norm_query_numbers:
@@ -381,67 +542,36 @@ def audit_numerical_and_citation_fidelity(
         except ValueError:
             pass
 
-    auto_derived_floats: set[float] = set()
-    revision_multipliers = {1.0} | {m for m in surcharge_multipliers if 1.0 < m <= 1.25}
-    ratios_jornada = [1.0] + [h_val / 40.0 for h_val in query_floats]
-    annual_hours_in_corpus = [v for v in corpus_floats if 1500.0 <= v <= 2000.0]
-    monthly_divisors_in_corpus = sorted(
-        {v for v in (set(corpus_floats) | corpus_inline_products) if 100.0 <= v <= 250.0}
-    )
-    for c_val in corpus_floats:
-        if 0.5 <= c_val < 500.0:
-            for rev_mult in revision_multipliers:
-                auto_derived_floats.add(round(c_val * rev_mult, 2))
-            for mult in (11.0, 12.0, 20.0, 21.0, 22.0, 30.0):
-                auto_derived_floats.add(round(c_val * mult, 2))
-        if c_val >= 500.0:
-            for r_jor in ratios_jornada:
-                scaled_val = c_val * r_jor
-                for rev_mult in revision_multipliers:
-                    rev_val = scaled_val * rev_mult
-                    auto_derived_floats.add(round(rev_val, 2))
-                    for pagas in (12.0, 14.0, 15.0):
-                        auto_derived_floats.add(round(rev_val / pagas, 2))
-                        auto_derived_floats.add(round(rev_val * pagas, 2))
-                        auto_derived_floats.add(round(rev_val * (pagas / 12.0), 2))
-            for div_val in annual_hours_in_corpus:
-                for pagas in (12.0, 14.0, 15.0):
-                    base_hour = (c_val * pagas) / div_val
-                    auto_derived_floats.add(round(base_hour, 2))
-                    for rec in surcharge_multipliers:
-                        auto_derived_floats.add(round(base_hour * rec, 2))
-                if c_val >= 8000.0:
-                    base_hour_direct = c_val / div_val
-                    auto_derived_floats.add(round(base_hour_direct, 2))
-                    for rec in surcharge_multipliers:
-                        auto_derived_floats.add(round(base_hour_direct * rec, 2))
-            for m_div in monthly_divisors_in_corpus:
-                base_month_hour = c_val / m_div
-                auto_derived_floats.add(round(base_month_hour, 2))
-                for rec in surcharge_multipliers:
-                    auto_derived_floats.add(round(base_month_hour * rec, 2))
-
-    euro_corpus_floats: set[float] = set()
-    for em in re.finditer(r"\b(\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?)\s*(?:€|euros?)", combined_corpus, flags=re.IGNORECASE):
-        try:
-            euro_corpus_floats.add(float(normalize_number_token(em.group(1))))
-        except ValueError:
-            pass
-    candidate_bases = [v for v in auto_derived_floats if 400.0 <= v <= 4500.0] + [
-        v for v in corpus_floats if 400.0 <= v <= 4500.0
+    state_docs = [
+        d for d in docs if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal")
     ]
-    monetary_pluses = (
-        {v for v in euro_corpus_floats if 1.0 <= v <= 500.0}
-        | {v for v in corpus_floats if 1.0 <= v <= 500.0 and abs(v - round(v)) > 1e-6}
-    )
-    candidate_pluses = sorted(monetary_pluses)[:15]
-    for base_val in candidate_bases:
-        for k_terms in range(1, min(len(candidate_pluses) + 1, 5)):
-            for comb in itertools.combinations(candidate_pluses, k_terms):
-                auto_derived_floats.add(round(base_val + sum(comb), 2))
+    prov_groups: dict[str, list[RetrievedDocument]] = {}
+    for d in docs:
+        if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal"):
+            continue
+        t_key = (d.matched_territorio or d.territorio or "general").strip().lower()
+        prov_groups.setdefault(t_key, []).append(d)
+
+    if len(prov_groups) <= 1:
+        auto_derived_floats = _collect_group_auto_derived(
+            docs, query_floats, standard_constants, is_massive_group=False
+        )
+    else:
+        is_massive = len(prov_groups) > 6
+        auto_derived_floats = set()
+        for t_docs in prov_groups.values():
+            auto_derived_floats.update(
+                _collect_group_auto_derived(
+                    t_docs + state_docs,
+                    query_floats,
+                    standard_constants,
+                    is_massive_group=is_massive,
+                )
+            )
 
     verified_derived_norms: set[str] = {f"{v:.2f}" for v in auto_derived_floats}
     verified_derived_floats: set[float] = set(auto_derived_floats)
+    sorted_verified_floats: list[float] = sorted(verified_derived_floats)
     derived_display_list: list[str] = []
     arithmetic_warnings: list[str] = []
 
@@ -468,7 +598,7 @@ def audit_numerical_and_citation_fidelity(
             return (
                 f"{op_f:.2f}" in verified_derived_norms
                 or any(abs(op_f - scf) <= 1e-4 for scf in standard_constant_floats)
-                or any(abs(op_f - vf) <= 0.02 for vf in verified_derived_floats)
+                or _has_close_float(sorted_verified_floats, op_f, 0.02)
             )
         except ValueError:
             return False
@@ -538,6 +668,7 @@ def audit_numerical_and_citation_fidelity(
             if computed_val is not None:
                 verified_derived_norms.add(f"{computed_val:.2f}")
                 verified_derived_floats.add(round(computed_val, 2))
+            sorted_verified_floats = sorted(verified_derived_floats)
             for res_m in re.finditer(
                 r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b",
                 calc.resultado_formateado,
@@ -570,8 +701,8 @@ def audit_numerical_and_citation_fidelity(
         if not is_derived_match:
             try:
                 f_val = float(norm_num)
-                is_derived_match = f"{f_val:.2f}" in verified_derived_norms or any(
-                    abs(f_val - d_val) <= 0.02 for d_val in verified_derived_floats
+                is_derived_match = f"{f_val:.2f}" in verified_derived_norms or _has_close_float(
+                    sorted_verified_floats, f_val, 0.02
                 )
             except ValueError:
                 is_derived_match = False
