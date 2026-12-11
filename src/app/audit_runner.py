@@ -51,6 +51,7 @@ MODEL_RATES_PER_1M_USD: dict[str, tuple[float, float, float]] = {
 }
 _DEFAULT_RATE_USD = (0.30, 2.50, 0.03)
 _REPORT_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_informe_auditoria\.md$")
+GOLDEN_CANDIDATES_PATH = LOGS_DIR / "candidatos_golden.jsonl"
 
 
 def _parse_json_dict(raw: str | None) -> dict[str, Any]:
@@ -90,17 +91,36 @@ def estimate_turn_cost_usd(usage_dict: dict[str, Any]) -> float:
         out_tok = int(step.get("output_tokens") or 0) + int(step.get("thoughts_tokens") or 0)
         total_usd += ((in_tok - cached_tok) * in_rate + cached_tok * cache_rate + out_tok * out_rate) / 1_000_000.0
     if not (usage_dict.get("steps") or []) and any(
-        int(usage_dict.get(k) or 0) > 0 for k in ("total_input_tokens", "total_output_tokens")
+        int(usage_dict.get(k) or 0) > 0
+        for k in ("input_tokens", "output_tokens", "total_input_tokens", "total_output_tokens")
     ):
         in_rate, out_rate, _ = _DEFAULT_RATE_USD
-        in_tok = int(usage_dict.get("total_input_tokens") or 0)
-        out_tok = int(usage_dict.get("total_output_tokens") or 0) + int(usage_dict.get("total_thoughts_tokens") or 0)
+        in_tok = int(usage_dict.get("input_tokens") or usage_dict.get("total_input_tokens") or 0)
+        out_tok = (
+            int(usage_dict.get("output_tokens") or usage_dict.get("total_output_tokens") or 0)
+            + int(usage_dict.get("thoughts_tokens") or usage_dict.get("total_thoughts_tokens") or 0)
+        )
         total_usd += (in_tok * in_rate + out_tok * out_rate) / 1_000_000.0
     return total_usd
 
 
+def _normalize_feedback(raw: str | None) -> str:
+    """Normaliza valores de valoración a 'OK', 'KO' o 'SIN_VOTO'."""
+    val = (raw or "").strip().upper()
+    if val in ("OK", "POSITIVO", "POSITIVA") or "POSITIV" in val:
+        return "OK"
+    if val in ("KO", "NEGATIVO", "NEGATIVA") or "NEGATIV" in val:
+        return "KO"
+    return "SIN_VOTO"
+
+
 def _load_cursor(cursor_path: Path) -> dict[str, Any]:
-    default = {"last_audited_turn_id": 0, "last_hf_squash_date": "", "updated_at": ""}
+    default = {
+        "last_audited_turn_id": 0,
+        "last_feedback_at": "",
+        "last_hf_squash_date": "",
+        "updated_at": "",
+    }
     if not cursor_path.exists():
         return default
     try:
@@ -117,38 +137,112 @@ def _save_cursor(cursor_path: Path, cursor: dict[str, Any]) -> None:
     tmp.replace(cursor_path)
 
 
-def _fetch_turn_rows(db_path: Path, min_turn_id: int = 0) -> list[sqlite3.Row]:
+def _fetch_audit_deltas(
+    db_path: Path,
+    min_turn_id: int = 0,
+    last_feedback_at: str = "",
+    force_all: bool = False,
+) -> tuple[list[sqlite3.Row], list[sqlite3.Row], str]:
+    """Recupera turnos nuevos y votos tardíos sobre turnos ya auditados con respaldo seguro de columnas."""
     if not db_path.exists():
-        return []
+        return [], [], last_feedback_at
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     conn.row_factory = sqlite3.Row
     try:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(session_turns)").fetchall()}
         if not cols:
-            return []
-        usage_expr = "usage_json" if "usage_json" in cols else "'{}' AS usage_json"
-        feedback_expr = "user_feedback" if "user_feedback" in cols else "'SIN_VOTO' AS user_feedback"
-        return conn.execute(
-            f"""
-            SELECT id, session_id, turn_index, timestamp, route_decision,
-                   territorio, audit_json, timings_json, {usage_expr}, {feedback_expr}
-            FROM session_turns
-            WHERE id > ?
-            ORDER BY id ASC
-            """,
+            return [], [], last_feedback_at
+
+        def _col(name: str, default_sql: str = "''") -> str:
+            return name if name in cols else f"{default_sql} AS {name}"
+
+        select_cols = ", ".join(
+            [
+                "id",
+                "session_id",
+                _col("turn_index", "0"),
+                _col("timestamp", "''"),
+                _col("user_query", "''"),
+                _col("effective_query", "''"),
+                _col("intent", "''"),
+                _col("route_decision", "''"),
+                _col("territorio", "NULL"),
+                _col("oficio_detectado", "NULL"),
+                _col("final_response", "''"),
+                _col("audit_json", "'{}'"),
+                _col("timings_json", "'{}'"),
+                _col("usage_json", "'{}'"),
+                _col("user_feedback", "'SIN_VOTO'"),
+                _col("feedback_at", "NULL"),
+            ]
+        )
+        new_turns = conn.execute(
+            f"SELECT {select_cols} FROM session_turns WHERE id > ? ORDER BY id ASC",
             (min_turn_id,),
         ).fetchall()
+
+        late_votes: list[sqlite3.Row] = []
+        max_fb_at = last_feedback_at
+        if "feedback_at" in cols:
+            if not force_all and min_turn_id > 0:
+                late_votes = conn.execute(
+                    f"""
+                    SELECT {select_cols}
+                    FROM session_turns
+                    WHERE id <= ? AND feedback_at IS NOT NULL AND feedback_at > ?
+                    ORDER BY feedback_at ASC
+                    """,
+                    (min_turn_id, last_feedback_at),
+                ).fetchall()
+            row_max = conn.execute(
+                "SELECT MAX(feedback_at) AS m FROM session_turns WHERE feedback_at IS NOT NULL"
+            ).fetchone()
+            if row_max and row_max["m"]:
+                max_fb_at = str(row_max["m"])
+        return new_turns, late_votes, max_fb_at
     finally:
         conn.close()
 
 
-def _latency_ms_from_timings(raw_timings: str | None) -> int:
+def _fetch_turn_rows(db_path: Path, min_turn_id: int = 0) -> list[sqlite3.Row]:
+    rows, _, _ = _fetch_audit_deltas(db_path=db_path, min_turn_id=min_turn_id, force_all=True)
+    return rows
+
+
+def _latency_ms_from_timings(raw_timings: str | None) -> float:
     timings = _parse_json_dict(raw_timings)
     total = 0.0
     for val in timings.values():
         if isinstance(val, (int, float)):
             total += float(val)
-    return int(round(total))
+    return round(total, 1)
+
+
+def _export_golden_candidates(
+    candidates: list[dict[str, Any]],
+    candidates_path: Path = GOLDEN_CANDIDATES_PATH,
+) -> int:
+    """Añade turnos marcados a `candidatos_golden.jsonl` sin duplicar por `turn_id`."""
+    if not candidates:
+        return 0
+    candidates_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_ids: set[int] = set()
+    if candidates_path.exists():
+        for line in candidates_path.read_text(encoding="utf-8").splitlines():
+            try:
+                existing_ids.add(int(json.loads(line)["turn_id"]))
+            except Exception:
+                continue
+    added = 0
+    with candidates_path.open("a", encoding="utf-8") as f:
+        for cand in candidates:
+            tid = int(cand["turn_id"])
+            if tid in existing_ids:
+                continue
+            f.write(json.dumps(cand, ensure_ascii=False) + "\n")
+            existing_ids.add(tid)
+            added += 1
+    return added
 
 
 def export_usage_csvs(
@@ -165,11 +259,11 @@ def export_usage_csvs(
     for r in rows:
         usage = _parse_json_dict(r["usage_json"])
         audit = _parse_json_dict(r["audit_json"])
-        in_tok = int(usage.get("total_input_tokens") or 0)
-        out_tok = int(usage.get("total_output_tokens") or 0)
-        thoughts_tok = int(usage.get("total_thoughts_tokens") or 0)
+        in_tok = int(usage.get("input_tokens") or usage.get("total_input_tokens") or 0)
+        out_tok = int(usage.get("output_tokens") or usage.get("total_output_tokens") or 0)
+        thoughts_tok = int(usage.get("thoughts_tokens") or usage.get("total_thoughts_tokens") or 0)
         total_tok = int(usage.get("total_tokens") or (in_tok + out_tok + thoughts_tok))
-        lat_ms = _latency_ms_from_timings(r["timings_json"])
+        lat_ms = int(round(_latency_ms_from_timings(r["timings_json"])))
         cost_usd = estimate_turn_cost_usd(usage)
         cost_eur = cost_usd * USD_TO_EUR_RATE
         sid = str(r["session_id"])
@@ -188,7 +282,7 @@ def export_usage_csvs(
                 total_tok,
                 lat_ms,
                 int(bool(audit.get("passed", True))),
-                str(r["user_feedback"] or "SIN_VOTO"),
+                _normalize_feedback(r["user_feedback"]),
                 f"{cost_usd:.6f}",
                 f"{cost_eur:.6f}",
             ]
@@ -238,94 +332,260 @@ def export_usage_csvs(
     return {"sessions": len(sessions_agg), "turns": len(turn_records)}
 
 
+def _turn_metrics_and_flag(
+    r: sqlite3.Row,
+) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+    usage = _parse_json_dict(r["usage_json"])
+    audit = _parse_json_dict(r["audit_json"])
+    in_tok = int(usage.get("input_tokens") or usage.get("total_input_tokens") or 0)
+    out_tok = int(usage.get("output_tokens") or usage.get("total_output_tokens") or 0)
+    thoughts_tok = int(usage.get("thoughts_tokens") or usage.get("total_thoughts_tokens") or 0)
+    total_tok = int(usage.get("total_tokens") or (in_tok + out_tok + thoughts_tok))
+    usd = estimate_turn_cost_usd(usage)
+    passed = bool(audit.get("passed", True))
+    unverified = list(audit.get("unverified_numbers") or [])
+    lat_ms = _latency_ms_from_timings(r["timings_json"])
+    fb = _normalize_feedback(r["user_feedback"])
+
+    reasons: list[str] = []
+    if fb == "KO":
+        reasons.append("voto_negativo")
+    if unverified:
+        reasons.append("cifras_no_verificadas")
+    if not passed:
+        reasons.append("auditoria_numerica_fallida")
+
+    metrics = {
+        "in_tok": in_tok,
+        "out_tok": out_tok,
+        "thoughts_tok": thoughts_tok,
+        "total_tok": total_tok,
+        "usd": usd,
+        "passed": passed,
+        "unverified": unverified,
+        "lat_ms": lat_ms,
+        "feedback": fb,
+        "reasons": reasons,
+    }
+    if not reasons:
+        return metrics, None
+
+    flag_entry = {
+        "turn_id": int(r["id"]),
+        "session_id": str(r["session_id"]),
+        "turn_index": int(r["turn_index"] or 0),
+        "timestamp": str(r["timestamp"] or ""),
+        "query": str(r["user_query"] or ""),
+        "effective_query": str(r["effective_query"] or ""),
+        "territorio": r["territorio"],
+        "oficio": r["oficio_detectado"],
+        "intent": str(r["intent"] or ""),
+        "route": str(r["route_decision"] or ""),
+        "response": str(r["final_response"] or ""),
+        "feedback": fb,
+        "feedback_at": r["feedback_at"],
+        "unverified": unverified,
+        "latency_ms": lat_ms,
+        "total_tokens": total_tok,
+        "reasons": reasons,
+    }
+    return metrics, flag_entry
+
+
 def extract_and_audit_deltas(
     db_path: Path = SESSIONS_DB_PATH,
     cursor_path: Path = AUDIT_CURSOR_PATH,
     reports_dir: Path = AUDIT_REPORTS_DIR,
     force_all: bool = False,
+    export_candidates: bool = False,
+    candidates_path: Path = GOLDEN_CANDIDATES_PATH,
 ) -> dict[str, Any]:
-    """Audita turnos nuevos respecto al cursor y genera un informe Markdown compacto."""
+    """Audita turnos nuevos y votos tardíos respecto al cursor, genera informe Markdown y candidatos golden."""
+    if not db_path.exists():
+        return {
+            "status": "db_not_found",
+            "new_turns": 0,
+            "late_votes": 0,
+            "report_path": "",
+            "golden_candidates_added": 0,
+        }
+
     cursor = _load_cursor(cursor_path)
     min_id = 0 if force_all else int(cursor.get("last_audited_turn_id") or 0)
-    rows = _fetch_turn_rows(db_path, min_turn_id=min_id)
+    last_fb_at = "" if force_all else str(cursor.get("last_feedback_at") or "")
+    new_turns, late_votes, max_fb_at = _fetch_audit_deltas(
+        db_path=db_path,
+        min_turn_id=min_id,
+        last_feedback_at=last_fb_at,
+        force_all=force_all,
+    )
     now_local = datetime.now(LOCAL_TZ)
     report_path = reports_dir / f"{now_local.strftime('%Y-%m-%d')}_informe_auditoria.md"
-    if not rows:
-        return {"new_turns": 0, "report_path": ""}
+    if not new_turns and not late_votes:
+        return {
+            "status": "up_to_date",
+            "new_turns": 0,
+            "late_votes": 0,
+            "last_audited_turn_id": min_id,
+            "report_path": "",
+            "golden_candidates_added": 0,
+        }
 
+    total_in = 0
+    total_out = 0
+    total_thoughts = 0
     total_tokens = 0
     total_cost_usd = 0.0
     guardrail_fails = 0
-    neg_feedback = 0
+    unverified_total = 0
     pos_feedback = 0
-    top_rows: list[tuple[int, float, int, str, str, int, bool]] = []
+    neg_feedback = 0
+    none_feedback = 0
+    latencies_ms: list[float] = []
+    top_rows: list[tuple[int, float, int, str, str, float, bool]] = []
+    flagged: list[dict[str, Any]] = []
 
-    for r in rows:
-        usage = _parse_json_dict(r["usage_json"])
-        audit = _parse_json_dict(r["audit_json"])
-        tok = int(usage.get("total_tokens") or (int(usage.get("total_input_tokens") or 0) + int(usage.get("total_output_tokens") or 0)))
-        usd = estimate_turn_cost_usd(usage)
-        passed = bool(audit.get("passed", True))
-        lat_ms = _latency_ms_from_timings(r["timings_json"])
-        fb = str(r["user_feedback"] or "").upper()
-        total_tokens += tok
-        total_cost_usd += usd
-        if not passed:
+    for r in new_turns:
+        m, flag_entry = _turn_metrics_and_flag(r)
+        total_in += m["in_tok"]
+        total_out += m["out_tok"]
+        total_thoughts += m["thoughts_tok"]
+        total_tokens += m["total_tok"]
+        total_cost_usd += m["usd"]
+        unverified_total += len(m["unverified"])
+        latencies_ms.append(m["lat_ms"])
+        if not m["passed"]:
             guardrail_fails += 1
-        if "POSITIV" in fb:
+        if m["feedback"] == "OK":
             pos_feedback += 1
-        elif "NEGATIV" in fb:
+        elif m["feedback"] == "KO":
             neg_feedback += 1
+        else:
+            none_feedback += 1
         top_rows.append(
             (
-                tok,
-                usd,
+                m["total_tok"],
+                m["usd"],
                 int(r["id"]),
                 str(r["session_id"]),
                 str(r["route_decision"] or ""),
-                lat_ms,
-                passed,
+                m["lat_ms"],
+                m["passed"],
             )
         )
+        if flag_entry is not None:
+            flagged.append(flag_entry)
+
+    for r in late_votes:
+        m, flag_entry = _turn_metrics_and_flag(r)
+        if flag_entry is not None and m["feedback"] == "KO":
+            flagged.append(flag_entry)
+
+    sessions_involved = {str(r["session_id"]) for r in new_turns} | {
+        str(r["session_id"]) for r in late_votes
+    }
+    avg_lat = round(sum(latencies_ms) / len(latencies_ms), 1) if latencies_ms else 0.0
+    lat_sorted = sorted(latencies_ms)
+    p95_lat = lat_sorted[min(len(lat_sorted) - 1, int(len(lat_sorted) * 0.95))] if lat_sorted else 0.0
+    voted = pos_feedback + neg_feedback
+    satisfaction = f"{round(100 * pos_feedback / voted)}%" if voted else "n/d"
+    max_id = max((int(r["id"]) for r in new_turns), default=min_id)
+    id_range = (
+        f" (IDs `{int(new_turns[0]['id'])}`–`{max_id}`)"
+        if new_turns
+        else ""
+    )
 
     top_rows.sort(key=lambda item: (item[0], item[5]), reverse=True)
-    lines = [
-        f"# Auditoría AiHoreca ({now_local.strftime('%Y-%m-%d %H:%M')})",
-        "",
-        f"- **Turnos auditados:** {len(rows)}",
-        f"- **Tokens totales:** {total_tokens:,} | **Coste est.:** ${total_cost_usd:.5f} ({total_cost_usd * USD_TO_EUR_RATE:.5f} €)",
-        f"- **Guardrail Nodo 5 fallidos:** {guardrail_fails} | **Feedback:** +{pos_feedback} / -{neg_feedback}",
-        "",
-        "### Top 5 turnos por consumo",
-        "| Turn ID | Sesión | Ruta | Tokens | Coste USD | Latencia ms | Guardrail |",
-        "|---:|---|---|---:|---:|---:|:---:|",
-    ]
-    for tok, usd, tid, sid, route, lat_ms, passed in top_rows[:5]:
-        lines.append(f"| {tid} | `{sid}` | `{route}` | {tok:,} | ${usd:.5f} | {lat_ms} | {'OK' if passed else 'FAIL'} |")
-    lines.append("")
-
     reports_dir.mkdir(parents=True, exist_ok=True)
-    mode = "w" if force_all or not report_path.exists() else "a"
+    create_header = force_all or not report_path.exists()
+    lines: list[str] = []
+    if create_header:
+        lines.extend(
+            [
+                f"# Informe diario de auditoría de telemetría · AiHoreca · {now_local.strftime('%d/%m/%Y')}",
+                "",
+                f"> Conservación: borrado automático tras {SESSION_RETENTION_DAYS} días.",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            f"## Ejecución {now_local.strftime('%H:%M')} (Europe/Madrid)",
+            "",
+            f"- **Turnos nuevos auditados**: {len(new_turns)}{id_range}",
+            f"- **Votos tardíos sobre turnos ya auditados**: {len(late_votes)}",
+            f"- **Sesiones involucradas**: {len(sessions_involved)}",
+            f"- **Feedback (turnos nuevos)**: OK `{pos_feedback}` | KO `{neg_feedback}` | Sin voto `{none_feedback}` | Satisfacción sobre votados: `{satisfaction}`",
+            f"- **Latencia**: media `{avg_lat} ms` | P95 `{p95_lat} ms`",
+            f"- **Cifras no verificadas por el auditor numérico**: {unverified_total} (fallos auditor Nodo 5: {guardrail_fails})",
+            f"- **Consumo de tokens**: Entrada `{total_in:,}` | Salida `{total_out:,}` | Thoughts `{total_thoughts:,}` | **Total `{total_tokens:,}`** | **Coste est.:** `${total_cost_usd:.5f}` (`{total_cost_usd * USD_TO_EUR_RATE:.5f} €`)",
+            "",
+        ]
+    )
+    if top_rows:
+        lines.extend(
+            [
+                "### Top 5 turnos por consumo",
+                "| Turn ID | Sesión | Ruta | Tokens | Coste USD | Latencia ms | Guardrail |",
+                "|---:|---|---|---:|---:|---:|:---:|",
+            ]
+        )
+        for tok, usd, tid, sid, route, lat_ms, passed in top_rows[:5]:
+            lines.append(
+                f"| {tid} | `{sid}` | `{route}` | {tok:,} | ${usd:.5f} | {lat_ms} | {'OK' if passed else 'FAIL'} |"
+            )
+        lines.append("")
+
+    if flagged:
+        lines.append(f"### Turnos marcados para revisión ({len(flagged)})")
+        for item in flagged[:15]:
+            lines.append(
+                f"- Turno `{item['turn_id']}` (`{item['session_id']}` · `{item['territorio'] or 'N/A'}`): "
+                f"motivos=`{', '.join(item['reasons'])}` | feedback=`{item['feedback']}`"
+            )
+        lines.append("")
+
+    mode = "w" if create_header else "a"
     with report_path.open(mode, encoding="utf-8") as f:
         if mode == "a":
             f.write("\n---\n\n")
         f.write("\n".join(lines))
 
-    cursor["last_audited_turn_id"] = max(int(r["id"]) for r in rows)
+    candidates_added = 0
+    if export_candidates and flagged:
+        exported_at = now_local.isoformat(timespec="seconds")
+        candidates_added = _export_golden_candidates(
+            [{**e, "exported_at": exported_at, "estado": "pendiente_revision"} for e in flagged],
+            candidates_path=candidates_path,
+        )
+
+    cursor["last_audited_turn_id"] = max_id
+    cursor["last_feedback_at"] = max_fb_at
     cursor["updated_at"] = now_local.isoformat(timespec="seconds")
     _save_cursor(cursor_path, cursor)
     return {
-        "new_turns": len(rows),
+        "status": "audited",
+        "new_turns": len(new_turns),
+        "late_votes": len(late_votes),
+        "sessions_involved": len(sessions_involved),
+        "feedback_ok": pos_feedback,
+        "feedback_ko": neg_feedback,
+        "avg_latency_ms": avg_lat,
+        "p95_latency_ms": p95_lat,
+        "unverified_numbers": unverified_total,
+        "guardrail_failures": guardrail_fails,
+        "flagged_turns": len(flagged),
+        "golden_candidates_added": candidates_added,
         "total_tokens": total_tokens,
         "est_cost_usd": round(total_cost_usd, 6),
-        "guardrail_failures": guardrail_fails,
         "report_path": str(report_path),
     }
 
 
 def apply_local_retention(db_path: Path = SESSIONS_DB_PATH, retention_days: int = SESSION_RETENTION_DAYS) -> dict[str, int]:
     """Aplica la ventana de retención RGPD sobre SQLite e informes/transcripciones antiguas."""
-    purged_db = SessionMemoryStore(db_path=db_path).prune_expired_sessions(retention_days) if db_path.exists() else 0
+    purged_db = SessionMemoryStore(db_path=db_path).purge_inactive_sessions(retention_days) if db_path.exists() else 0
     cutoff = datetime.now(LOCAL_TZ).date() - timedelta(days=retention_days)
     deleted_reports = 0
     if AUDIT_REPORTS_DIR.exists():
@@ -383,11 +643,15 @@ def run_daily_audit_pipeline(
     force_pull: bool = False,
     force_all_audit: bool = False,
 ) -> dict[str, Any]:
-    """Ejecuta sincronización HF, retención RGPD, CSVs sin PII e informe Markdown ligero."""
+    """Ejecuta sincronización HF, retención RGPD, CSVs sin PII, candidatos golden e informe Markdown."""
     pull_res = HuggingFaceTelemetrySync().pull_latest_from_hf(force=force_pull)
     retention_res = apply_local_retention(db_path=SESSIONS_DB_PATH)
     csv_res = export_usage_csvs(db_path=SESSIONS_DB_PATH)
-    audit_res = extract_and_audit_deltas(db_path=SESSIONS_DB_PATH, force_all=force_all_audit)
+    audit_res = extract_and_audit_deltas(
+        db_path=SESSIONS_DB_PATH,
+        force_all=force_all_audit,
+        export_candidates=True,
+    )
     squash_res = check_and_squash_hf_history(cursor_path=AUDIT_CURSOR_PATH)
     return {
         "hf_sync": pull_res,
@@ -416,7 +680,8 @@ def _cli() -> None:
     audit = result["audit"]
     csvs = result["csvs"]
     print(
-        f"[AiHoreca Audit] Turnos nuevos={audit.get('new_turns', 0)} | "
+        f"[AiHoreca Audit] status={audit.get('status')} | Turnos nuevos={audit.get('new_turns', 0)} | "
+        f"Votos tardíos={audit.get('late_votes', 0)} | Golden añadidos={audit.get('golden_candidates_added', 0)} | "
         f"Tokens={audit.get('total_tokens', 0):,} | Coste est=${audit.get('est_cost_usd', 0):.5f} | "
         f"CSVs={csvs.get('sessions', 0)} ses/{csvs.get('turns', 0)} turnos"
     )

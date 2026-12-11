@@ -510,6 +510,7 @@ class TestAuditRemediation(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from src.app.audit_runner import (
+            apply_local_retention,
             estimate_turn_cost_usd,
             export_usage_csvs,
             extract_and_audit_deltas,
@@ -532,6 +533,7 @@ class TestAuditRemediation(unittest.TestCase):
             turn_csv = tmp / "turns.csv"
             cursor_path = tmp / "cursor.json"
             reports_dir = tmp / "reports"
+            cand_path = tmp / "candidatos_golden.jsonl"
 
             mem = SessionMemoryStore(db_path=db_path)
             mem.save_turn_and_update_slots(
@@ -560,6 +562,9 @@ class TestAuditRemediation(unittest.TestCase):
                 },
             )
 
+            ret_res = apply_local_retention(db_path=db_path, retention_days=90)
+            self.assertEqual(ret_res["db_purged"], 0)
+
             res_csv = export_usage_csvs(db_path=db_path, sessions_csv_path=sess_csv, turns_csv_path=turn_csv)
             self.assertEqual(res_csv, {"sessions": 1, "turns": 1})
             self.assertNotIn("12345678A", turn_csv.read_text(encoding="utf-8-sig"))
@@ -569,11 +574,44 @@ class TestAuditRemediation(unittest.TestCase):
             self.assertEqual(rows[0]["session_id"], "ses-lite01")
             self.assertGreater(float(rows[0]["est_cost_usd"]), 0.0)
 
-            res_audit1 = extract_and_audit_deltas(db_path=db_path, cursor_path=cursor_path, reports_dir=reports_dir)
+            res_audit1 = extract_and_audit_deltas(
+                db_path=db_path,
+                cursor_path=cursor_path,
+                reports_dir=reports_dir,
+                export_candidates=True,
+                candidates_path=cand_path,
+            )
+            self.assertEqual(res_audit1["status"], "audited")
             self.assertEqual(res_audit1["new_turns"], 1)
-            self.assertTrue(Path(res_audit1["report_path"]).exists())
-            res_audit2 = extract_and_audit_deltas(db_path=db_path, cursor_path=cursor_path, reports_dir=reports_dir)
+            self.assertEqual(res_audit1["avg_latency_ms"], 500.0)
+            self.assertEqual(res_audit1["p95_latency_ms"], 500.0)
+            rep_text = Path(res_audit1["report_path"]).read_text(encoding="utf-8")
+            self.assertIn("## Ejecución", rep_text)
+
+            res_audit2 = extract_and_audit_deltas(
+                db_path=db_path,
+                cursor_path=cursor_path,
+                reports_dir=reports_dir,
+                export_candidates=True,
+                candidates_path=cand_path,
+            )
+            self.assertEqual(res_audit2["status"], "up_to_date")
             self.assertEqual(res_audit2["new_turns"], 0)
+
+            # Voto negativo tardío sobre el turno ya auditado -> debe detectarse y exportarse sin duplicados
+            self.assertTrue(mem.update_turn_feedback("ses-lite01", 1, "KO"))
+            res_audit3 = extract_and_audit_deltas(
+                db_path=db_path,
+                cursor_path=cursor_path,
+                reports_dir=reports_dir,
+                export_candidates=True,
+                candidates_path=cand_path,
+            )
+            self.assertEqual(res_audit3["status"], "audited")
+            self.assertEqual(res_audit3["new_turns"], 0)
+            self.assertEqual(res_audit3["late_votes"], 1)
+            self.assertEqual(res_audit3["golden_candidates_added"], 1)
+            self.assertEqual(len(cand_path.read_text(encoding="utf-8").splitlines()), 1)
 
     def test_bloque_c_arithmetic_verification_and_transitive_fixed_point(self) -> None:
         """Verifica #13 (evaluación Python segura + aviso exacto) y #14 (resolución transitiva en punto fijo)."""
