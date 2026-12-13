@@ -31,6 +31,7 @@ def _route_after_analysis(state: LegalGraphState):
             "oficio_coloquial_detectado": state.get("oficio_coloquial_detectado"),
             "categoria_profesional_aleh": state.get("categoria_profesional_aleh"),
             "area_funcional_aleh": state.get("area_funcional_aleh"),
+            "requiere_puesto_o_categoria": state.get("requiere_puesto_o_categoria"),
             "aspectos_a_resolver": list(state.get("aspectos_a_resolver") or []),
             "requiere_tablas_salariales": state.get("requiere_tablas_salariales"),
         }

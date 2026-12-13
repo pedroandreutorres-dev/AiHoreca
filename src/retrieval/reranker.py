@@ -65,6 +65,7 @@ class _SelectionState:
     aspectos_a_resolver: Optional[list[str]]
     chunk_territories: dict[str, set[str]]
     candidates: list[RetrievedDocument]
+    qdrant_rank_by_id: dict[str, int] = field(default_factory=dict)
     selected: list[RetrievedDocument] = field(default_factory=list)
     selected_ids: set[str] = field(default_factory=set)
     stale_euro_ids: set[str] = field(default_factory=set)
@@ -331,6 +332,330 @@ def _strip_accents_lower(text: str) -> str:
     return "".join(c for c in nfkd if not unicodedata.combining(c))
 
 
+_GRAMMATICAL_CONNECTORS: frozenset[str] = frozenset(
+    {
+        "a", "al", "con", "de", "del", "e", "el", "en", "la", "las", "lo", "los",
+        "o", "para", "por", "sin", "sobre", "su", "sus", "u", "un", "una", "unas",
+        "uno", "unos", "y",
+    }
+)
+
+_PURE_GRAMMATICAL_WORDS: frozenset[str] = _GRAMMATICAL_CONNECTORS | frozenset(
+    {
+        "abona", "abonan", "abono", "actual", "actuales", "actualizada", "actualizado",
+        "afecta", "afectan", "algo", "algun", "alguna", "algunas", "alguno", "algunos",
+        "anexo", "anexos", "ano", "anos", "ante", "anual", "anuales", "aplica",
+        "aplicable", "aplican", "aprobada", "aprobadas", "aprobado", "aprobados",
+        "aqui", "articulo", "articulos", "asi", "aun", "aunque", "bajo", "bob", "boe",
+        "boib", "boja", "bome", "bocce", "bop", "bopv", "bor", "borm", "cada", "casi",
+        "caso", "casos", "categoria", "categorias", "cobra", "cobrar", "cobro", "como",
+        "comparar", "comparativa", "compensa", "compensacion", "compensan", "computa",
+        "computan", "computo", "concreto", "consiste", "consulta", "contempla", "contra",
+        "corresponde", "corresponden", "correspondiente", "criterio", "criterios",
+        "cual", "cuales", "cuando", "cuanta", "cuantas", "cuantia", "cuanto", "cuantos",
+        "cumple", "cumplir", "dame", "debe", "deben", "decir", "derecho", "derechos",
+        "desde", "dia", "diaria", "diario", "dias", "diciembre", "dime", "disposicion",
+        "distincion", "doe", "dog", "dogc", "donde", "dos", "durante", "ella", "ellas",
+        "ellos", "empresa", "empresas", "entre", "era", "es", "esa", "esas", "ese",
+        "eso", "esos", "esta", "estaba", "establece", "establecen", "establecimiento",
+        "establecimientos", "estan", "estas", "estatal", "estatuto", "este", "esto",
+        "estos", "estoy", "estrella", "estrellas", "existe", "existen", "explica",
+        "fecha", "fija", "fijas", "fijo", "fijos", "forma", "fue", "funciona",
+        "general", "grupo", "grupos", "ha",
+        "haber", "hace", "hacia", "han", "hasta", "hay", "hora", "horas", "hotel",
+        "hoteles", "importe", "importes", "incluye", "incluyendo", "incorpora",
+        "indemnizacion", "indemnizaciones", "indica", "informacion", "laboral", "laborales", "le", "les", "mas", "maxima",
+        "maximo", "me", "mensual", "mensuales", "mes", "meses", "mi", "minima",
+        "minimo", "mis", "misma", "mismas", "mismo", "mismos", "muy", "ni", "nivel",
+        "niveles", "no", "norma", "normal", "normales", "normativa", "nos", "numero",
+        "obtener", "os", "otra", "otras", "otro", "otros", "pagan", "pero", "persona",
+        "personas", "porcentaje", "porcentajes", "porque", "preve", "profesional",
+        "profesionales", "provincia", "provincial", "publicada", "publicadas",
+        "publicado", "puede", "pueden", "puesto", "puestos", "que", "quien", "quienes",
+        "recoge", "reduce", "reducen", "regula", "restaurante", "restaurantes",
+        "retribucion", "retribuciones", "retributiva", "retributivas", "retributivo",
+        "retributivos", "retribuye", "retribuyen", "saber", "salario", "salarios", "se", "segun", "segundo",
+        "semana", "semanal", "semanales", "semanas", "semestre", "ser", "servicio",
+        "servicios", "si", "siendo", "son", "soy", "sueldo", "sueldos", "tabla",
+        "tablas", "tal", "tambien", "tan", "tanto", "te", "tenedor", "tenedores",
+        "tener", "tengo", "teniendo", "texto", "ti", "tiempo", "tiene", "tienen",
+        "tipo", "toda", "todas", "todo", "todos", "trabaja", "trabajado", "trabajados",
+        "trabajador", "trabajadora", "trabajadores", "trabajo", "tras", "tu", "tus",
+        "ultraactividad", "valor", "ver", "vigente", "vigentes", "ya", "yo",
+    }
+)
+
+_QUERY_LEXICAL_STOPWORDS: frozenset[str] = _PURE_GRAMMATICAL_WORDS | frozenset(
+    {
+        "acuerdo", "adicional", "adicionales", "base", "calificacion", "complemento",
+        "complementos", "condicion", "condiciones", "convenio", "convenios",
+        "economica", "economicas", "economico", "economicos", "extra",
+        "extraordinaria", "extraordinarias", "extraordinario", "extraordinarios",
+        "extras", "franja", "franjas", "garantizada", "garantizado", "garantizados",
+        "horaria", "horarias", "horario", "horarios", "incremento", "incrementos",
+        "medida", "medidas", "paga", "pagas", "plan", "plus", "recargo", "recargos",
+        "reduccion", "salarial", "salariales", "sector", "sustitutoria", "sustitutorio",
+    }
+)
+
+_LEXICAL_SKIP_HEADER_RE = re.compile(
+    r"(?i)\b(?:preambulo|encabezado|indice|ambito|comision\s+paritaria|inaplicacion)\b"
+)
+_LEXICAL_AMOUNT_RE = re.compile(
+    r"(?i)(?:\d|%|\beuros?\b|\bdias?\b|\bhoras?\b|\bminutos?\b)"
+)
+
+
+def _lexical_stem(token: str) -> str:
+    """Normalización morfológica puramente gramatical (español y lenguas cooficiales)."""
+    w = _strip_accents_lower(token).strip()
+    if len(w) <= 3:
+        return w
+    if w.endswith(("ciones", "siones")) and len(w) >= 7:
+        return w[:-4] + "o"
+    if w.endswith(("cion", "sion")) and len(w) >= 6:
+        return w[:-2] + "o"
+    if w.endswith("idades") and len(w) >= 12:
+        return w[:-6]
+    if w.endswith("idad") and len(w) >= 10:
+        return w[:-4]
+    if w.endswith("es") and len(w) >= 6 and not w.endswith(("ies", "ues")):
+        w = w[:-2]
+    elif w.endswith("s") and len(w) >= 5:
+        w = w[:-1]
+    if len(w) >= 6 and w[-1] in ("o", "a", "e") and w[-2] not in ("i", "u"):
+        w = w[:-1]
+    return w
+
+
+def _select_query_lexically_matched_articles(
+    ctx: _SelectionState,
+    terr_key: str,
+    terr_cands: list[RetrievedDocument],
+) -> None:
+    """Cobertura léxica dinámica ordenada por IDF sobre normativa provincial cuando hay huecos en presupuesto."""
+    if ctx.is_massive_comp or len(ctx.selected) >= ctx.active_budget:
+        return
+
+    store = ctx.store
+    norm_cands = [
+        d
+        for d in terr_cands
+        if _is_normative_text(d)
+        and d.chunk_id not in ctx.stale_euro_ids
+        and not store._is_classification_level_table(d, ctx.include_seniority_tables)
+    ]
+    if not norm_cands:
+        return
+
+    excluded_tokens: set[str] = set(re.findall(r"[a-z0-9]+", _strip_accents_lower(terr_key)))
+    for stem in ctx.role_stems:
+        clean_stem = _strip_accents_lower(stem)
+        if len(clean_stem) >= 3:
+            excluded_tokens.add(clean_stem)
+
+    def _is_excluded_tok(tok_norm: str) -> bool:
+        if re.fullmatch(r"20\d{2}", tok_norm):
+            return True
+        if tok_norm in excluded_tokens:
+            return True
+        return any(len(s) >= 4 and tok_norm.startswith(s) for s in excluded_tokens)
+
+    raw_tokens = re.findall(r"[^\W\d_]+|\d+", ctx.clean_intent_q or "")
+    norm_tokens: list[tuple[str, str]] = [
+        (raw, _strip_accents_lower(raw)) for raw in raw_tokens
+    ]
+
+    norm_corpus: list[tuple[RetrievedDocument, str, str, str]] = []
+    for d in norm_cands:
+        art_norm = _strip_accents_lower(d.articulo or "")
+        body_norm = _strip_accents_lower((d.text or "").split("\n\n", 1)[-1])
+        full_norm = _strip_accents_lower(f"{d.titulo_o_capitulo or ''} {d.articulo or ''} {d.text or ''}")
+        norm_corpus.append((d, art_norm, body_norm, full_norm))
+
+    seen_patterns: set[str] = set()
+    candidates_specs: list[tuple[int, int, re.Pattern[str]]] = []
+
+    def _register_pattern(pat_str: str, is_phrase: bool) -> None:
+        if pat_str in seen_patterns:
+            return
+        seen_patterns.add(pat_str)
+        rx = re.compile(pat_str, flags=re.IGNORECASE)
+        df = sum(1 for _d, _a, _b, full_n in norm_corpus if rx.search(full_n))
+        max_df = 4 if is_phrase else max(12, int(len(norm_cands) * 0.35))
+        if 1 <= df <= max_df:
+            candidates_specs.append((df, 0 if is_phrase else 1, rx))
+
+    n_tok = len(norm_tokens)
+    for idx in range(n_tok - 1):
+        raw1, n1 = norm_tokens[idx]
+        if n1 in _PURE_GRAMMATICAL_WORDS or _is_excluded_tok(n1) or len(n1) < 3:
+            continue
+        next_idx = idx + 1
+        connector_used = False
+        if next_idx < n_tok - 1 and norm_tokens[next_idx][1] in _GRAMMATICAL_CONNECTORS:
+            connector_used = True
+            next_idx += 1
+        raw2, n2 = norm_tokens[next_idx]
+        if n2 in _PURE_GRAMMATICAL_WORDS or _is_excluded_tok(n2) or len(n2) < 3:
+            continue
+        if n1 in _QUERY_LEXICAL_STOPWORDS and n2 in _QUERY_LEXICAL_STOPWORDS and not connector_used:
+            continue
+        s1 = _lexical_stem(n1)
+        s2 = _lexical_stem(n2)
+        if len(s1) < 3 or len(s2) < 3:
+            continue
+        pat_str = (
+            rf"\b{re.escape(s1)}[a-z]*(?:\s+(?:de|del|la|el|los|las|por|en|a|al))?\s+{re.escape(s2)}"
+        )
+        _register_pattern(pat_str, is_phrase=True)
+
+    for raw, tok_n in norm_tokens:
+        is_acronym = raw.isupper() and len(raw) >= 3
+        if not is_acronym and len(tok_n) < 4:
+            continue
+        if tok_n in _QUERY_LEXICAL_STOPWORDS or _is_excluded_tok(tok_n):
+            continue
+        stem = tok_n if is_acronym else _lexical_stem(tok_n)
+        if len(stem) < 3:
+            continue
+        _register_pattern(rf"\b{re.escape(stem)}", is_phrase=False)
+
+    if not candidates_specs:
+        return
+
+    candidates_specs.sort(key=lambda item: (item[0], item[1]))
+
+    def _is_already_covered_in_heading(rx: re.Pattern[str]) -> bool:
+        return any(
+            _belongs_to_territory(ctx, s, terr_key)
+            and _is_normative_text(s)
+            and bool(rx.search(_strip_accents_lower(s.articulo or "")))
+            for s in ctx.selected
+        )
+
+    def _pick_revision_for_pattern(picked_doc: RetrievedDocument, rx: re.Pattern[str]) -> None:
+        if _REVISION_FILE_RE.search(picked_doc.source_file or ""):
+            return
+        _pick_newest_matching(
+            ctx,
+            terr_cands,
+            lambda d, r=rx: _is_normative_text(d)
+            and bool(_REVISION_FILE_RE.search(d.source_file or ""))
+            and not re.match(r"(?i)^pre[áa]mbulo\b", (d.articulo or "").strip())
+            and (
+                bool(re.match(r"(?i)^art", (d.articulo or "").strip()))
+                or bool(re.search(r"(?i)\b\d{1,3}(?:\.\d{3})*,\d{2}\b|\b\d+(?:[.,]\d+)?\s*(?:€|euros?)", d.text))
+            )
+            and bool(r.search(_strip_accents_lower(f"{d.titulo_o_capitulo or ''} {d.articulo or ''} {d.text or ''}"))),
+        )
+
+    lex_selected_ids: set[str] = set()
+
+    # Pasada 1: Coincidencia en títulos/encabezados (máxima precisión)
+    for _df, _kind, rx in candidates_specs:
+        if len(ctx.selected) >= ctx.active_budget:
+            return
+        if _is_already_covered_in_heading(rx):
+            continue
+        before = len(ctx.selected)
+        _pick_first_tier(
+            lambda pred, lim: _pick_documents(ctx, pred, lim, norm_cands),
+            [
+                (
+                    True,
+                    lambda d, r=rx: d.tipo_contenido == "articulo"
+                    and not _LEXICAL_SKIP_HEADER_RE.search(_strip_accents_lower(d.articulo or ""))
+                    and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo or "")
+                    and bool(r.search(_strip_accents_lower(d.articulo or ""))),
+                ),
+                (
+                    True,
+                    lambda d, r=rx: not _LEXICAL_SKIP_HEADER_RE.search(_strip_accents_lower(d.articulo or ""))
+                    and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo or "")
+                    and bool(r.search(_strip_accents_lower(d.articulo or ""))),
+                ),
+                (
+                    True,
+                    lambda d, r=rx: not _LEXICAL_SKIP_HEADER_RE.search(_strip_accents_lower(d.articulo or ""))
+                    and bool(r.search(_strip_accents_lower(d.articulo or ""))),
+                ),
+            ],
+            lambda: len(ctx.selected) > before,
+        )
+        if len(ctx.selected) > before:
+            lex_selected_ids.update(d.chunk_id for d in ctx.selected[before:])
+            _pick_revision_for_pattern(ctx.selected[-1], rx)
+
+    # Pasada 2: Coincidencia en cuerpo normativo priorizando densidad (TF) del término
+    for _df, _kind, rx in candidates_specs:
+        if len(ctx.selected) >= ctx.active_budget:
+            return
+        if _is_already_covered_in_heading(rx):
+            continue
+        best_selected_tf = max(
+            (
+                len(rx.findall(_strip_accents_lower((s.text or "").split("\n\n", 1)[-1])))
+                for s in ctx.selected
+                if _belongs_to_territory(ctx, s, terr_key) and _is_normative_text(s)
+            ),
+            default=0,
+        )
+        best_unselected_tf = max(
+            (
+                len(rx.findall(body_n))
+                for d, _a, body_n, _f in norm_corpus
+                if d.chunk_id not in ctx.selected_ids
+            ),
+            default=0,
+        )
+        if best_unselected_tf == 0:
+            continue
+        req_hits = 2 if max(best_selected_tf, best_unselected_tf) >= 2 else 1
+        already_in_lex = any(
+            s.chunk_id in lex_selected_ids
+            and len(rx.findall(_strip_accents_lower((s.text or "").split("\n\n", 1)[-1]))) >= req_hits
+            for s in ctx.selected
+        )
+        if already_in_lex:
+            continue
+        if best_selected_tf >= 1 and best_unselected_tf <= 1:
+            continue
+        if best_selected_tf >= 2 and best_unselected_tf < max(2, best_selected_tf // 2):
+            continue
+        tf_ranked_pool = [
+            d
+            for _, d in sorted(
+                enumerate(norm_cands),
+                key=lambda item: (
+                    -len(rx.findall(_strip_accents_lower((item[1].text or "").split("\n\n", 1)[-1]))),
+                    item[0],
+                ),
+            )
+        ]
+        before = len(ctx.selected)
+        _pick_first_tier(
+            lambda pred, lim, pool=tf_ranked_pool: _pick_documents(ctx, pred, lim, pool),
+            [
+                (
+                    True,
+                    lambda d, r=rx: not _LEXICAL_SKIP_HEADER_RE.search(_strip_accents_lower(d.articulo or ""))
+                    and bool(_LEXICAL_AMOUNT_RE.search(_strip_accents_lower((d.text or "").split("\n\n", 1)[-1])))
+                    and bool(r.search(_strip_accents_lower((d.text or "").split("\n\n", 1)[-1]))),
+                ),
+                (
+                    True,
+                    lambda d, r=rx: not _LEXICAL_SKIP_HEADER_RE.search(_strip_accents_lower(d.articulo or ""))
+                    and bool(r.search(_strip_accents_lower((d.text or "").split("\n\n", 1)[-1]))),
+                ),
+            ],
+            lambda: len(ctx.selected) > before,
+        )
+        if len(ctx.selected) > before:
+            lex_selected_ids.update(d.chunk_id for d in ctx.selected[before:])
+            _pick_revision_for_pattern(ctx.selected[-1], rx)
+
+
 def _pick_first_tier(
     pick_fn: Callable[[Callable[[RetrievedDocument], bool], int], None],
     tiers: list[tuple[bool, Callable[[RetrievedDocument], bool]]],
@@ -342,6 +667,18 @@ def _pick_first_tier(
             break
         if enabled:
             pick_fn(pred, 1)
+
+
+def _has_explicit_level_scale(doc: RetrievedDocument) -> bool:
+    """Detecta fragmentos que enumeran una escala explícita de niveles/grupos (Nivel/Nivell/Grupo 1..6 o I..VI)."""
+    matches = {
+        m.group(1).lower()
+        for m in re.finditer(
+            r"(?im)(?:^|\n|\|)\s*(?:#+\s*|\*\*|_+)?(?:nivell?|grupo|grup)\s+([1-6]|i{1,3}|iv|vi?)\b",
+            doc.text or "",
+        )
+    }
+    return len(matches) >= 2
 
 
 def _pick_newest_matching(
@@ -503,9 +840,12 @@ def _select_territory_articles(
                     terr_cands,
                 )
 
+    _select_query_lexically_matched_articles(ctx, terr_key, terr_cands)
+
     _pick_documents(
         ctx,
         lambda d: d.tipo_contenido == "articulo"
+        and d.chunk_id not in ctx.stale_euro_ids
         and not (ctx.needs_tables and store._is_classification_level_table(d, ctx.include_seniority_tables)),
         max(0, effective_article_quota - _t_normative_count()),
         terr_cands,
@@ -727,11 +1067,15 @@ def _select_classification_tables_for_territory(
     _pick_first_tier(
         lambda pred, lim: _pick_documents(ctx, pred, lim, terr_cands),
         [
+            (bool(target_subsector), lambda d: _is_cls(d) and _has_explicit_level_scale(d) and store._doc_matches_establishment_subsector(d, target_subsector) and store._matches_primary_role_stem(d, role_stems)),
             (bool(target_subsector), lambda d: _is_cls(d) and store._doc_matches_establishment_subsector(d, target_subsector) and store._matches_primary_role_stem(d, role_stems)),
             (bool(target_subsector), lambda d: _is_cls(d) and store._doc_matches_establishment_subsector(d, target_subsector) and store._matches_role_stem(d, role_stems)),
             (bool(target_subsector), lambda d: _is_cls(d) and store._doc_matches_establishment_subsector(d, target_subsector)),
+            (True, lambda d: _is_cls(d) and _has_explicit_level_scale(d) and store._matches_primary_role_stem(d, role_stems)),
+            (True, lambda d: _is_cls(d) and _has_explicit_level_scale(d) and store._matches_role_stem(d, role_stems)),
             (True, lambda d: _is_cls(d) and store._matches_primary_role_stem(d, role_stems)),
             (True, lambda d: _is_cls(d) and store._matches_role_stem(d, role_stems)),
+            (True, lambda d: _is_cls(d) and _has_explicit_level_scale(d)),
             (True, _is_cls),
         ],
         lambda: _cls_count() > 0,
@@ -758,12 +1102,27 @@ def _select_classification_tables_for_territory(
             )
 
     if _cls_count() == 0:
+        _cls_fallback_kw = re.compile(
+            r"(?i)\b(?:anexo|annex|nivel|nivell|categor|grupo|grup|clasificaci|classificaci|establec|puesto)\b"
+        )
         _pick_documents(
             ctx,
-            lambda d: d.tipo_contenido == "tabla_salarial"
+            lambda d: d.tipo_contenido in ("tabla_salarial", "articulo", "anexo_o_disposicion")
             and not store._is_monetary_table(d)
             and not re.search(r"(?i)pre[áa]mbulo|encabezado|[íi]ndice", d.articulo)
-            and bool(re.search(r"(?i)\b(?:anexo|nivel|categor|grupo|clasificaci|establec|puesto)\b", f"{d.titulo_o_capitulo} {d.articulo} {d.text[:350]}")),
+            and (
+                (
+                    d.tipo_contenido == "tabla_salarial"
+                    and bool(_cls_fallback_kw.search(f"{d.titulo_o_capitulo} {d.articulo} {d.text[:350]}"))
+                )
+                or (
+                    d.tipo_contenido in ("articulo", "anexo_o_disposicion")
+                    and (
+                        _has_explicit_level_scale(d)
+                        or "\n|" in (d.text or "").split("\n\n", 1)[-1]
+                    )
+                )
+            ),
             max(0, ctx.effective_table_quota - t_tbl_count_fn()),
             terr_cands,
         )
@@ -774,6 +1133,13 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
     terr_cands = [d for d in ctx.candidates if _belongs_to_territory(ctx, d, terr_key)]
     if not terr_cands:
         return
+    if any(d.rerank_score is not None for d in terr_cands):
+        terr_cands = sorted(
+            terr_cands,
+            key=lambda d: float(d.rerank_score or 0.0)
+            + 0.20 / (1.0 + ctx.qdrant_rank_by_id.get(d.chunk_id, 50)),
+            reverse=True,
+        )
 
     prov_euro_tables = [
         d
@@ -823,9 +1189,14 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
             ctx.stale_euro_ids.update(
                 d.chunk_id
                 for d in terr_cands
-                if d.tipo_contenido == "anexo_o_disposicion"
-                and store._is_monetary_table(d)
-                and 0 < store._extract_chunk_year(d) < pref_min_year
+                if 0 < store._extract_chunk_year(d) < pref_min_year
+                and (
+                    (d.tipo_contenido == "anexo_o_disposicion" and store._is_monetary_table(d))
+                    or (
+                        d.tipo_contenido == "articulo"
+                        and bool(re.match(r"(?i)^(?:tablas?|taules?|t[áa]boas?)\s+salarial", (d.articulo or "").strip()))
+                    )
+                )
             )
 
     distinct_cls_sections = {
@@ -939,7 +1310,18 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
         )
     )
     if ctx.needs_tables and needed_table_slots > 0:
-        ctx.active_budget = max(len(ctx.selected) + 1, terr_budget - min(needed_table_slots, ctx.effective_table_quota))
+        has_hybrid_monetary_cls = any(
+            store._is_monetary_table(d)
+            and store._is_classification_level_table(d, ctx.include_seniority_tables)
+            for d in terr_cands
+        )
+        effective_needed = needed_table_slots - (1 if (has_hybrid_monetary_cls and needed_table_slots >= 4) else 0)
+        max_tbl_reserve = (
+            min(effective_needed, 4)
+            if (needs_dual_cls_tables or has_separate_concepts_table or has_separate_extra_pay_table)
+            else ctx.effective_table_quota
+        )
+        ctx.active_budget = max(len(ctx.selected) + 1, terr_budget - min(effective_needed, max_tbl_reserve))
 
     _select_territory_articles(ctx, terr_key, terr_cands, effective_article_quota, asks_extra_pay)
     ctx.active_budget = terr_budget
@@ -1047,6 +1429,13 @@ def rerank_and_select_by_territory(
         return []
 
     unique_candidates, chunk_territories = _deduplicate_candidates_with_territories(candidates)
+    qdrant_rank_by_id: dict[str, int] = {}
+    terr_rank_counters: dict[str, int] = {}
+    for doc in unique_candidates:
+        t_tag = (doc.matched_territorio or doc.territorio or "general").strip().lower()
+        pos = terr_rank_counters.get(t_tag, 0)
+        qdrant_rank_by_id[doc.chunk_id] = pos
+        terr_rank_counters[t_tag] = pos + 1
     effective_rerank_query = (rerank_query or query).strip()
     norm_territorios = list(dict.fromkeys(t.lower().strip() for t in territorios if t and t.strip()))
 
@@ -1129,6 +1518,7 @@ def rerank_and_select_by_territory(
         aspectos_a_resolver=aspectos_a_resolver,
         chunk_territories=chunk_territories,
         candidates=reranked_candidates,
+        qdrant_rank_by_id=qdrant_rank_by_id,
     )
 
     reserved_state_slots = (

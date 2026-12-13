@@ -28,6 +28,7 @@ from src.graph.nodes import (
 from src.graph.state import (
     BatchComparisonExtractionSchema,
     LegalGraphState,
+    MassiveComparisonSummarySchema,
     QueryAnalysisSchema,
     SessionContextSlots,
     TerritoryComparisonRow,
@@ -1448,9 +1449,19 @@ class TestAuditRemediation(unittest.TestCase):
         ]
 
         batch_calls: list[list[str]] = []
+        reduce_calls: list[str] = []
 
         def _fake_map_llm(**kwargs):
             prompt = kwargs["prompt"]
+            schema = kwargs.get("schema")
+            if schema is MassiveComparisonSummarySchema:
+                reduce_calls.append(prompt)
+                return (
+                    MassiveComparisonSummarySchema(
+                        resumen_analitico_markdown="### Conclusión comparativa\nTodas las provincias aplican 75% de recargo sobre 1.780 h/año."
+                    ),
+                    "mock-gemini-lite",
+                )
             import json as _json
             import re as _re
 
@@ -1484,6 +1495,8 @@ class TestAuditRemediation(unittest.TestCase):
             synth_res = self.nodes.synthesize_response_node(state)
 
         self.assertEqual(len(batch_calls), 2)
+        self.assertEqual(len(reduce_calls), 1)
+        self.assertTrue(synth_res["final_response"].startswith("### Conclusión comparativa"))
         self.assertTrue(synth_res["models_used"]["synthesize_response"].startswith("map_reduce(2x):"))
         for tk in terrs:
             self.assertIn(tk.replace("_", " ").title(), synth_res["final_response"])
@@ -2040,6 +2053,300 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertEqual(payload.token_usage.total_tokens, 46)
         self.assertEqual(len(payload.retrieved_docs), 1)
         self.assertEqual(payload.retrieved_docs[0].chunk_id, "doc-1")
+
+    def test_m1_reranker_blends_qdrant_rank_and_prefers_level_scale_and_skips_stale_article_headers(self) -> None:
+        """Verifica M1: rescate del #1 multilingüe de Qdrant, preferencia de escala Nivell 1..6 y descarte de cabeceras obsoletas."""
+        from types import SimpleNamespace
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        candidates = [
+            RetrievedDocument(
+                chunk_id="lleida_art43",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Capítol 9",
+                articulo="Article 43 Gratificacions extraordinàries",
+                tipo_contenido="articulo",
+                text="Les empreses abonaran una gratificació d'estiu i una altra de Nadal.",
+                score=0.95,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_tbl25",
+                source_file="convenio_lleida_tablas_2025.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Taules Salarials 2025",
+                articulo="Taules Salarials 2025 (Salari Base)",
+                tipo_contenido="tabla_salarial",
+                text="| Nivells | A | B |\n| --- | --- | --- |\n| II | 1.711,46 € | 1.658,28 € |\n| III | 1.528,13 € | 1.468,13 € |",
+                score=0.90,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_cls_nivells",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="ANNEX I - Nivells salarials",
+                articulo="ANNEX I - Nivells salarials i classificació del personal (Nivells 1-6)",
+                tipo_contenido="articulo",
+                text="Nivell 1\nCaps\nNivell 2\nCap de sala\nNivell 3\nCambrers/es i dependents/es\nNivell 5\nAjudant cambrer/a",
+                score=0.82,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_annex2_noise",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="ANNEX II",
+                articulo="ANNEX II (Parte 2/3)",
+                tipo_contenido="tabla_salarial",
+                text="| LLOCS TREBALL ALEH | LLEIDA |\n| --- | --- |\n| Cambrer | Cambrer |",
+                score=0.84,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_stale_hdr2024",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Taules salarials 2024",
+                articulo="Taules salarials 2º any 2024",
+                tipo_contenido="articulo",
+                text="Tabla año 2024 sin importes.",
+                score=0.78,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_filler1",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Cap. 4",
+                articulo="Article 13 Mobilitat funcional",
+                tipo_contenido="articulo",
+                text="Movilidad funcional ordinaria.",
+                score=0.70,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_filler2",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Cap. 6",
+                articulo="Article 16 Ingressos",
+                tipo_contenido="articulo",
+                text="Ingresos en la empresa.",
+                score=0.69,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_filler3",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Cap. 9",
+                articulo="Article 35 Retribució",
+                tipo_contenido="articulo",
+                text="Estructura retributiva general.",
+                score=0.68,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_filler4",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Cap. 9",
+                articulo="Article 42 Nocturnitat",
+                tipo_contenido="articulo",
+                text="Trabajo nocturno entre 22h y 6h.",
+                score=0.67,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_filler5",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Cap. 10",
+                articulo="Article 44 Descans",
+                tipo_contenido="articulo",
+                text="Descanso semanal de dos días consecutivos.",
+                score=0.66,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_filler6",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Cap. 11",
+                articulo="Article 45 Permisos",
+                tipo_contenido="articulo",
+                text="Permisos retribuidos del personal.",
+                score=0.65,
+                matched_territorio="lleida",
+            ),
+            RetrievedDocument(
+                chunk_id="lleida_filler7",
+                source_file="convenio_lleida.md",
+                norma_titulo="Convenio Lleida",
+                capa_normativa="convenio_provincial",
+                territorio="lleida",
+                titulo_o_capitulo="Cap. 12",
+                articulo="Article 46 Excedència",
+                tipo_contenido="articulo",
+                text="Excedencia voluntaria y forzosa.",
+                score=0.64,
+                matched_territorio="lleida",
+            ),
+        ]
+
+        # Simulamos sesgo interlingüístico de Cohere: da 0.01 al #1 en catalán (art43) y puntúa más alto a fillers/cabecera 2024
+        cohere_scores_by_id = {
+            "lleida_art43": 0.01,
+            "lleida_tbl25": 0.30,
+            "lleida_cls_nivells": 0.15,
+            "lleida_annex2_noise": 0.45,
+            "lleida_stale_hdr2024": 0.40,
+            "lleida_filler1": 0.15,
+            "lleida_filler2": 0.14,
+            "lleida_filler3": 0.13,
+            "lleida_filler4": 0.12,
+            "lleida_filler5": 0.11,
+            "lleida_filler6": 0.10,
+            "lleida_filler7": 0.09,
+        }
+        fake_co = MagicMock()
+        fake_co.rerank.side_effect = lambda **kw: SimpleNamespace(
+            results=[
+                SimpleNamespace(index=i, relevance_score=cohere_scores_by_id[candidates[i].chunk_id])
+                for i in range(len(kw["documents"]))
+            ],
+            meta=SimpleNamespace(billed_units=SimpleNamespace(search_units=1)),
+        )
+
+        with (
+            patch.object(vs, "_will_use_cohere", return_value=True),
+            patch("src.retrieval.reranker.cohere.ClientV2", return_value=fake_co),
+        ):
+            selected = vs.rerank_and_select_by_territory(
+                candidates=candidates,
+                query="Salario base y pagas extras de camarero en Lleida",
+                territorios=["lleida"],
+                use_cohere_rerank=True,
+                role_context="camarero | Camarero/a",
+                requiere_tablas_salariales=True,
+            )
+
+        selected_ids = {d.chunk_id for d in selected}
+        self.assertIn("lleida_art43", selected_ids)
+        self.assertIn("lleida_cls_nivells", selected_ids)
+        self.assertNotIn("lleida_stale_hdr2024", selected_ids)
+
+    def test_m2_m3_state_only_does_not_inherit_global_sentinel_and_isolates_role_context(self) -> None:
+        """Verifica M3 (sin contagio de todas_las_provincias ni herencia en consultas estatales) y M2 (aislamiento role_context)."""
+        mock_state_only = QueryAnalysisSchema(
+            intent="HOSPITALITY_CORE",
+            motivo_clasificacion="Régimen disciplinario estatal VI ALEH.",
+            provincias_detectadas_en_turno_actual=[],
+            cambio_de_puesto_en_turno_actual=False,
+            requiere_consulta_normativa_bbdd=True,
+            requiere_convenio_provincial=False,
+            requiere_puesto_o_categoria=False,
+            es_comparativa_global=False,
+            consulta_autocontenida_resuelta="Qué consecuencias disciplinarias tiene el robo en el bar según el VI ALEH",
+            query_busqueda_hibrida="robo hurto faltas muy graves despido disciplinario VI ALEH",
+        )
+        state_req: LegalGraphState = {
+            "session_id": "ses-m3",
+            "query": "Si me pillan robando en el bar donde trabajo, qué me puede pasar?",
+            "session_slots": SessionContextSlots(
+                active_territorio=ALL_TERRITORIES_SENTINEL,
+                active_oficio_coloquial="camarero",
+                active_categoria_aleh="Camarero/a - Grupo II",
+            ).model_dump(),
+            "conversation_history": [],
+        }
+        with patch("src.graph.nodes._call_structured_llm", return_value=(mock_state_only, "mock")):
+            routed = self.nodes.analyze_and_route_node(state_req)
+
+        self.assertEqual(routed["route_decision"], "parallel_retrieve")
+        self.assertEqual(routed["territorios_normalizados"], [])
+        self.assertIsNone(routed["territorio_normalizado"])
+        self.assertFalse(routed["es_comparativa_global"])
+
+        _, rerank_q, role_ctx = self.nodes._build_retrieval_queries({**state_req, **routed})
+        self.assertIsNone(role_ctx)
+        self.assertNotIn("Camarero", rerank_q)
+
+        # Incluso si la consulta sí depende de convenio provincial (vacaciones), nunca hereda 'todas_las_provincias'
+        mock_prov_no_global = mock_state_only.model_copy(
+            update={"requiere_convenio_provincial": True, "requiere_puesto_o_categoria": False}
+        )
+        with patch("src.graph.nodes._call_structured_llm", return_value=(mock_prov_no_global, "mock")):
+            routed_prov = self.nodes.analyze_and_route_node(state_req)
+        self.assertEqual(routed_prov["territorios_normalizados"], [])
+        self.assertEqual(routed_prov["route_decision"], "ask_clarification")
+
+    def test_m5_auditor_catches_hallucinated_written_and_digit_deadlines(self) -> None:
+        """Verifica M5: el auditor detecta plazos temporales alucinados en letra ('noventa días') frente a 'sesenta días'."""
+        from src.graph.auditor import audit_numerical_and_citation_fidelity
+        from src.graph.state import LegalCitation, LegalSynthesisSchema
+
+        doc_et = RetrievedDocument(
+            chunk_id="et-art60",
+            source_file="estatuto_trabajadores_consolidado.md",
+            norma_titulo="Estatuto de los Trabajadores",
+            capa_normativa="estatuto_trabajadores",
+            territorio="estatal",
+            titulo_o_capitulo="Sección 4ª",
+            articulo="Artículo 60. Prescripción.",
+            tipo_contenido="articulo",
+            text="Las faltas muy graves prescriben a los sesenta días desde su conocimiento y a los seis meses de haberse cometido.",
+            score=0.95,
+        )
+        cite = LegalCitation(
+            norma="Estatuto de los Trabajadores",
+            capa_normativa="estatuto_trabajadores",
+            articulo_o_tabla="Art. 60.2",
+            extracto_clave="Prescripción a los sesenta días.",
+        )
+
+        synth_bad = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="ET Art. 60.2.",
+            citas_normativas=[cite],
+            respuesta_final_markdown="Conforme al Artículo 60.2 ET, las faltas muy graves prescriben a los noventa días y a los seis meses.",
+        )
+        rep_bad = audit_numerical_and_citation_fidelity(synth_bad, [doc_et])
+        self.assertFalse(rep_bad.passed)
+        self.assertIn("noventa días", rep_bad.unverified_numbers)
+
+        synth_ok = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="ET Art. 60.2.",
+            citas_normativas=[cite],
+            respuesta_final_markdown="Conforme al Artículo 60.2 ET, las faltas muy graves prescriben a los sesenta días (60 días) y a los seis meses.",
+        )
+        rep_ok = audit_numerical_and_citation_fidelity(synth_ok, [doc_et])
+        self.assertTrue(rep_ok.passed, msg=rep_ok.warnings)
+        self.assertEqual(rep_ok.unverified_numbers, [])
 
 
 if __name__ == "__main__":

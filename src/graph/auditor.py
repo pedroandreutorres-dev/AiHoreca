@@ -25,6 +25,75 @@ _SAFE_AST_BINOPS: dict[type[ast.operator], Any] = {
 }
 
 
+_CARDINAL_WORD_VALUES: dict[str, int] = {
+    "un": 1, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5,
+    "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10, "once": 11,
+    "doce": 12, "trece": 13, "catorce": 14, "quince": 15, "dieciseis": 16,
+    "diecisiete": 17, "dieciocho": 18, "diecinueve": 19, "veinte": 20,
+    "veintiun": 21, "veintiuno": 21, "veintiuna": 21, "veintidos": 22,
+    "veintitres": 23, "veinticuatro": 24, "veinticinco": 25, "veintiseis": 26,
+    "veintisiete": 27, "veintiocho": 28, "veintinueve": 29,
+    "treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60,
+    "setenta": 70, "ochenta": 80, "noventa": 90,
+    "cien": 100, "ciento": 100, "doscientos": 200, "doscientas": 200,
+    "trescientos": 300, "trescientas": 300, "cuatrocientos": 400, "cuatrocientas": 400,
+    "quinientos": 500, "quinientas": 500, "seiscientos": 600, "seiscientas": 600,
+    "setecientos": 700, "setecientas": 700, "ochocientos": 800, "ochocientas": 800,
+    "novecientos": 900, "novecientas": 900,
+}
+
+_CARDINAL_WORD_TOKEN_RE = "|".join(sorted(_CARDINAL_WORD_VALUES.keys(), key=len, reverse=True))
+_UNIT_PATTERN = r"d[ií]as?|dies|semanas?|setman(?:a|es)|mes(?:es|os)?|a[ñn]os?|anys?"
+_DIGIT_DURATION_RE = re.compile(rf"\b(\d{{1,4}})\s+({_UNIT_PATTERN})\b", flags=re.IGNORECASE)
+_WORD_DURATION_RE = re.compile(
+    rf"\b((?:(?:{_CARDINAL_WORD_TOKEN_RE})(?:\s+y\s+(?:{_CARDINAL_WORD_TOKEN_RE})|\s+(?:{_CARDINAL_WORD_TOKEN_RE}))*))\s+({_UNIT_PATTERN})\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _spanish_words_to_int(raw_words: str) -> Optional[int]:
+    """Convierte numerales cardinales españoles escritos (1..999) a entero; None si no es válido."""
+    tokens = [t for t in normalize_text(raw_words).split() if t and t != "y"]
+    if not tokens:
+        return None
+    total = 0
+    for tok in tokens:
+        val = _CARDINAL_WORD_VALUES.get(tok)
+        if val is None:
+            return None
+        total += val
+    return total if total > 0 else None
+
+
+def _normalize_duration_unit(raw_unit: str) -> str:
+    u = normalize_text(raw_unit).strip()
+    if u.startswith(("dia", "die")):
+        return "dia"
+    if u.startswith(("semana", "setman")):
+        return "semana"
+    if u.startswith("mes"):
+        return "mes"
+    return "ano"
+
+
+def _extract_duration_claims(text: str) -> list[tuple[int, str, str]]:
+    """Extrae pares (valor_entero, unidad_canonica, texto_literal) de plazos en cifra o letra."""
+    claims: list[tuple[int, str, str]] = []
+    src = text or ""
+    for m in _DIGIT_DURATION_RE.finditer(src):
+        try:
+            val = int(m.group(1))
+        except ValueError:
+            continue
+        if val > 0:
+            claims.append((val, _normalize_duration_unit(m.group(2)), m.group(0).strip()))
+    for m in _WORD_DURATION_RE.finditer(src):
+        val = _spanish_words_to_int(m.group(1))
+        if val is not None and val > 0:
+            claims.append((val, _normalize_duration_unit(m.group(2)), m.group(0).strip()))
+    return claims
+
+
 def normalize_number_token(num_str: str) -> str:
     """Normaliza representaciones numéricas españolas ('1.267,69' -> '1267.69') para verificación literal."""
     s = num_str.strip()
@@ -692,6 +761,17 @@ def audit_numerical_and_citation_fidelity(
         flags=re.IGNORECASE,
     )
 
+    corpus_durations: set[tuple[int, str]] = {(12, "mes")}
+    for c_val, c_unit, _ in _extract_duration_claims(f"{combined_corpus}\n{user_query}"):
+        corpus_durations.add((c_val, c_unit))
+    for c_val, c_unit in list(corpus_durations):
+        if c_unit == "ano" and c_val <= 10:
+            corpus_durations.add((c_val * 12, "mes"))
+        elif c_unit == "mes" and c_val in (1, 2, 3, 6):
+            corpus_durations.add((c_val * 30, "dia"))
+        elif c_unit == "semana" and c_val in (1, 2):
+            corpus_durations.add((c_val * 7, "dia"))
+
     verified: list[str] = []
     derived: list[str] = list(derived_display_list)
     unverified: list[str] = []
@@ -716,6 +796,18 @@ def audit_numerical_and_citation_fidelity(
         else:
             if raw_num not in unverified:
                 unverified.append(raw_num)
+
+    for d_val, d_unit, d_span in _extract_duration_claims(synthesis.respuesta_final_markdown):
+        if d_val <= 1:
+            continue
+        is_grounded_duration = (
+            (d_val, d_unit) in corpus_durations
+            or str(d_val) in norm_corpus_numbers
+            or str(d_val) in norm_query_numbers
+            or _has_close_float(sorted_verified_floats, float(d_val), 0.02)
+        )
+        if not is_grounded_duration and d_span not in unverified:
+            unverified.append(d_span)
 
     warnings: list[str] = []
     territory_consistent = True

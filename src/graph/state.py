@@ -190,7 +190,8 @@ class QueryAnalysisSchema(BaseModel):
             "fusiona aquella pregunta pendiente con el nuevo dato. (B) Si NO había consulta bloqueada y el usuario formula una repregunta o nueva duda en la conversación, "
             "reescribe ÚNICAMENTE la nueva duda de este turno contextualizada con el perfil activo de la sesión, "
             "PROHIBIDO volver a incluir en la reescritura preguntas que ya fueron respondidas en turnos anteriores. "
-            "(C) CIERRE CUANTITATIVO: Cuando el usuario aporte en seguimiento cualquier parámetro cuantitativo, temporal o contractual (fecha de inicio/fin, duración, horas de jornada, días trabajados, antigüedad, número de festivos, etc.) vinculado a un derecho o magnitud cuantificable tratado en la sesión, formula la consulta exigiendo explícitamente el cálculo numérico exacto resultante para ese parámetro, no solo cómo afecta en abstracto."
+            "(C) CIERRE CUANTITATIVO: Cuando el usuario aporte en seguimiento cualquier parámetro cuantitativo, temporal o contractual (fecha de inicio/fin, duración, horas de jornada, días trabajados, antigüedad, número de festivos, etc.) vinculado a un derecho o magnitud cuantificable tratado en la sesión, formula la consulta exigiendo explícitamente el cálculo numérico exacto resultante para ese parámetro, no solo cómo afecta en abstracto. "
+            "FORMATO OBLIGATORIO: formula SIEMPRE la pregunta o petición operativa resultante (nunca descripciones pasivas en tercera persona tipo 'El usuario aclara/informa que...')."
         )
     )
     query_busqueda_hibrida: str = Field(
@@ -332,6 +333,17 @@ class BatchComparisonExtractionSchema(BaseModel):
     filas: list[TerritoryComparisonRow] = Field(
         default_factory=list,
         description="Lista de filas comparativas verificadas, una por cada territorio incluido en el lote.",
+    )
+
+
+class MassiveComparisonSummarySchema(BaseModel):
+    """Esquema estructurado para fase Reduce analítica sobre la tabla comparativa interprovincial."""
+
+    resumen_analitico_markdown: str = Field(
+        description=(
+            "Síntesis ejecutiva concisa en Markdown que responde directamente la pregunta comparativa del usuario "
+            "(máximos, mínimos, empates, rangos y matices de unidades) basándose exclusivamente en las filas de la tabla."
+        )
     )
 
 

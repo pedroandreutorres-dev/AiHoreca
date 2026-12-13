@@ -757,7 +757,7 @@ class AiHorecaVectorStore:
         aspectos: Optional[list[str]],
         matched_specs: list[str],
     ) -> list[str]:
-        """#1c Construye consultas BM25 dinámicas para aspectos del router no cubiertos ya por _TOPIC_BM25_SPECS."""
+        """#1c Construye consultas BM25 dinámicas a partir de los aspectos del router sin listas fijas por materia."""
         if not aspectos:
             return []
         already_matched_surface = " ".join(matched_specs).lower()
@@ -768,14 +768,11 @@ class AiHorecaVectorStore:
                 continue
             nfkd = unicodedata.normalize("NFKD", clean.lower())
             plain = "".join(c for c in nfkd if not unicodedata.combining(c))
-            if any(re.search(pat, clean) for _, pat, _ in cls._TOPIC_BM25_SPECS):
-                continue
             tokens = [
                 tok
                 for tok in re.findall(r"[a-z0-9]{4,}", plain)
                 if tok not in cls._ASPECT_STOPWORDS
             ]
-            # Evitar lanzar consultas BM25 redundantes si todos los tokens ya están en las specs previas
             novel_tokens = [t for t in tokens if t[:5] not in already_matched_surface]
             if novel_tokens:
                 q_str = " ".join(dict.fromkeys(tokens))
@@ -835,11 +832,7 @@ class AiHorecaVectorStore:
         layer_results = self._run_query_specs(query_specs)
         return self._deduplicate_docs(layer_results["et"] + layer_results["aleh"])
 
-    _TOPIC_BM25_SPECS: tuple[tuple[str, str, str], ...] = tuple(
-        (topic_id, q_pat, bm25_terms)
-        for topic_id, q_pat, _, bm25_terms, _ in tc.LABOR_TOPIC_SPECS
-        if bm25_terms
-    )
+    _TOPIC_BM25_SPECS: tuple[tuple[str, str, str], ...] = ()
 
     def retrieve_territory_candidates(
         self,
@@ -886,38 +879,6 @@ class AiHorecaVectorStore:
             else None
         )
 
-        aspect_surface = " ".join(str(a or "") for a in (aspectos_a_resolver or []))
-        boost_surface = f"{query} {aspect_surface}".strip()
-        topic_boosts: list[str] = []
-        if re.search(r"(?i)pagas?\s+extra|gratificaci[óo][ns]", boost_surface):
-            topic_boosts.append("gratificaciones extraordinarias gratificacións extraordinarias pagas extraordinarias pagas extras")
-        if re.search(r"(?i)horas?\s+extra|divisor\s+anual", boost_surface):
-            topic_boosts.append("horas extraordinarias horas extras valor hora normal divisor anual")
-        if re.search(r"(?i)nocturn", boost_surface):
-            topic_boosts.append("jornada nocturna xornada nocturna horas nocturnas trabajo nocturno traballo nocturno complemento nocturno nocturnidad nocturnidade")
-        if re.search(r"(?i)\bipc\b|revisi[óo]n\s+salarial|paritaria|paga\s+[úu]nica|plus\s+(?:de\s+)?transporte", boost_surface):
-            topic_boosts.append("revisión salarial ipc comisión paritaria cláusula garantía paga única plus transporte")
-        if re.search(r"(?i)jornada|xornada|vacaci[óo]n|descanso", boost_surface):
-            topic_boosts.append("jornada anual xornada laboral vacaciones vacacións descanso semanal")
-        if re.search(r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?", boost_surface):
-            topic_boosts.append("antigüedad trienio cuatrienio quinquenio bienio años de servicio")
-        if re.search(r"(?i)economato", boost_surface):
-            topic_boosts.append("cooperativas de consumo ayuda de economato extrasalarial")
-        if re.search(r"(?i)\bmanutenci[óo]n\b", boost_surface):
-            topic_boosts.append("complemento por manutención comidas cenas especie alojamiento")
-        if re.search(r"(?i)(?:plus|complemento)(?:\s+\w+){0,2}\s+formaci[óo]n", boost_surface):
-            topic_boosts.append("plus compensatorio de formación complemento por formación 14 pagas")
-        if re.search(r"(?i)domingos?|festivos?|transporte|ropa", boost_surface):
-            topic_boosts.append("plus de transporte mantenimiento de ropa plus salarial de domingos plus salarial de festivos")
-        if is_remuneration_query and not topic_boosts:
-            topic_boosts.append("gratificaciones extraordinarias gratificacións extraordinarias pagas extras salario base")
-
-        pay_sparse_vec = (
-            self._get_query_sparse_vec(f"{search_query} {' '.join(topic_boosts)}")
-            if topic_boosts
-            else None
-        )
-
         def _spec(
             name: str,
             tipo: str,
@@ -942,32 +903,23 @@ class AiHorecaVectorStore:
             )
 
         query_specs: list[tuple[str, dict]] = [_spec("prov_art", "articulo", max(top_k_per_layer + 4, 10))]
-        if pay_sparse_vec is not None:
-            query_specs.append(_spec("prov_pay_art", "articulo", 6, sp_vec=pay_sparse_vec))
         if fetch_tables:
             query_specs.append(_spec("prov_tables", "tabla_salarial", max(top_k_per_layer * 6, 36)))
             if is_remuneration_query:
                 cls_sparse_vec = self._get_query_sparse_vec(
-                    f"anexo clasificación empresas establecimientos grupos categorías niveles retributivos {query}"
+                    f"anexo clasificacion categorias niveles grupos establecimientos {query}"
                 )
                 query_specs.append(_spec("prov_cls_tables", "tabla_salarial", 3, sp_vec=cls_sparse_vec))
         query_specs.append(_spec("prov_anexo", "anexo_o_disposicion", 4 if is_remuneration_query else 2, q=query))
 
         layer_results = self._run_query_specs(query_specs)
 
-        topic_surface = f"{query} {topic_source_query or ''} {aspect_surface}".strip()
-        matched_bm25_topics = [
-            bm25_terms
-            for _, pat, bm25_terms in self._TOPIC_BM25_SPECS
-            if re.search(pat, topic_surface)
-        ]
-        dynamic_aspect_queries = self._extract_dynamic_aspect_bm25_queries(
+        matched_bm25_topics = self._extract_dynamic_aspect_bm25_queries(
             aspectos_a_resolver,
-            matched_bm25_topics,
-        )
-        matched_bm25_topics = (matched_bm25_topics + dynamic_aspect_queries)[:8]
+            [],
+        )[:8]
         cls_bm25_terms = (
-            "categorías clasificación establecimientos hoteles restaurantes estrellas tenedores"
+            "clasificacion categorias niveles grupos establecimientos"
             if (is_remuneration_query and fetch_tables)
             else None
         )
@@ -990,9 +942,9 @@ class AiHorecaVectorStore:
                         cls_bm25_terms,
                         capa_normativa="convenio_provincial",
                         provincia=norm_p,
-                        tipo_contenido="articulo",
+                        tipo_contenido=None,
                         subsector=agreement_subsector,
-                        top_k=2,
+                        top_k=4,
                     )
                 )
             bm25_results = self._run_calls(bm25_calls)

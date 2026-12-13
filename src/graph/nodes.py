@@ -72,6 +72,7 @@ from src.graph.state import (
     LegalCitation,
     LegalGraphState,
     LegalSynthesisSchema,
+    MassiveComparisonSummarySchema,
     QueryAnalysisSchema,
     RouteDecision,
     SessionContextSlots,
@@ -262,14 +263,18 @@ class AiHorecaGraphNodes:
         elif is_global_request_in_turn and analysis.intent != "OUT_OF_SCOPE" and not aviso_geo:
             candidate_provs = list(canonical_all)
             is_all_indexed = bool(canonical_all)
-        elif aviso_geo:
-            # Topónimo homónimo sin coincidencia en el territorio activo: nunca heredar silenciosamente
+        elif aviso_geo or not analysis.requiere_convenio_provincial:
+            # Topónimo homónimo sin coincidencia o materia puramente estatal: nunca heredar territorios previos
             candidate_provs = []
         else:
             raw_slot_terr = (slots.active_territorio or "").strip()
             if raw_slot_terr.lower() == ALL_TERRITORIES_SENTINEL:
-                candidate_provs = list(canonical_all)
-                is_all_indexed = bool(canonical_all)
+                # Nunca contagiar 'todas_las_provincias' a un turno independiente no comparativo
+                if slots.pending_clarification_query or is_global_request_in_turn:
+                    candidate_provs = list(canonical_all)
+                    is_all_indexed = bool(canonical_all)
+                else:
+                    candidate_provs = []
             else:
                 candidate_provs = _collapse_multiprovincial_territories(
                     _parse_prov_items([raw_slot_terr] if raw_slot_terr else []),
@@ -644,6 +649,8 @@ class AiHorecaGraphNodes:
         """Construye de forma uniforme la query enriquecida, query de rerank y contexto del puesto."""
         effective_query = state.get("effective_query") or state.get("query", "")
         enriched_query = state.get("query_busqueda_hibrida") or effective_query
+        if state.get("requiere_puesto_o_categoria") is False:
+            return enriched_query, effective_query, None
         oficio = state.get("oficio_coloquial_detectado")
         cat_aleh = state.get("categoria_profesional_aleh")
         area_aleh = state.get("area_funcional_aleh")
@@ -1261,8 +1268,9 @@ class AiHorecaGraphNodes:
         """Síntesis Map-Reduce paralela por lotes para comparativas de N territorios sin tope ni truncamientos."""
         raw_query = state.get("query", "")
         effective_query = state.get("effective_query") or raw_query
-        cat_aleh = state.get("categoria_profesional_aleh")
-        area_aleh = state.get("area_funcional_aleh")
+        effective_role_applies = state.get("requiere_puesto_o_categoria") is not False
+        cat_aleh = state.get("categoria_profesional_aleh") if effective_role_applies else None
+        area_aleh = state.get("area_funcional_aleh") if effective_role_applies else None
         condiciones_activas = state.get("condiciones_activas") or {}
         aspectos_a_resolver = state.get("aspectos_a_resolver") or []
         retry_count = int(state.get("audit_retry_count") or 0)
@@ -1440,8 +1448,18 @@ class AiHorecaGraphNodes:
             ordered_terrs,
             self.indexed_territories,
         )
+        reduce_summary = self._reduce_massive_comparison_summary(
+            raw_query=raw_query,
+            effective_query=effective_query,
+            ordered_terrs=ordered_terrs,
+            md_rows=md_rows,
+            preferred_model=GEMINI_LITE_MODEL,
+            usage_out=all_usage,
+        )
         role_header = f"**Puesto / Categoría de referencia:** {cat_aleh}\n\n" if cat_aleh else ""
+        reduce_block = f"{reduce_summary}\n\n" if reduce_summary else ""
         final_md = (
+            f"{reduce_block}"
             f"### Comparativa Interprovincial ({len(ordered_terrs)} convenios — {scope_title})\n\n"
             f"{role_header}"
             "| Territorio | Norma y Artículo/Tabla | Regla / Cuantía Aplicable |\n"
@@ -1472,6 +1490,50 @@ class AiHorecaGraphNodes:
             "models_used": models_used,
             "usage_events": all_usage,
         }
+
+    def _reduce_massive_comparison_summary(
+        self,
+        raw_query: str,
+        effective_query: str,
+        ordered_terrs: list[str],
+        md_rows: list[str],
+        preferred_model: str,
+        usage_out: list[dict[str, Any]],
+    ) -> Optional[str]:
+        """Fase Reduce en comparativas masivas: responde la pregunta analítica directamente sobre las filas extraídas."""
+        if not md_rows:
+            return None
+        reduce_prompt = (
+            f"PREGUNTA ORIGINAL DEL USUARIO: {raw_query}\n"
+            f"CONSULTA RESUELTA: {effective_query}\n"
+            f"TOTAL CONVENIOS COMPARADOS: {len(ordered_terrs)}\n\n"
+            "TABLA COMPARATIVA EXTRAÍDA:\n"
+            + "\n".join(md_rows)
+        )
+        reduce_sys = (
+            "Eres un Analista Jurídico-Laboral Senior. Acabas de recibir una tabla comparativa verificada de todos los convenios indexados. "
+            "Redacta una síntesis ejecutiva breve y directa en Markdown que responda exactamente la pregunta analítica del usuario "
+            "(máximos, mínimos, empates, rangos o diferencias clave entre territorios) apoyándote EXCLUSIVAMENTE en los datos de la tabla adjunta. "
+            "No inventes cifras ni conclusiones que no figuren en la tabla, distingue unidades cuando proceda (p. ej. días naturales vs. laborables) "
+            "y advierte si varios convenios aplicaron suelo estatal supletorio o carecieron de regulación específica."
+        )
+        try:
+            summary_obj, _ = _call_structured_llm(
+                prompt=reduce_prompt,
+                schema=MassiveComparisonSummarySchema,
+                preferred_model=preferred_model,
+                system_instruction=reduce_sys,
+                temperature=0.0,
+                usage_out=usage_out,
+                step_name="synthesize_reduce_summary",
+                timeout_ms=15000,
+                thinking_level="minimal",
+            )
+            txt = (summary_obj.resumen_analitico_markdown or "").strip()
+            return txt or None
+        except Exception as exc:
+            logger.warning("Fallo en fase Reduce de comparativa masiva (se entrega solo tabla): %s", exc)
+            return None
 
     def audit_output_node(self, state: LegalGraphState) -> LegalGraphState:
         """Nodo 5 (CPU Determinista): audita cifras/citas y dispara hasta 1 reintento de síntesis si falla."""
