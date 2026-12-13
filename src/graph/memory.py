@@ -8,7 +8,7 @@ Principios de ingeniería:
    - `get_compact_history()` devuelve únicamente una ventana deslizante ligera (`max_turns=4`) con resúmenes
      estructurales de las respuestas del asistente (<250 tokens), evitando intoxicar el router con tablas extensas.
 3. Protección contra envenenamiento de estado (*State Poisoning*):
-   - Si un turno intermedio es bloqueado por `OUT_OF_SCOPE` o `UNSUPPORTED_PROVINCE` (ej. consulta puntual sobre Valencia),
+   - Si un turno intermedio es bloqueado por `OUT_OF_SCOPE` o `UNSUPPORTED_PROVINCE` (ej. consulta puntual sobre otro país o sector ajeno),
      el turno se registra en la auditoría pero NO corrompe el `active_territorio` válido previo de la sesión.
 """
 
@@ -47,10 +47,7 @@ class SessionMemoryStore:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         if self.db_path.exists() and not os.access(self.db_path, os.W_OK):
             try:
-                os.chmod(
-                    self.db_path,
-                    stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH,
-                )
+                os.chmod(self.db_path, stat.S_IRUSR | stat.S_IWUSR)
             except Exception:
                 pass
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
@@ -372,7 +369,7 @@ class SessionMemoryStore:
                     for k, v in incoming_cond.items()
                     if str(k).strip() and str(v).strip()
                 }
-        # Nota crítica: si route == "block_out_of_scope" (ej. pregunta puntual sobre Valencia o accidente),
+        # Nota crítica: si route == "block_out_of_scope" (ej. pregunta puntual sobre otro sector o ámbito extranjero),
         # NO sobreescribimos new_territorio, new_cat_aleh ni new_condiciones para no envenenar el estado válido de la sesión.
 
         # Construir resumen semántico compacto de la respuesta del asistente para memoria episódica
@@ -767,3 +764,152 @@ class SessionMemoryStore:
                 conn.execute("DELETE FROM sessions WHERE session_id = ?", (sid,))
 
         return len(stale) + len(orphans)
+
+    def merge_from_sqlite(self, other_db_path: Path) -> int:
+        """Fusiona sesiones y turnos desde otra base SQLite (p. ej. réplica remota) sin duplicar ni perder votos."""
+        other_path = Path(other_db_path)
+        if not other_path.exists():
+            return 0
+
+        try:
+            other_conn = sqlite3.connect(f"file:{other_path}?mode=ro", uri=True, timeout=10.0)
+        except Exception:
+            other_conn = sqlite3.connect(str(other_path), timeout=10.0)
+        other_conn.row_factory = sqlite3.Row
+        try:
+            remote_sessions = other_conn.execute("SELECT * FROM sessions").fetchall()
+            remote_turns = other_conn.execute("SELECT * FROM session_turns").fetchall()
+        except sqlite3.Error:
+            return 0
+        finally:
+            other_conn.close()
+
+        merged_changes = 0
+        with self._connect() as conn:
+            local_sessions = {
+                row["session_id"]: str(row["updated_at"] or "")
+                for row in conn.execute("SELECT session_id, updated_at FROM sessions").fetchall()
+            }
+            for rs in remote_sessions:
+                rs_dict = dict(rs)
+                sid = str(rs_dict.get("session_id") or "").strip()
+                if not sid:
+                    continue
+                rem_updated = str(rs_dict.get("updated_at") or "")
+                if sid not in local_sessions:
+                    conn.execute(
+                        """
+                        INSERT INTO sessions (
+                            session_id, title, active_territorio, active_oficio_coloquial,
+                            active_categoria_aleh, active_area_funcional_aleh,
+                            pending_clarification_query, active_condiciones_json,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            sid,
+                            rs_dict.get("title") or sid,
+                            rs_dict.get("active_territorio"),
+                            rs_dict.get("active_oficio_coloquial"),
+                            rs_dict.get("active_categoria_aleh"),
+                            rs_dict.get("active_area_funcional_aleh"),
+                            rs_dict.get("pending_clarification_query"),
+                            rs_dict.get("active_condiciones_json") or "{}",
+                            rs_dict.get("created_at") or rem_updated or self._now_iso(),
+                            rem_updated or self._now_iso(),
+                        ),
+                    )
+                    local_sessions[sid] = rem_updated
+                    merged_changes += 1
+                elif rem_updated > local_sessions[sid]:
+                    conn.execute(
+                        """
+                        UPDATE sessions
+                        SET title = ?, active_territorio = ?, active_oficio_coloquial = ?,
+                            active_categoria_aleh = ?, active_area_funcional_aleh = ?,
+                            pending_clarification_query = ?, active_condiciones_json = ?,
+                            updated_at = ?
+                        WHERE session_id = ?
+                        """,
+                        (
+                            rs_dict.get("title") or sid,
+                            rs_dict.get("active_territorio"),
+                            rs_dict.get("active_oficio_coloquial"),
+                            rs_dict.get("active_categoria_aleh"),
+                            rs_dict.get("active_area_funcional_aleh"),
+                            rs_dict.get("pending_clarification_query"),
+                            rs_dict.get("active_condiciones_json") or "{}",
+                            rem_updated,
+                            sid,
+                        ),
+                    )
+                    local_sessions[sid] = rem_updated
+                    merged_changes += 1
+
+            local_turns = {
+                (row["session_id"], int(row["turn_index"])): (
+                    int(row["id"]),
+                    str(row["user_feedback"] or "SIN_VOTO"),
+                )
+                for row in conn.execute(
+                    "SELECT id, session_id, turn_index, user_feedback FROM session_turns"
+                ).fetchall()
+            }
+            for rt in remote_turns:
+                rt_dict = dict(rt)
+                sid = str(rt_dict.get("session_id") or "").strip()
+                if not sid or sid not in local_sessions:
+                    continue
+                tidx = int(rt_dict.get("turn_index") or 0)
+                rem_fb = str(rt_dict.get("user_feedback") or "SIN_VOTO")
+                key = (sid, tidx)
+                if key not in local_turns:
+                    conn.execute(
+                        """
+                        INSERT INTO session_turns (
+                            session_id, turn_index, timestamp, user_query, effective_query,
+                            intent, route_decision, territorio, oficio_detectado,
+                            categoria_aleh, area_funcional_aleh, assistant_summary,
+                            final_response, audit_json, timings_json, models_json,
+                            usage_json, user_feedback, feedback_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            sid,
+                            tidx,
+                            rt_dict.get("timestamp") or self._now_iso(),
+                            rt_dict.get("user_query") or "",
+                            rt_dict.get("effective_query") or "",
+                            rt_dict.get("intent") or "OUT_OF_SCOPE",
+                            rt_dict.get("route_decision") or "block_out_of_scope",
+                            rt_dict.get("territorio"),
+                            rt_dict.get("oficio_detectado"),
+                            rt_dict.get("categoria_aleh"),
+                            rt_dict.get("area_funcional_aleh"),
+                            rt_dict.get("assistant_summary") or "",
+                            rt_dict.get("final_response") or "",
+                            rt_dict.get("audit_json") or "{}",
+                            rt_dict.get("timings_json") or "{}",
+                            rt_dict.get("models_json") or "{}",
+                            rt_dict.get("usage_json") or "{}",
+                            rem_fb,
+                            rt_dict.get("feedback_at"),
+                        ),
+                    )
+                    local_turns[key] = (-1, rem_fb)
+                    merged_changes += 1
+                else:
+                    local_id, local_fb = local_turns[key]
+                    if local_fb in ("", "SIN_VOTO") and rem_fb not in ("", "SIN_VOTO"):
+                        conn.execute(
+                            """
+                            UPDATE session_turns
+                            SET user_feedback = ?, feedback_at = ?
+                            WHERE id = ?
+                            """,
+                            (rem_fb, rt_dict.get("feedback_at"), local_id),
+                        )
+                        local_turns[key] = (local_id, rem_fb)
+                        merged_changes += 1
+
+        return merged_changes

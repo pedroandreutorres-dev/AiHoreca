@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Optional, Sequence, Type, TypeVar
+from typing import Any, Callable, Optional, Sequence, Type, TypeVar
 
 from google.genai import types
 from pydantic import BaseModel
@@ -67,6 +67,7 @@ def call_structured_llm(
     client_factory: Optional[Any] = None,
     default_fallback_models: Optional[Sequence[str]] = None,
     max_total_seconds: Optional[float] = 75.0,
+    validator: Optional[Callable[[T, str], None]] = None,
 ) -> tuple[T, str]:
     """Ejecuta una llamada estructurada (JSON Schema Pydantic) con failover multi-modelo y reintento ante 503/504."""
     call_t0 = time.perf_counter()
@@ -157,12 +158,8 @@ def call_structured_llm(
                     raw_text = (response.text or "").strip()
                     parsed_obj = schema.model_validate_json(raw_text)
 
-                if hasattr(parsed_obj, "respuesta_final_markdown"):
-                    md_body = getattr(parsed_obj, "respuesta_final_markdown", "").strip()
-                    if len(md_body) < 300 or md_body.endswith("(") or md_body.endswith(":"):
-                        raise ValueError(
-                            f"Generación truncada prematuramente en {model_name} (len={len(md_body)})."
-                        )
+                if validator is not None:
+                    validator(parsed_obj, model_name)
                 elapsed_ms = round((time.perf_counter() - t_attempt) * 1000, 1)
                 if usage_out is not None:
                     usage_out.append(

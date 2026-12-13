@@ -13,6 +13,7 @@ import cohere
 
 from src.config import (
     COHERE_RERANK_MODEL,
+    MASSIVE_COMPARISON_BATCH_THRESHOLD,
     QUOTA_ALEH_CHUNKS,
     QUOTA_ESTATUTO_CHUNKS,
     QUOTA_PROVINCIAL_ARTICLES,
@@ -266,7 +267,7 @@ def _compute_selection_budgets(
     final_top_k: int,
     needs_tables: bool,
 ) -> tuple[bool, int, int]:
-    is_massive_comp = len(norm_territorios) > 6
+    is_massive_comp = len(norm_territorios) > MASSIVE_COMPARISON_BATCH_THRESHOLD
     effective_table_quota = (
         (2 if needs_tables else 0) if is_massive_comp else (QUOTA_PROVINCIAL_TABLES if needs_tables else 0)
     )

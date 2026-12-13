@@ -17,8 +17,10 @@ from src.config import (
     AUDIT_CURSOR_PATH,
     AUDIT_REPORTS_DIR,
     COHERE_RERANK_USD_PER_1K_UNITS,
+    DEFAULT_MODEL_RATE_USD as _DEFAULT_RATE_USD,
     HF_SQUASH_INTERVAL_DAYS,
     LOGS_DIR,
+    MODEL_RATES_PER_1M_USD,
     SESSION_ARCHIVE_DIR,
     SESSION_COSTS_HISTORY_PATH,
     SESSION_RETENTION_DAYS,
@@ -35,21 +37,6 @@ try:
 except Exception:  # pragma: no cover
     LOCAL_TZ = timezone.utc
 
-# Tarifas de referencia por 1M tokens en USD: (input, output, cached_input)
-MODEL_RATES_PER_1M_USD: dict[str, tuple[float, float, float]] = {
-    "gemini-2.5-flash-lite": (0.10, 0.40, 0.01),
-    "gemini-3.1-flash-lite": (0.25, 1.50, 0.025),
-    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
-    "gemini-2.5-flash": (0.30, 2.50, 0.03),
-    "gemini-3-flash-preview": (0.50, 3.00, 0.05),
-    "gemini-3.6-flash": (0.75, 3.75, 0.075),
-    "gemini-3.8-flash": (0.75, 3.75, 0.075),
-    "gemini-2.5-pro": (1.25, 10.00, 0.125),
-    "gemini-3.1-pro-preview": (2.00, 12.00, 0.20),
-    "gemini-embedding-001": (0.15, 0.0, 0.0),
-    "gemini-embedding-2": (0.20, 0.0, 0.0),
-}
-_DEFAULT_RATE_USD = (0.30, 2.50, 0.03)
 _REPORT_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_informe_auditoria\.md$")
 GOLDEN_CANDIDATES_PATH = LOGS_DIR / "candidatos_golden.jsonl"
 

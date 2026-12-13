@@ -31,6 +31,8 @@ from src.config import (
     GEMINI_FALLBACK_MODELS,
     GEMINI_LITE_MODEL,
     GEMINI_REASONING_MODEL,
+    MASSIVE_COMPARISON_BATCH_SIZE,
+    MASSIVE_COMPARISON_BATCH_THRESHOLD,
     PROCESSED_DATA_DIR,
     RETRIEVAL_FINAL_TOP_K,
     RETRIEVAL_TOP_K_PER_LAYER,
@@ -102,8 +104,13 @@ _GLOBAL_COMPARISON_RE = re.compile(
     re.IGNORECASE,
 )
 
-MASSIVE_COMPARISON_BATCH_THRESHOLD = 6
-MASSIVE_COMPARISON_BATCH_SIZE = 5
+def _validate_synthesis_response(parsed_obj: Any, model_name: str) -> None:
+    """Valida que la síntesis jurídica no esté vacía ni truncada prematuramente."""
+    md_body = (getattr(parsed_obj, "respuesta_final_markdown", "") or "").strip()
+    if len(md_body) < 300 or md_body.endswith("(") or md_body.endswith(":"):
+        raise ValueError(
+            f"Generación truncada prematuramente en {model_name} (len={len(md_body)})."
+        )
 
 
 def _call_structured_llm(
@@ -117,6 +124,7 @@ def _call_structured_llm(
     timeout_ms: Optional[int] = None,
     thinking_level: Optional[str] = None,
     fallback_models: Optional[Any] = None,
+    validator: Optional[Any] = None,
 ) -> tuple[Any, str]:
     """Delegado compat-test hacia `src.llm.client.call_structured_llm`."""
     return _call_structured_llm_impl(
@@ -132,6 +140,7 @@ def _call_structured_llm(
         fallback_models=fallback_models,
         client_factory=get_genai_client,
         default_fallback_models=GEMINI_FALLBACK_MODELS,
+        validator=validator,
     )
 
 
@@ -1222,6 +1231,7 @@ class AiHorecaGraphNodes:
             step_name=step_name,
             timeout_ms=25000,
             fallback_models=synth_fallbacks,
+            validator=_validate_synthesis_response,
         )
 
         final_md = synthesis.respuesta_final_markdown or ""

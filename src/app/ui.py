@@ -7,7 +7,6 @@ Ejecutar con:
 from __future__ import annotations
 
 import html
-import importlib
 from pathlib import Path
 import sys
 import time
@@ -20,29 +19,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import src.config as _cfg
-if not all(
-    hasattr(_cfg, name)
-    for name in (
-        "CONTACT_EMAIL",
-        "DEMO_MAX_TURNS_PER_SESSION",
-        "DEMO_MIN_SECONDS_BETWEEN_TURNS",
-        "SESSION_RETENTION_DAYS",
-    )
-):
-    _cfg = importlib.reload(_cfg)
-
-import src.app.service as _svc_mod
-if not hasattr(_svc_mod.AiHorecaEngineService, "_rebind_reloaded_symbols"):
-    _svc_mod = importlib.reload(_svc_mod)
-AiHorecaEngineService = _svc_mod.AiHorecaEngineService
-SessionSummary = _svc_mod.SessionSummary
-TurnExecutionPayload = _svc_mod.TurnExecutionPayload
-
-CONTACT_EMAIL: str = getattr(_cfg, "CONTACT_EMAIL", "pedroandreutorres@gmail.com")
-DEMO_MAX_TURNS_PER_SESSION: int = int(getattr(_cfg, "DEMO_MAX_TURNS_PER_SESSION", 15))
-DEMO_MIN_SECONDS_BETWEEN_TURNS: float = float(getattr(_cfg, "DEMO_MIN_SECONDS_BETWEEN_TURNS", 4.0))
-SESSION_RETENTION_DAYS: int = int(getattr(_cfg, "SESSION_RETENTION_DAYS", 90))
+from src.app.service import AiHorecaEngineService, SessionSummary, TurnExecutionPayload
+from src.config import (
+    CONTACT_EMAIL,
+    DEMO_MAX_TURNS_PER_SESSION,
+    DEMO_MIN_SECONDS_BETWEEN_TURNS,
+    MASSIVE_COMPARISON_BATCH_THRESHOLD,
+    SESSION_RETENTION_DAYS,
+)
 
 ASSISTANT_AVATAR_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
@@ -93,9 +77,9 @@ def _inject_editorial_theme() -> None:
 
 
 @st.cache_resource(show_spinner="Preparando base normativa de convenios...")
-def get_engine_service(code_version: str) -> AiHorecaEngineService:
-    """Mantiene una única instancia singleton de `AiHorecaEngineService` y se invalida automáticamente si cambia el código en `src/`."""
-    return AiHorecaEngineService.get_instance(code_version=code_version)
+def get_engine_service() -> AiHorecaEngineService:
+    """Mantiene una única instancia singleton de `AiHorecaEngineService` gestionada por `@st.cache_resource`."""
+    return AiHorecaEngineService.get_instance()
 
 
 def _init_ui_state(service: AiHorecaEngineService) -> None:
@@ -623,18 +607,25 @@ def _render_sidebar(service: AiHorecaEngineService) -> str:
                 "- **Capacidad diaria:** demo gratuita con cupo diario limitado; si se completa, se restablece al día siguiente."
             )
 
-        st.link_button(
-            f"Contacto · {CONTACT_EMAIL}",
-            f"mailto:{CONTACT_EMAIL}?subject=Comentarios%20sobre%20AiHoreca",
-            use_container_width=True,
-        )
+        if CONTACT_EMAIL:
+            st.link_button(
+                f"Contacto · {CONTACT_EMAIL}",
+                f"mailto:{CONTACT_EMAIL}?subject=Comentarios%20sobre%20AiHoreca",
+                use_container_width=True,
+            )
 
     return st.session_state.active_session_id
 
 
 def _build_legal_notice_list_html() -> str:
     """Genera la lista HTML estructurada con todos los avisos legales, de demo y de privacidad."""
-    safe_email = html.escape(CONTACT_EMAIL)
+    safe_email = html.escape(CONTACT_EMAIL) if CONTACT_EMAIL else ""
+    contact_li = (
+        f'<li><strong>Contacto y reporte de errores:</strong> para dudas, sugerencias o avisos de mejora, escribe a '
+        f'<a href="mailto:{safe_email}?subject=Comentarios%20sobre%20AiHoreca">{safe_email}</a>.</li>'
+        if safe_email
+        else ""
+    )
     return (
         '<ul class="ah-notice-list">'
         "<li><strong>Versión demo orientativa:</strong> herramienta en fase de demostración técnica; las respuestas "
@@ -648,8 +639,7 @@ def _build_legal_notice_list_html() -> str:
         f"y se eliminan automáticamente tras <strong>{SESSION_RETENTION_DAYS} días</strong> de inactividad (art. 5.1.e RGPD).</li>"
         "<li><strong>Capacidad diaria limitada:</strong> al tratarse de una demo abierta y gratuita, existe un cupo diario de consultas; "
         "en momentos de alta demanda el asistente puede pausarse temporalmente y volver a estar disponible al día siguiente.</li>"
-        f'<li><strong>Contacto y reporte de errores:</strong> para dudas, sugerencias o avisos de mejora, escribe a '
-        f'<a href="mailto:{safe_email}?subject=Comentarios%20sobre%20AiHoreca">{safe_email}</a>.</li>'
+        f"{contact_li}"
         "</ul>"
     )
 
@@ -676,20 +666,30 @@ def _is_capacity_or_quota_error(exc: Exception) -> bool:
 
 def _format_user_friendly_turn_error(
     exc: Exception,
-    contact_email: str = CONTACT_EMAIL,
+    contact_email: Optional[str] = None,
 ) -> tuple[str, str]:
     """Devuelve `(etiqueta_estado, mensaje_amable)` ocultando trazas técnicas al usuario final."""
+    resolved_email = (CONTACT_EMAIL if contact_email is None else contact_email).strip()
     if _is_capacity_or_quota_error(exc):
+        contact_hint = (
+            f"; si quieres probar un caso concreto o enviarnos comentarios, escribe a `{resolved_email}`."
+            if resolved_email
+            else "."
+        )
         return (
             "Capacidad temporalmente completa",
             "Esta demo ha alcanzado el límite de consultas gratuitas disponibles en este momento. "
-            "La capacidad se restablece automáticamente al día siguiente; si quieres probar un caso concreto "
-            f"o enviarnos comentarios, escribe a `{contact_email}`.",
+            f"La capacidad se restablece automáticamente al día siguiente{contact_hint}",
         )
+    contact_hint = (
+        f"; si el problema persiste, escríbenos a `{resolved_email}`."
+        if resolved_email
+        else "."
+    )
     return (
         "No se pudo completar la consulta",
-        "Ha ocurrido una incidencia temporal al procesar tu consulta. Inténtalo de nuevo en unos segundos; "
-        f"si el problema persiste, escríbenos a `{contact_email}`.",
+        "Ha ocurrido una incidencia temporal al procesar tu consulta. Inténtalo de nuevo en unos segundos"
+        f"{contact_hint}",
     )
 
 
@@ -699,14 +699,19 @@ def _check_demo_rate_limit(
     now_ts: float,
     max_turns: int = DEMO_MAX_TURNS_PER_SESSION,
     min_interval_s: float = DEMO_MIN_SECONDS_BETWEEN_TURNS,
-    contact_email: str = CONTACT_EMAIL,
+    contact_email: Optional[str] = None,
 ) -> Optional[str]:
     """Aplica límites suaves por visita para proteger la disponibilidad de la demo pública."""
+    resolved_email = (CONTACT_EMAIL if contact_email is None else contact_email).strip()
     if max_turns > 0 and turns_used >= max_turns:
+        contact_hint = (
+            f" o escríbenos a `{resolved_email}` si necesitas ampliar pruebas."
+            if resolved_email
+            else "."
+        )
         return (
             f"Has alcanzado el límite orientativo de **{max_turns} consultas en esta visita** "
-            "para mantener la demo disponible para todos los usuarios. Vuelve a intentarlo más tarde "
-            f"o escríbenos a `{contact_email}` si necesitas ampliar pruebas."
+            f"para mantener la demo disponible para todos los usuarios. Vuelve a intentarlo más tarde{contact_hint}"
         )
     if last_turn_ts is not None and min_interval_s > 0 and (now_ts - last_turn_ts) < min_interval_s:
         wait_s = max(1, int(round(min_interval_s - (now_ts - last_turn_ts))))
@@ -794,7 +799,7 @@ def main() -> None:
     )
     _inject_editorial_theme()
 
-    service = get_engine_service(AiHorecaEngineService.compute_code_version())
+    service = get_engine_service()
     _init_ui_state(service)
     active_sid = _render_sidebar(service)
     technical_mode = bool(st.session_state.get("technical_audit_mode", False))
@@ -874,7 +879,7 @@ def main() -> None:
                 def _on_node_update(node_name: str, update: dict[str, Any]) -> None:
                     if node_name == "analyze_and_route":
                         terr_progress["total"] = len(update.get("territorios_normalizados") or [])
-                    if node_name == "retrieve_territory" and terr_progress["total"] > 6:
+                    if node_name == "retrieve_territory" and terr_progress["total"] > MASSIVE_COMPARISON_BATCH_THRESHOLD:
                         terr_progress["done"] += 1
                         done = terr_progress["done"]
                         total = terr_progress["total"]

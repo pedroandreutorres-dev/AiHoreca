@@ -32,7 +32,6 @@ HF_SYNC_DEBOUNCE_SECONDS = float(os.getenv("HF_SYNC_DEBOUNCE_SECONDS", "15.0"))
 
 # Política de retención en producción (RGPD art. 5.1.e): sesiones sin actividad durante más de N días se eliminan en origen
 SESSION_RETENTION_DAYS = int(os.getenv("SESSION_RETENTION_DAYS", "90"))
-CONTACT_EMAIL = (os.getenv("CONTACT_EMAIL") or "pedroandreutorres@gmail.com").strip()
 DEMO_MAX_TURNS_PER_SESSION = int(os.getenv("DEMO_MAX_TURNS_PER_SESSION", "15"))
 DEMO_MIN_SECONDS_BETWEEN_TURNS = float(os.getenv("DEMO_MIN_SECONDS_BETWEEN_TURNS", "4.0"))
 
@@ -69,6 +68,24 @@ GEMINI_FALLBACK_MODELS = _parse_models_tuple(
 EMBEDDING_MODEL = "gemini-embedding-001"
 COHERE_RERANK_MODEL = "rerank-multilingual-v3.0"
 
+# Tarifas de referencia por 1M tokens en USD: (input, output, cached_input)
+MODEL_RATES_PER_1M_USD: dict[str, tuple[float, float, float]] = {
+    "gemini-2.5-flash-lite": (0.10, 0.40, 0.01),
+    "gemini-3.1-flash-lite": (0.25, 1.50, 0.025),
+    "gemini-3.1-flash-lite-preview": (0.25, 1.50, 0.025),
+    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
+    "gemini-4-hydrogen": (0.30, 2.50, 0.03),
+    "gemini-2.5-flash": (0.30, 2.50, 0.03),
+    "gemini-3-flash-preview": (0.50, 3.00, 0.05),
+    "gemini-3.6-flash": (0.75, 3.75, 0.075),
+    "gemini-3.8-flash": (0.75, 3.75, 0.075),
+    "gemini-2.5-pro": (1.25, 10.00, 0.125),
+    "gemini-3.1-pro-preview": (2.00, 12.00, 0.20),
+    "gemini-embedding-001": (0.15, 0.0, 0.0),
+    "gemini-embedding-2": (0.20, 0.0, 0.0),
+}
+DEFAULT_MODEL_RATE_USD = (0.30, 2.50, 0.03)
+
 # Presupuesto de Recuperación Jerárquica y Cuotas por Capa (Parametrizable por entorno Free Tier vs Paid Tier via .env)
 RETRIEVAL_TOP_K_PER_LAYER = int(os.getenv("RETRIEVAL_TOP_K_PER_LAYER", "6"))
 RETRIEVAL_FINAL_TOP_K = int(os.getenv("RETRIEVAL_FINAL_TOP_K", "10"))
@@ -76,6 +93,8 @@ QUOTA_PROVINCIAL_ARTICLES = int(os.getenv("QUOTA_PROVINCIAL_ARTICLES", "4"))
 QUOTA_PROVINCIAL_TABLES = int(os.getenv("QUOTA_PROVINCIAL_TABLES", "2"))
 QUOTA_ALEH_CHUNKS = int(os.getenv("QUOTA_ALEH_CHUNKS", "2"))
 QUOTA_ESTATUTO_CHUNKS = int(os.getenv("QUOTA_ESTATUTO_CHUNKS", "2"))
+MASSIVE_COMPARISON_BATCH_THRESHOLD = int(os.getenv("MASSIVE_COMPARISON_BATCH_THRESHOLD", "6"))
+MASSIVE_COMPARISON_BATCH_SIZE = int(os.getenv("MASSIVE_COMPARISON_BATCH_SIZE", "5"))
 
 
 def load_environment() -> None:
@@ -107,6 +126,15 @@ def load_environment() -> None:
                     os.environ[k] = str(st.secrets[k])
     except Exception:
         pass
+
+
+def get_contact_email() -> str:
+    """Devuelve el correo de contacto público configurado en entorno o `st.secrets` (vacío si no se define)."""
+    load_environment()
+    return (os.getenv("CONTACT_EMAIL") or "").strip()
+
+
+CONTACT_EMAIL = get_contact_email()
 
 
 def get_qdrant_config() -> tuple[Optional[str], Optional[str], str]:

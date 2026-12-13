@@ -1,0 +1,22 @@
+[project]
+name = "aihoreca"
+version = "0.2.0"
+description = "Asistente RAG jurídico-laboral de convenios colectivos de hostelería en España"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+exclude = [
+    ".venv",
+    "data",
+    "docs",
+    "notebooks",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = [
+    "E501",  # Prompts jurídicos, regexes heredadas y mensajes multilínea extensos
+]

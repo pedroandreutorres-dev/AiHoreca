@@ -59,6 +59,7 @@ class HuggingFaceTelemetrySync:
         self._pending_while_uploading = False
         self.last_sync_status: str = "IDLE"
         self.last_sync_at: Optional[str] = None
+        self._last_known_remote_sha: str = ""
 
     def restore_from_hf_if_needed(self, memory_store: SessionMemoryStore) -> bool:
         """Si la base SQLite local no tiene turnos y existe backup en HF Dataset, lo restaura al arrancar."""
@@ -97,13 +98,17 @@ class HuggingFaceTelemetrySync:
                     # CRÍTICO: Usar copyfile (no copy2) porque los blobs de la caché de Hugging Face Hub
                     # tienen permisos 0444 (solo lectura) en Linux, y copy2 copiaba ese bit readonly a SQLite.
                     shutil.copyfile(downloaded_db, memory_store.db_path)
-                    os.chmod(
-                        memory_store.db_path,
-                        stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH,
-                    )
+                    os.chmod(memory_store.db_path, stat.S_IRUSR | stat.S_IWUSR)
                     memory_store._init_schema()
                     restored = True
                     self.last_sync_status = f"RESTORED_FROM_HF ({repo_id})"
+                    try:
+                        from huggingface_hub import HfApi
+
+                        info = HfApi(token=token).dataset_info(repo_id=repo_id)
+                        self._last_known_remote_sha = str(getattr(info, "sha", "") or "")
+                    except Exception:
+                        pass
             except Exception as exc:
                 self.last_sync_status = f"HF_RESTORE_SKIPPED ({type(exc).__name__})"
 
@@ -179,7 +184,39 @@ class HuggingFaceTelemetrySync:
                 self.last_sync_status = f"LOCAL_EXPORTED ({now_utc})"
                 success = True
             else:
-                from huggingface_hub import HfApi
+                from huggingface_hub import HfApi, hf_hub_download
+
+                api = HfApi(token=token)
+                current_remote_sha = ""
+                try:
+                    info = api.dataset_info(repo_id=repo_id)
+                    current_remote_sha = str(getattr(info, "sha", "") or "")
+                except Exception:
+                    current_remote_sha = ""
+
+                # Protección frente a sobrescrituras entre réplicas concurrentes:
+                # si el Dataset remoto avanzó desde el último SHA conocido, fusionamos los cambios remotos antes de exportar.
+                if (
+                    self.db_path.exists()
+                    and current_remote_sha
+                    and current_remote_sha != self._last_known_remote_sha
+                ):
+                    try:
+                        remote_db = hf_hub_download(
+                            repo_id=repo_id,
+                            repo_type="dataset",
+                            filename="aihoreca_sessions.db",
+                            token=token,
+                            force_download=True,
+                        )
+                        if remote_db and Path(remote_db).exists():
+                            SessionMemoryStore(db_path=self.db_path).merge_from_sqlite(Path(remote_db))
+                            SessionMemoryStore(db_path=self.db_path).export_flat_logs(
+                                txt_path=self.txt_path,
+                                csv_path=self.csv_path,
+                            )
+                    except Exception:
+                        pass
 
                 staging_dir = LOGS_DIR / ".hf_staging"
                 staging_dir.mkdir(parents=True, exist_ok=True)
@@ -202,13 +239,13 @@ class HuggingFaceTelemetrySync:
                 if self.csv_path.exists():
                     shutil.copy2(self.csv_path, staging_dir / "turnos_metricas.csv")
 
-                api = HfApi(token=token)
-                api.upload_folder(
+                commit_info = api.upload_folder(
                     repo_id=repo_id,
                     repo_type="dataset",
                     folder_path=str(staging_dir),
                     commit_message=f"Auto-sync telemetria AiHoreca ({now_utc})",
                 )
+                self._last_known_remote_sha = str(getattr(commit_info, "oid", "") or current_remote_sha)
                 self.last_sync_at = now_utc
                 self.last_sync_status = f"SYNCED ({now_utc} -> {repo_id})"
                 success = True
@@ -283,16 +320,14 @@ class HuggingFaceTelemetrySync:
                                 except Exception:
                                     pass
                     shutil.copyfile(cached_file, dest_path)
-                    os.chmod(
-                        dest_path,
-                        stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH,
-                    )
+                    os.chmod(dest_path, stat.S_IRUSR | stat.S_IWUSR)
                     downloaded_files.append(str(dest_path))
             except Exception:
                 continue
 
         if remote_sha and downloaded_files:
             sha_marker.write_text(remote_sha, encoding="utf-8")
+            self._last_known_remote_sha = remote_sha
 
         return {
             "updated": bool(downloaded_files),

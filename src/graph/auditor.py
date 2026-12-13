@@ -8,6 +8,7 @@ import itertools
 import re
 from typing import Any, Optional
 
+from src.config import MASSIVE_COMPARISON_BATCH_THRESHOLD
 from src.domain.territories import (
     ALL_TERRITORIES_SENTINEL,
     AUTONOMOUS_COMMUNITY_EXPANSION,
@@ -626,7 +627,7 @@ def audit_numerical_and_citation_fidelity(
             docs, query_floats, standard_constants, is_massive_group=False
         )
     else:
-        is_massive = len(prov_groups) > 6
+        is_massive = len(prov_groups) > MASSIVE_COMPARISON_BATCH_THRESHOLD
         auto_derived_floats = set()
         for t_docs in prov_groups.values():
             auto_derived_floats.update(

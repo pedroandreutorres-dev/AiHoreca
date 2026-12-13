@@ -8,11 +8,7 @@ un cerrojo de concurrencia (`threading.Lock`) para entornos web (Streamlit/FastA
 from __future__ import annotations
 
 from contextlib import nullcontext
-import hashlib
-import importlib
-import inspect
 import json
-import sys
 import threading
 import time
 import uuid
@@ -21,18 +17,10 @@ from typing import Any, Callable, Optional
 
 from pydantic import BaseModel, Field
 
-import src.app.telemetry_sync
-import src.config
-import src.graph.memory
-import src.graph.nodes
-import src.graph.state
-import src.graph.workflow
-import src.retrieval.vector_store
 from src.app.telemetry_sync import HuggingFaceTelemetrySync
 from src.config import (
     BOUNDARIES_CACHE_PATH,
     EVALUATION_RESULTS_PATH,
-    PROJECT_ROOT,
     SESSION_RETENTION_DAYS,
 )
 from src.evaluation.evaluator import audit_corpus_and_index_stats
@@ -51,7 +39,7 @@ from src.retrieval.vector_store import AiHorecaVectorStore
 
 
 def _to_plain_dict(obj: Any) -> Any:
-    """Convierte instancias Pydantic (incluso tras recargas importlib) a dict plano compatible con validación."""
+    """Convierte instancias Pydantic a dict plano compatible con validación."""
     return obj.model_dump() if hasattr(obj, "model_dump") else obj
 
 
@@ -105,7 +93,6 @@ class AiHorecaEngineService:
     """Servicio singleton thread-safe que coordina Qdrant local, LangGraph y SQLite multi-sesión."""
 
     _instance: Optional[AiHorecaEngineService] = None
-    _instance_version: str = ""
     _instance_lock = threading.Lock()
 
     def __init__(self) -> None:
@@ -139,96 +126,19 @@ class AiHorecaEngineService:
             self.telemetry_sync.trigger_async_sync()
         return purged
 
-    @staticmethod
-    def compute_code_version() -> str:
-        """Calcula una huella compacta de los módulos y activos core de `src/` para recarga en caliente."""
-        src_root = PROJECT_ROOT / "src"
-        watched_paths = sorted(src_root.rglob("*.py")) + [
-            src_root / "domain" / "territories_data.json",
-            src_root / "app" / "assets" / "editorial.css",
-        ]
-        digest = hashlib.md5(usedforsecurity=False)
-        for p in watched_paths:
-            if p.exists():
-                rel = p.relative_to(PROJECT_ROOT).as_posix()
-                digest.update(f"{rel}:{int(p.stat().st_mtime)};".encode("utf-8"))
-        return digest.hexdigest()
-
     @classmethod
-    def get_instance(cls, code_version: Optional[str] = None) -> AiHorecaEngineService:
-        """Devuelve la instancia única del motor y recarga en caliente si los módulos de `src/` cambiaron."""
-        ver = code_version or cls.compute_code_version()
-        cached_inst = getattr(sys, "_aihoreca_service_instance", None)
-        cached_ver = getattr(sys, "_aihoreca_service_version", "")
-
-        if cached_inst is None or cached_ver != ver:
+    def get_instance(cls) -> AiHorecaEngineService:
+        """Devuelve la instancia singleton thread-safe del motor."""
+        if cls._instance is None:
             with cls._instance_lock:
-                cached_inst = getattr(sys, "_aihoreca_service_instance", None)
-                cached_ver = getattr(sys, "_aihoreca_service_version", "")
-                if cached_inst is None or cached_ver != ver:
-                    if cached_inst is not None:
-                        reload_order = (
-                            "src.config",
-                            "src.domain.territories",
-                            "src.domain.text_cleaning",
-                            "src.llm.client",
-                            "src.retrieval.table_classifier",
-                            "src.retrieval.reranker",
-                            "src.retrieval.vector_store",
-                            "src.graph.state",
-                            "src.graph.memory",
-                            "src.graph.prompts",
-                            "src.graph.auditor",
-                            "src.graph.nodes",
-                            "src.graph.workflow",
-                            "src.app.telemetry_sync",
-                        )
-                        for mod_name in reload_order:
-                            mod = sys.modules.get(mod_name)
-                            if mod is not None:
-                                importlib.reload(mod)
-                        cls._rebind_reloaded_symbols()
-                    cached_inst = cls()
-                    setattr(sys, "_aihoreca_service_instance", cached_inst)
-                    setattr(sys, "_aihoreca_service_version", ver)
-                    cls._instance = cached_inst
-                    cls._instance_version = ver
-        return cached_inst
-
-    @staticmethod
-    def _rebind_reloaded_symbols() -> None:
-        """Refresca las referencias importadas a nivel de módulo tras `importlib.reload()`."""
-        g = globals()
-        rebind_map = (
-            ("src.retrieval.vector_store", ("AiHorecaVectorStore",)),
-            ("src.graph.memory", ("SessionMemoryStore",)),
-            ("src.app.telemetry_sync", ("HuggingFaceTelemetrySync",)),
-            ("src.graph.workflow", ("build_aihoreca_graph", "run_legal_query", "stream_legal_query")),
-            ("src.graph.nodes", ("_format_supported_territories_display", "get_indexed_territories")),
-            ("src.graph.state", ("build_turn_usage_summary",)),
-            ("src.config", ("SESSION_RETENTION_DAYS",)),
-        )
-        for mod_name, attr_names in rebind_map:
-            mod = sys.modules.get(mod_name)
-            if mod is not None:
-                for attr in attr_names:
-                    if hasattr(mod, attr):
-                        g[attr] = getattr(mod, attr)
+                if cls._instance is None:
+                    cls._instance = cls()
+        return cls._instance
 
     def _get_db_lock(self) -> threading.Lock:
-        """Devuelve `_db_lock` con respaldo sobre `_exec_lock` en instancias previas a recarga."""
+        """Devuelve `_db_lock` (con respaldo sobre `_exec_lock` en instancias creadas sin `__init__`)."""
         db_lock = getattr(self, "_db_lock", None)
         return db_lock if db_lock is not None else self._exec_lock
-
-    @staticmethod
-    def _accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
-        try:
-            sig = inspect.signature(fn)
-            return kwarg_name in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            )
-        except (TypeError, ValueError):
-            return False
 
     def close(self) -> None:
         """Cierra limpiamente la conexión de Qdrant local."""
@@ -298,15 +208,13 @@ class AiHorecaEngineService:
         with lock_ctx:
             if on_node_event is not None:
                 state_out = None
-                stream_kwargs: dict[str, Any] = {
-                    "query": clean_query,
-                    "session_id": session_id,
-                    "memory_store": self.memory_store,
-                    "compiled_graph": self.compiled_graph,
-                }
-                if self._accepts_kwarg(stream_legal_query, "db_lock"):
-                    stream_kwargs["db_lock"] = db_lock
-                for event_type, payload in stream_legal_query(**stream_kwargs):
+                for event_type, payload in stream_legal_query(
+                    query=clean_query,
+                    session_id=session_id,
+                    memory_store=self.memory_store,
+                    compiled_graph=self.compiled_graph,
+                    db_lock=db_lock,
+                ):
                     if event_type == "node_update":
                         on_node_event(payload["node"], payload.get("update") or {})
                     elif event_type == "final_state":
@@ -314,15 +222,13 @@ class AiHorecaEngineService:
                 if state_out is None:
                     raise RuntimeError("La ejecución en streaming finalizó sin estado resultante.")
             else:
-                run_kwargs: dict[str, Any] = {
-                    "query": clean_query,
-                    "session_id": session_id,
-                    "memory_store": self.memory_store,
-                    "compiled_graph": self.compiled_graph,
-                }
-                if self._accepts_kwarg(run_legal_query, "db_lock"):
-                    run_kwargs["db_lock"] = db_lock
-                state_out = run_legal_query(**run_kwargs)
+                state_out = run_legal_query(
+                    query=clean_query,
+                    session_id=session_id,
+                    memory_store=self.memory_store,
+                    compiled_graph=self.compiled_graph,
+                    db_lock=db_lock,
+                )
 
         # Disparar exportación local y sincronización remota asíncrona con debounce (0 ms en el camino crítico del chat)
         self.telemetry_sync.trigger_async_sync()

@@ -9,6 +9,8 @@ Cubre:
 
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -40,12 +42,14 @@ class TestAuditRemediation(unittest.TestCase):
     """Batería de tests de remediación de auditoría (Puntos 1 a 4)."""
 
     def setUp(self) -> None:
-        self.nodes = AiHorecaGraphNodes()
-        self.mem = SessionMemoryStore()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.nodes = AiHorecaGraphNodes(vector_store=MagicMock())
+        self.mem = SessionMemoryStore(db_path=Path(self._tmpdir.name) / "test_sessions.db")
 
     def tearDown(self) -> None:
         # Limpiar cooldowns para evitar contaminación entre tests
         _MODEL_COOLDOWN_UNTIL.clear()
+        self._tmpdir.cleanup()
 
     # -------------------------------------------------------------------------
     # Punto 3: Atajo determinista CPU para saludos y despedidas (0 tokens)
@@ -329,7 +333,7 @@ class TestAuditRemediation(unittest.TestCase):
         mock_service.list_visitor_sessions.return_value = []
         mock_service.get_session_slots.return_value = SessionContextSlots()
 
-        with patch.object(ui, "st", fake_st):
+        with patch.object(ui, "st", fake_st), patch.object(ui, "CONTACT_EMAIL", "contacto@ejemplo.com"):
             active_sid = ui._render_sidebar(mock_service)
 
         self.assertEqual(active_sid, "ses-demo01")
@@ -342,8 +346,20 @@ class TestAuditRemediation(unittest.TestCase):
 
         fake_st.link_button.assert_called_once()
         link_args, _ = fake_st.link_button.call_args
-        self.assertIn(ui.CONTACT_EMAIL, link_args[0])
-        self.assertTrue(link_args[1].startswith(f"mailto:{ui.CONTACT_EMAIL}"))
+        self.assertIn("contacto@ejemplo.com", link_args[0])
+        self.assertTrue(link_args[1].startswith("mailto:contacto@ejemplo.com"))
+
+        # Si CONTACT_EMAIL está vacío, no renderiza link_button ni mailto roto
+        fake_st.link_button.reset_mock()
+        with patch.object(ui, "st", fake_st), patch.object(ui, "CONTACT_EMAIL", ""):
+            ui._render_sidebar(mock_service)
+            notice_no_email = ui._build_legal_notice_list_html()
+            _, err_no_email = ui._format_user_friendly_turn_error(RuntimeError("boom"))
+            limit_no_email = ui._check_demo_rate_limit(15, None, 100.0, max_turns=15)
+        fake_st.link_button.assert_not_called()
+        self.assertNotIn("mailto:", notice_no_email)
+        self.assertNotIn("``", err_no_email)
+        self.assertNotIn("``", limit_no_email or "")
 
         rendered_markdown = "\n".join(str(call.args[0]) for call in fake_st.markdown.call_args_list if call.args)
         self.assertIn("ah-context-card", rendered_markdown)
@@ -1917,25 +1933,20 @@ class TestAuditRemediation(unittest.TestCase):
                 )
         mock_sleep.assert_not_called()
 
-    def test_service_rebind_reloaded_symbols_and_hydrogen_fallback(self) -> None:
-        """Verifica inclusión de gemini-4-hydrogen, refresco de símbolos recargados y tolerancia sin _db_lock/db_lock."""
+    def test_service_singleton_and_hydrogen_rates_without_reload(self) -> None:
+        """Verifica inclusión de gemini-4-hydrogen/flash-lite-preview en tarifas, ausencia de hot-reload y uso directo de db_lock."""
         import threading
-        import src.app.service as svc_mod
-        import src.graph.workflow as wf_mod
-        from src.config import GEMINI_FALLBACK_MODELS
+        from src.config import GEMINI_FALLBACK_MODELS, MODEL_RATES_PER_1M_USD
 
         self.assertIn("gemini-4-hydrogen", GEMINI_FALLBACK_MODELS)
-
-        orig_stream = svc_mod.stream_legal_query
-        try:
-            svc_mod.stream_legal_query = lambda *a, **k: iter(())
-            AiHorecaEngineService._rebind_reloaded_symbols()
-            self.assertIs(svc_mod.stream_legal_query, wf_mod.stream_legal_query)
-        finally:
-            svc_mod.stream_legal_query = orig_stream
+        self.assertIn("gemini-4-hydrogen", MODEL_RATES_PER_1M_USD)
+        self.assertIn("gemini-3.1-flash-lite-preview", MODEL_RATES_PER_1M_USD)
+        self.assertFalse(hasattr(AiHorecaEngineService, "_rebind_reloaded_symbols"))
+        self.assertFalse(hasattr(AiHorecaEngineService, "compute_code_version"))
 
         svc = AiHorecaEngineService.__new__(AiHorecaEngineService)
         svc._exec_lock = threading.Lock()
+        svc._db_lock = threading.Lock()
         svc.vector_store = MagicMock()
         svc.vector_store.is_cloud = True
         svc.memory_store = MagicMock()
@@ -1944,27 +1955,28 @@ class TestAuditRemediation(unittest.TestCase):
         svc.compiled_graph = MagicMock()
         svc._last_retention_check = time.monotonic()
 
-        def _legacy_stream(query, session_id=None, memory_store=None, compiled_graph=None):
+        def _fake_stream(query, session_id=None, memory_store=None, compiled_graph=None, db_lock=None):
+            self.assertIs(db_lock, svc._db_lock)
             yield (
                 "final_state",
                 {
                     "effective_query": query,
                     "intent": "HOSPITALITY_CORE",
                     "route_decision": "parallel_retrieve",
-                    "final_response": "OK legacy",
+                    "final_response": "OK",
                     "node_timings_ms": {},
                     "models_used": {},
                     "session_slots": SessionContextSlots().model_dump(),
                 },
             )
 
-        with patch("src.app.service.stream_legal_query", _legacy_stream):
+        with patch("src.app.service.stream_legal_query", _fake_stream):
             res = svc.process_chat_turn(
-                session_id="ses-legacy",
-                query="consulta sin db_lock",
+                session_id="ses-db-lock",
+                query="consulta con db_lock",
                 on_node_event=lambda _n, _u: None,
             )
-        self.assertEqual(res.final_response, "OK legacy")
+        self.assertEqual(res.final_response, "OK")
 
     def test_service_turn_payload_survives_state_module_reload(self) -> None:
         """Verifica que `TurnExecutionPayload` acepta instancias Pydantic de distinta generación tras hot-reload."""
@@ -2347,6 +2359,126 @@ class TestAuditRemediation(unittest.TestCase):
         rep_ok = audit_numerical_and_citation_fidelity(synth_ok, [doc_et])
         self.assertTrue(rep_ok.passed, msg=rep_ok.warnings)
         self.assertEqual(rep_ok.unverified_numbers, [])
+
+    def test_llm_client_validator_is_injected_not_hardcoded(self) -> None:
+        """Verifica que `call_structured_llm` no inspecciona campos de negocio salvo que se pase `validator`."""
+        from src.graph.nodes import _validate_synthesis_response
+        from src.graph.state import LegalSynthesisSchema
+        from src.llm.client import call_structured_llm
+
+        short_synth = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="ET",
+            citas_normativas=[],
+            respuesta_final_markdown="Respuesta corta válida sin validador.",
+        )
+        fake_response = MagicMock()
+        fake_response.parsed = short_synth
+        fake_response.usage_metadata = None
+        fake_client = MagicMock()
+        fake_client.models.generate_content.return_value = fake_response
+
+        # Sin validator: cliente genérico acepta respuestas cortas
+        obj, _ = call_structured_llm(
+            prompt="p",
+            schema=LegalSynthesisSchema,
+            preferred_model="gemini-3.1-flash-lite",
+            system_instruction="sys",
+            fallback_models=(),
+            client_factory=lambda: fake_client,
+        )
+        self.assertEqual(obj.respuesta_final_markdown, "Respuesta corta válida sin validador.")
+
+        # Con _validate_synthesis_response: rechaza por truncado (<300 chars)
+        with self.assertRaises(RuntimeError):
+            call_structured_llm(
+                prompt="p",
+                schema=LegalSynthesisSchema,
+                preferred_model="gemini-3.1-flash-lite",
+                system_instruction="sys",
+                fallback_models=(),
+                client_factory=lambda: fake_client,
+                validator=_validate_synthesis_response,
+            )
+
+    def test_memory_merge_and_sqlite_permissions_0600(self) -> None:
+        """Verifica fusión idempotente entre réplicas SQLite y permisos estrictos 0600 en descarga HF."""
+        import stat
+        from src.app.telemetry_sync import HuggingFaceTelemetrySync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            db_a = SessionMemoryStore(db_path=tmp_dir / "replica_a.db")
+            db_b = SessionMemoryStore(db_path=tmp_dir / "replica_b.db")
+
+            db_a.ensure_session("ses-a", title="Sesión A")
+            db_a.save_turn_and_update_slots(
+                "ses-a",
+                {
+                    "query": "Pregunta A",
+                    "effective_query": "Pregunta A",
+                    "intent": "HOSPITALITY_CORE",
+                    "route_decision": "parallel_retrieve",
+                    "final_response": "Respuesta A",
+                },
+            )
+            db_b.ensure_session("ses-b", title="Sesión B")
+            db_b.save_turn_and_update_slots(
+                "ses-b",
+                {
+                    "query": "Pregunta B",
+                    "effective_query": "Pregunta B",
+                    "intent": "HOSPITALITY_CORE",
+                    "route_decision": "parallel_retrieve",
+                    "final_response": "Respuesta B",
+                },
+            )
+            db_b.ensure_session("ses-a", title="Sesión A")
+            db_b.save_turn_and_update_slots(
+                "ses-a",
+                {
+                    "query": "Pregunta A",
+                    "effective_query": "Pregunta A",
+                    "intent": "HOSPITALITY_CORE",
+                    "route_decision": "parallel_retrieve",
+                    "final_response": "Respuesta A",
+                },
+            )
+            db_b.update_turn_feedback("ses-a", 1, "OK")
+
+            changes = db_a.merge_from_sqlite(db_b.db_path)
+            self.assertGreaterEqual(changes, 2)
+            sids = {s["session_id"] for s in db_a.list_sessions()}
+            self.assertEqual(sids, {"ses-a", "ses-b"})
+            turns_a = db_a.get_full_turns("ses-a")
+            self.assertEqual(len(turns_a), 1)
+            self.assertEqual(turns_a[0].user_feedback, "OK")
+
+            # Verificar permisos 0600 en restore_from_hf_if_needed
+            target_db = SessionMemoryStore(db_path=tmp_dir / "restored.db")
+            syncer = HuggingFaceTelemetrySync(
+                db_path=target_db.db_path,
+                txt_path=tmp_dir / "conv.txt",
+                csv_path=tmp_dir / "turns.csv",
+            )
+            chmod_calls = []
+            with patch(
+                "src.app.telemetry_sync.get_hf_telemetry_config",
+                return_value=("hf_token", "org/ds"),
+            ), patch(
+                "huggingface_hub.hf_hub_download",
+                return_value=str(db_a.db_path),
+            ), patch(
+                "huggingface_hub.HfApi"
+            ) as mock_api_cls, patch(
+                "src.app.telemetry_sync.os.chmod",
+                side_effect=lambda p, mode: chmod_calls.append(mode),
+            ):
+                mock_api_cls.return_value.dataset_info.return_value = MagicMock(sha="sha-remote-1")
+                restored = syncer.restore_from_hf_if_needed(target_db)
+
+            self.assertTrue(restored)
+            self.assertEqual(syncer._last_known_remote_sha, "sha-remote-1")
+            self.assertEqual(chmod_calls, [stat.S_IRUSR | stat.S_IWUSR])
 
 
 if __name__ == "__main__":
