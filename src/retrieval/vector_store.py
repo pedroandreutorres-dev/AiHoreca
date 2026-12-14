@@ -755,12 +755,11 @@ class AiHorecaVectorStore:
     def _extract_dynamic_aspect_bm25_queries(
         cls,
         aspectos: Optional[list[str]],
-        matched_specs: list[str],
     ) -> list[str]:
-        """#1c Construye consultas BM25 dinámicas a partir de los aspectos del router sin listas fijas por materia."""
+        """Construye consultas BM25 dinámicas a partir de los aspectos del router sin listas fijas por materia."""
         if not aspectos:
             return []
-        already_matched_surface = " ".join(matched_specs).lower()
+        already_matched_surface = ""
         out: list[str] = []
         for asp in aspectos:
             clean = str(asp or "").strip()
@@ -831,8 +830,6 @@ class AiHorecaVectorStore:
         ]
         layer_results = self._run_query_specs(query_specs)
         return self._deduplicate_docs(layer_results["et"] + layer_results["aleh"])
-
-    _TOPIC_BM25_SPECS: tuple[tuple[str, str, str], ...] = ()
 
     def retrieve_territory_candidates(
         self,
@@ -914,10 +911,7 @@ class AiHorecaVectorStore:
 
         layer_results = self._run_query_specs(query_specs)
 
-        matched_bm25_topics = self._extract_dynamic_aspect_bm25_queries(
-            aspectos_a_resolver,
-            [],
-        )[:8]
+        matched_bm25_topics = self._extract_dynamic_aspect_bm25_queries(aspectos_a_resolver)[:8]
         cls_bm25_terms = (
             "clasificacion categorias niveles grupos establecimientos"
             if (is_remuneration_query and fetch_tables)
@@ -1032,8 +1026,6 @@ class AiHorecaVectorStore:
 
         combined: list[RetrievedDocument] = []
         combined.extend(layer_results["prov_art"])
-        if "prov_pay_art" in layer_results:
-            combined.extend(layer_results["prov_pay_art"])
         combined.extend(topic_art_docs)
         combined.extend((balanced_tables or raw_tables)[: max(top_k_per_layer + 6, 12)])
         combined.extend(layer_results["prov_anexo"])

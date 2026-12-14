@@ -9,8 +9,12 @@ Coste de tokens LLM = 0. Todos los tests operan determinísticamente sobre:
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
+from functools import lru_cache
 import json
+import math
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,9 +62,15 @@ from src.retrieval.chunker import (
     chunk_all_processed_documents,
     chunk_markdown_document,
 )
+from src.retrieval.reranker import (
+    _LEXICAL_SKIP_HEADER_RE,
+    _PURE_GRAMMATICAL_WORDS,
+    _lexical_stem,
+    _strip_accents_lower,
+    _strip_active_territory_aliases,
+)
 from src.retrieval.schemas import LegalChunk, RetrievedDocument
 from src.retrieval.vector_store import AiHorecaVectorStore
-from functools import lru_cache
 
 
 @lru_cache(maxsize=1)
@@ -119,6 +129,89 @@ def _estatal_retrieval_stubs(prefix: str) -> list[RetrievedDocument]:
             titulo_o_capitulo="ET",
         ),
     ]
+
+
+def _bm25f_score_chunks(
+    chunks: list[LegalChunk] | tuple[LegalChunk, ...],
+    query: str,
+    territorios: list[str],
+    role_context: str = "",
+    *,
+    aspectos_a_resolver: list[str] | None = None,
+    high_prefixes: tuple[str, ...] = (),
+    low_prefixes: tuple[str, ...] = (),
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> list[RetrievedDocument]:
+    """Simula en CPU el ranking híbrido BM25F de dos campos (encabezado + cuerpo) en vez de scores planos."""
+    clean_q = AiHorecaVectorStore._clean_intent_query(query, role_context=role_context)
+    if aspectos_a_resolver:
+        clean_q = f"{clean_q} {' '.join(aspectos_a_resolver)}"
+    nfkd_q = _strip_active_territory_aliases(_strip_accents_lower(clean_q), territorios)
+    q_toks = [
+        _lexical_stem(tok)
+        for tok in re.findall(r"[a-z]{3,}", nfkd_q)
+        if tok not in _PURE_GRAMMATICAL_WORDS
+    ]
+    asks_scope = bool(re.search(r"(?i)\b(?:qu[ée]\s+convenio\s+se\s+aplica|[áa]mbito)\b", query))
+    norm_indices = [i for i, c in enumerate(chunks) if c.tipo_contenido != "tabla_salarial"]
+
+    head_counters: dict[int, Counter[str]] = {}
+    body_counters: dict[int, Counter[str]] = {}
+    df: Counter[str] = Counter()
+    for i in norm_indices:
+        ch = chunks[i]
+        hc = Counter(
+            _lexical_stem(t)
+            for t in re.findall(r"[a-z]{3,}", _strip_accents_lower(ch.articulo or ""))
+            if t not in _PURE_GRAMMATICAL_WORDS
+        )
+        bc = Counter(
+            _lexical_stem(t)
+            for t in re.findall(r"[a-z]{3,}", _strip_accents_lower(ch.text.split("\n\n", 1)[-1]))
+            if t not in _PURE_GRAMMATICAL_WORDS
+        )
+        head_counters[i] = hc
+        body_counters[i] = bc
+        for tok in set(hc) | set(bc):
+            df[tok] += 1
+
+    n_docs = max(1, len(norm_indices))
+    avg_hl = max(1.0, sum(sum(c.values()) for c in head_counters.values()) / n_docs)
+    avg_bl = max(1.0, sum(sum(c.values()) for c in body_counters.values()) / n_docs)
+    raw_scores: dict[int, float] = {}
+    for i in norm_indices:
+        ch = chunks[i]
+        if not asks_scope and _LEXICAL_SKIP_HEADER_RE.search(_strip_accents_lower(ch.articulo or "")):
+            raw_scores[i] = 0.0
+            continue
+        hc, bc = head_counters[i], body_counters[i]
+        hl = sum(hc.values()) or 1
+        bl = sum(bc.values()) or 1
+        score_acc = 0.0
+        for qt in set(q_toks):
+            idf = math.log(1.0 + (n_docs - df[qt] + 0.5) / (df[qt] + 0.5))
+            htf = hc.get(qt, 0)
+            btf = bc.get(qt, 0)
+            if htf > 0:
+                score_acc += 2.2 * idf * (htf * (k1 + 1.0)) / (htf + k1 * (1.0 - 0.3 + 0.3 * hl / avg_hl))
+            if btf > 0:
+                score_acc += 1.0 * idf * (btf * (k1 + 1.0)) / (btf + k1 * (1.0 - b + b * bl / avg_bl))
+        raw_scores[i] = score_acc
+
+    max_s = max(raw_scores.values()) if raw_scores and max(raw_scores.values()) > 0 else 1.0
+    out: list[RetrievedDocument] = []
+    for i, ch in enumerate(chunks):
+        if ch.tipo_contenido == "tabla_salarial":
+            norm_s = 0.80
+        else:
+            norm_s = round(0.20 + 0.72 * (raw_scores.get(i, 0.0) / max_s), 4)
+        if any(k in ch.articulo for k in high_prefixes):
+            norm_s = max(norm_s, 0.93)
+        elif any(k in ch.articulo for k in low_prefixes):
+            norm_s = min(norm_s, 0.18)
+        out.append(_chunk_to_retrieved_doc(ch, norm_s))
+    return out
 
 
 class TestRealPdfCanaries(unittest.TestCase):
@@ -3303,14 +3396,16 @@ class TestHuelvaIngestionAndRetrieval(unittest.TestCase):
             articulo="Artículo 34. Jornada.",
             titulo_o_capitulo="ET",
         )
-        huelva_pool = [_to_doc(c, 0.85) for c in chunks] + [aleh_stub, et_stub]
+        q_61 = "Trabajo como cocinero en un hotel de 4 estrellas en Punta Umbría (Huelva) en 2026. ¿Cuál es mi salario base garantizado mensual en 2026, cuántas pagas extraordinarias tengo al año y qué importes corresponden en 2026 por manutención sustitutoria, desgaste de herramientas y plus de desplazamiento?"
+        rc_61 = "Cocinero/a (Área Funcional 2ª Cocina y economato)"
+        pool_61 = _bm25f_score_chunks(chunks, q_61, ["huelva"], rc_61) + [aleh_stub, et_stub]
 
         sel_61 = store.rerank_and_select_by_territory(
-            candidates=huelva_pool,
-            query="Trabajo como cocinero en un hotel de 4 estrellas en Punta Umbría (Huelva) en 2026. ¿Cuál es mi salario base garantizado mensual en 2026, cuántas pagas extraordinarias tengo al año y qué importes corresponden en 2026 por manutención sustitutoria, desgaste de herramientas y plus de desplazamiento?",
+            candidates=pool_61,
+            query=q_61,
             territorios=["huelva"],
             use_cohere_rerank=False,
-            role_context="Cocinero/a (Área Funcional 2ª Cocina y economato)",
+            role_context=rc_61,
         )
         arts_61 = {d.articulo for d in sel_61}
         self.assertIn("Tabla salarial 2026", arts_61)
@@ -3321,12 +3416,16 @@ class TestHuelvaIngestionAndRetrieval(unittest.TestCase):
         self.assertIn("ARTÍCULO 16º.- DESGASTE DE HERRAMIENTAS.-", arts_61)
         self.assertIn("ARTÍCULO 17º.- PLUS DE DESPLAZAMIENTO.-", arts_61)
 
+        q_62 = "Soy camarero en un restaurante de 2 tenedores en Lepe (Huelva) en 2026. ¿Cuál es mi salario base garantizado mensual, cuál es la jornada anual máxima y el descanso semanal, cuántos días de vacaciones y qué bolsa de vacaciones corresponden en 2026, y cómo se retribuyen la nocturnidad y las horas extraordinarias?"
+        rc_62 = "Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar y similares)"
+        pool_62 = _bm25f_score_chunks(chunks, q_62, ["huelva"], rc_62) + [aleh_stub, et_stub]
+
         sel_62 = store.rerank_and_select_by_territory(
-            candidates=huelva_pool,
-            query="Soy camarero en un restaurante de 2 tenedores en Lepe (Huelva) en 2026. ¿Cuál es mi salario base garantizado mensual, cuál es la jornada anual máxima y el descanso semanal, cuántos días de vacaciones y qué bolsa de vacaciones corresponden en 2026, y cómo se retribuyen la nocturnidad y las horas extraordinarias?",
+            candidates=pool_62,
+            query=q_62,
             territorios=["huelva"],
             use_cohere_rerank=False,
-            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar y similares)",
+            role_context=rc_62,
         )
         arts_62 = {d.articulo for d in sel_62}
         self.assertIn("Tabla salarial 2026", arts_62)
@@ -3471,14 +3570,16 @@ class TestCastellonIngestionAndRetrieval(unittest.TestCase):
             articulo="Artículo 34. Jornada.",
             titulo_o_capitulo="ET",
         )
-        cs_pool = [_to_doc(c, 0.85) for c in (base_chunks + tablas_chunks)] + [aleh_stub, et_stub]
+        q_63 = "Trabajo como cocinero en un hotel de 4 estrellas en Benicàssim (Castellón) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuántas pagas extraordinarias tengo al año y cuándo se abonan, y qué importes mensuales corresponden en 2026 por plus de transporte, manutención, plus de idiomas y ropa de trabajo?"
+        rc_63 = "Cocinero/a (Área Funcional 2ª Cocina)"
+        pool_63 = _bm25f_score_chunks(base_chunks + tablas_chunks, q_63, ["castellon"], rc_63) + [aleh_stub, et_stub]
 
         sel_63 = store.rerank_and_select_by_territory(
-            candidates=cs_pool,
-            query="Trabajo como cocinero en un hotel de 4 estrellas en Benicàssim (Castellón) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuántas pagas extraordinarias tengo al año y cuándo se abonan, y qué importes mensuales corresponden en 2026 por plus de transporte, manutención, plus de idiomas y ropa de trabajo?",
+            candidates=pool_63,
+            query=q_63,
             territorios=["castellon"],
             use_cohere_rerank=False,
-            role_context="Cocinero/a (Área Funcional 2ª Cocina)",
+            role_context=rc_63,
         )
         arts_63 = {d.articulo for d in sel_63}
         txt_63 = "\n".join(d.text for d in sel_63)
@@ -3489,12 +3590,16 @@ class TestCastellonIngestionAndRetrieval(unittest.TestCase):
         for val in ("1.268,85", "19.032,82", "44,42", "42,30", "42,31", "25,67"):
             self.assertIn(val, txt_63)
 
+        q_64 = "Soy camarero en un restaurante de 2 tenedores en Peñíscola (Castellón) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuál es la jornada anual máxima y el descanso semanal, cuántos días de vacaciones tengo, y cómo se retribuyen y a cuánto ascienden en 2026 el complemento nocturno y las horas extraordinarias?"
+        rc_64 = "Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)"
+        pool_64 = _bm25f_score_chunks(base_chunks + tablas_chunks, q_64, ["castellon"], rc_64) + [aleh_stub, et_stub]
+
         sel_64 = store.rerank_and_select_by_territory(
-            candidates=cs_pool,
-            query="Soy camarero en un restaurante de 2 tenedores en Peñíscola (Castellón) en 2026. ¿Cuál es mi salario base mensual y anual en 2026, cuál es la jornada anual máxima y el descanso semanal, cuántos días de vacaciones tengo, y cómo se retribuyen y a cuánto ascienden en 2026 el complemento nocturno y las horas extraordinarias?",
+            candidates=pool_64,
+            query=q_64,
             territorios=["castellon"],
             use_cohere_rerank=False,
-            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+            role_context=rc_64,
         )
         arts_64 = {d.articulo for d in sel_64}
         txt_64 = "\n".join(d.text for d in sel_64)
@@ -3626,14 +3731,28 @@ class TestLugoIngestionAndRetrieval(unittest.TestCase):
             articulo="Artículo 34. Jornada.",
             titulo_o_capitulo="ET",
         )
-        lu_pool = [_to_doc(c, 0.85) for c in (base_chunks + tablas_chunks)] + [aleh_stub, et_stub]
+        q_65 = "Trabajo como cocinero en un hotel de 4 estrellas en Ribadeo (Lugo) en 2026. ¿Qué convenio se aplica, cuál es mi salario base mensual y plus de convenio vigentes, y cuántas pagas extraordinarias anuales tengo (incluyendo Santa Marta)?"
+        rc_65 = "Cocinero/a (Área Funcional 2ª Cocina)"
+        asp_65 = [
+            "vigencia denuncia y prorroga del convenio",
+            "salario base mensual y plus de convenio",
+            "gratificaciones extraordinarias incluyendo Santa Marta",
+        ]
+        pool_65 = _bm25f_score_chunks(
+            base_chunks + tablas_chunks,
+            q_65,
+            ["lugo"],
+            rc_65,
+            aspectos_a_resolver=asp_65,
+        ) + [aleh_stub, et_stub]
 
         sel_65 = store.rerank_and_select_by_territory(
-            candidates=lu_pool,
-            query="Trabajo como cocinero en un hotel de 4 estrellas en Ribadeo (Lugo) en 2026. ¿Qué convenio se aplica, cuál es mi salario base mensual y plus de convenio vigentes, y cuántas pagas extraordinarias anuales tengo (incluyendo Santa Marta)?",
+            candidates=pool_65,
+            query=q_65,
             territorios=["lugo"],
             use_cohere_rerank=False,
-            role_context="Cocinero/a (Área Funcional 2ª Cocina)",
+            role_context=rc_65,
+            aspectos_a_resolver=asp_65,
         )
         arts_65 = {d.articulo for d in sel_65}
         txt_65 = "\n".join(d.text for d in sel_65)
@@ -3644,12 +3763,16 @@ class TestLugoIngestionAndRetrieval(unittest.TestCase):
         for val in ("1.196,83", "62,92", "Santa Marta"):
             self.assertIn(val, txt_65)
 
+        q_66 = "Soy camarero en un restaurante de 2 tenedores en Viveiro (Lugo). ¿Cuál es mi salario base mensual y plus de convenio vigentes, cuál es la jornada laboral anual y el descanso semanal, cuántos días de vacaciones me corresponden, y cómo se retribuyen el trabajo nocturno y los días festivos?"
+        rc_66 = "Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)"
+        pool_66 = _bm25f_score_chunks(base_chunks + tablas_chunks, q_66, ["lugo"], rc_66) + [aleh_stub, et_stub]
+
         sel_66 = store.rerank_and_select_by_territory(
-            candidates=lu_pool,
-            query="Soy camarero en un restaurante de 2 tenedores en Viveiro (Lugo). ¿Cuál es mi salario base mensual y plus de convenio vigentes, cuál es la jornada laboral anual y el descanso semanal, cuántos días de vacaciones me corresponden, y cómo se retribuyen el trabajo nocturno y los días festivos?",
+            candidates=pool_66,
+            query=q_66,
             territorios=["lugo"],
             use_cohere_rerank=False,
-            role_context="Camarero/a (Área Funcional 3ª Restaurante, Sala, Bar)",
+            role_context=rc_66,
         )
         arts_66 = {d.articulo for d in sel_66}
         txt_66 = "\n".join(d.text for d in sel_66)
@@ -3749,50 +3872,28 @@ class TestLaRiojaIngestionAndRetrieval(unittest.TestCase):
         stubs = _estatal_retrieval_stubs("lr")
 
         q104 = "Trabajo como cocinero en un hotel de 4 estrellas en Logroño (La Rioja). En 2026, ¿qué nivel profesional y salario base mensual y anual me corresponden, cuántas pagas extraordinarias hay al año, cuál es la jornada anual y los días de vacaciones, cuánto se paga por nocturnidad y festivos trabajados, y qué prevé el convenio sobre Plan LGTBI?"
-        pool_104 = [
-            _chunk_to_retrieved_doc(
-                c,
-                0.25
-                if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3."))
-                else (
-                    0.90
-                    if any(k in c.articulo for k in ("Artículo 9.", "Artículo 11.", "Artículo 13.", "Artículo 14.", "Artículo 17.", "Artículo 35."))
-                    else 0.85
-                ),
-            )
-            for c in aloj_chunks
-        ] + stubs
+        rc104 = "Cocinero/a (Área Funcional 2ª Cocina y Economato)"
+        pool_104 = _bm25f_score_chunks(aloj_chunks, q104, ["la_rioja"], rc104) + stubs
         sel_104 = store.rerank_and_select_by_territory(
             candidates=pool_104,
             query=q104,
             territorios=["la_rioja"],
             use_cohere_rerank=False,
-            role_context="Cocinero/a (Área Funcional 2ª Cocina y Economato)",
+            role_context=rc104,
         )
         txt_104 = "\n".join(d.text for d in sel_104)
         for val in ("1.758,95", "24.625,30", "1.760", "70", "10,00", "LGTBI"):
             self.assertIn(val, txt_104)
 
         q105 = "Soy camarero en un restaurante en Calahorra (La Rioja). Con el convenio vigente en ultraactividad en 2026, ¿qué nivel profesional y salario base mensual y anual me corresponden, en cuántas pagas se abona, cuál es la jornada laboral anual, los días de vacaciones, el complemento de nocturnidad y el plus de transporte?"
-        pool_105 = [
-            _chunk_to_retrieved_doc(
-                c,
-                0.25
-                if any(k in c.articulo for k in ("Artículo 1.", "Artículo 2.", "Artículo 3."))
-                else (
-                    0.90
-                    if any(k in c.articulo for k in ("Artículo 10.", "Artículo 13.", "Artículo 14.", "Artículo 15.", "Artículo 18."))
-                    else 0.85
-                ),
-            )
-            for c in rest_chunks
-        ] + stubs
+        rc105 = "Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)"
+        pool_105 = _bm25f_score_chunks(rest_chunks, q105, ["la_rioja"], rc105) + stubs
         sel_105 = store.rerank_and_select_by_territory(
             candidates=pool_105,
             query=q105,
             territorios=["la_rioja"],
             use_cohere_rerank=False,
-            role_context="Camarero/a (Área Funcional 3ª Restaurante, Bar y Similares)",
+            role_context=rc105,
         )
         txt_105 = "\n".join(d.text for d in sel_105)
         for val in ("1.341,84", "18.785,76", "1.780", "20%", "2,05", "1,61"):
@@ -3879,14 +3980,14 @@ class TestProvincialCorpusCanaries(unittest.TestCase):
             sub = [c for c in all_chunks if c.source_file in src_set]
             low_p = tuple(case.get("low_score_prefixes") or ())
             high_p = tuple(case.get("high_score_prefixes") or ())
-            def_s = float(case.get("default_score", 0.85))
-            pool = [
-                _chunk_to_retrieved_doc(
-                    c,
-                    0.90 if any(k in c.articulo for k in high_p) else (0.25 if any(k in c.articulo for k in low_p) else def_s),
-                )
-                for c in sub
-            ] + stubs
+            pool = _bm25f_score_chunks(
+                sub,
+                case["query"],
+                case["territorios"],
+                case["role_context"],
+                high_prefixes=high_p,
+                low_prefixes=low_p,
+            ) + stubs
             with self.subTest(case=case["id"]):
                 sel = store.rerank_and_select_by_territory(
                     candidates=pool,

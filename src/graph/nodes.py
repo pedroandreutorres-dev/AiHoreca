@@ -104,6 +104,51 @@ _GLOBAL_COMPARISON_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Mapa simétrico ES/CA/GL/EU de ordinales y numeración romana para normalizar disposiciones
+_ORDINAL_REF_MAP: dict[str, str] = {
+    "unica": "unica", "unico": "unica", "unic": "unica", "bakarra": "unica",
+    "primera": "1", "primeira": "1", "primero": "1", "primeiro": "1", "primer": "1",
+    "lehen": "1", "lehenengo": "1", "lehendabiziko": "1", "i": "1",
+    "segunda": "2", "segundo": "2", "segona": "2", "segon": "2", "bigarren": "2", "ii": "2",
+    "tercera": "3", "tercero": "3", "terceira": "3", "terceiro": "3", "tercer": "3",
+    "hirugarren": "3", "iii": "3",
+    "cuarta": "4", "cuarto": "4", "quarta": "4", "quart": "4", "laugarren": "4", "iv": "4",
+    "quinta": "5", "quinto": "5", "cinquena": "5", "cinque": "5", "bosgarren": "5", "v": "5",
+    "sexta": "6", "sexto": "6", "sisena": "6", "sise": "6", "seigarren": "6", "vi": "6",
+    "septima": "7", "septimo": "7", "setima": "7", "setena": "7", "sete": "7", "zazpigarren": "7", "vii": "7",
+    "octava": "8", "octavo": "8", "oitava": "8", "vuitena": "8", "huitena": "8",
+    "vuite": "8", "huite": "8", "zortzigarren": "8", "viii": "8",
+    "novena": "9", "noveno": "9", "nove": "9", "bederatzigarren": "9", "ix": "9",
+    "decima": "10", "decimo": "10", "desena": "10", "dese": "10", "hamargarren": "10", "x": "10",
+    "undecima": "11", "onzena": "11", "hamaikagarren": "11", "xi": "11",
+    "duodecima": "12", "dotzena": "12", "hamabigarren": "12", "xii": "12",
+    "decimotercera": "13", "tretzena": "13", "hamahirugarren": "13", "xiii": "13",
+    "decimocuarta": "14", "catorzena": "14", "hamalaugarren": "14", "xiv": "14",
+}
+
+_DISP_SUBTYPE_CANON: dict[str, str] = {
+    "adicional": "adicional",
+    "addicional": "adicional",
+    "gehigarri": "adicional",
+    "gehigarria": "adicional",
+    "gehigarrizko": "adicional",
+    "transitoria": "transitoria",
+    "iragankor": "transitoria",
+    "iragankorra": "transitoria",
+    "aldi baterako": "transitoria",
+    "final": "final",
+    "azken": "final",
+    "derogatoria": "derogatoria",
+}
+
+
+def _canon_ordinal_token(raw_tok: str) -> str:
+    clean = re.sub(r"[ºª.]", "", (raw_tok or "").strip().lower())
+    if clean in _ORDINAL_REF_MAP:
+        return _ORDINAL_REF_MAP[clean]
+    m_num = re.fullmatch(r"(\d+)[a-z]?", clean)
+    return m_num.group(1) if m_num else clean
+
 def _validate_synthesis_response(parsed_obj: Any, model_name: str) -> None:
     """Valida que la síntesis jurídica no esté vacía ni truncada prematuramente."""
     md_body = (getattr(parsed_obj, "respuesta_final_markdown", "") or "").strip()
@@ -735,27 +780,46 @@ class AiHorecaGraphNodes:
 
     @staticmethod
     def _canonicalize_legal_ref(ref_type: str, raw_match: str) -> str:
-        """Normaliza referencias cruzadas internas ('Art. 24º', 'Anexo II', 'Disposición adicional décima')."""
+        """Normaliza referencias cruzadas internas ES/CA/GL/EU ('Art. 24º', 'Annex II', '14. artikulua', 'Disposició addicional primera')."""
         flat = re.sub(r"\s+", " ", _normalize_text(raw_match)).strip(" .,:;()")
         if ref_type == "articulo":
             m = re.search(
-                r"art(?:ic(?:ulo|le)|igo)?\.?\s*(\d+)(?:\.\d+)*\s*[ºª]?(?:\s+(bis|ter|quater))?",
+                r"\bart(?:ic(?:ulo|le)|igo|ikulu\w*)?\.?\s*(\d+)(?:\.\d+)*\s*[ºª]?(?:\s+(bis|ter|quater))?\b"
+                r"|\b(\d+)\.?\s*artikulu\w*\b",
                 flat,
             )
             if m:
+                art_num = m.group(1) or m.group(3)
                 suffix = f" {m.group(2)}" if m.group(2) else ""
-                return f"art {m.group(1)}{suffix}"
+                return f"art {art_num}{suffix}"
         elif ref_type == "anexo":
-            m = re.search(r"anexo\s+([ivxlcdm]+|\d+|unico)\b", flat)
+            m = re.search(
+                r"\b(?:anexo|annex|eranskin\w*)\s+([ivxlcdm]+|\d+|unic[oa]?)\b"
+                r"|\b([ivxlcdm]+|\d+)\.?\s*eranskin\w*\b",
+                flat,
+            )
             if m:
-                return f"anexo {m.group(1)}"
+                anx_tok = (m.group(1) or m.group(2) or "").strip()
+                if anx_tok in ("unica", "unico", "unic"):
+                    anx_tok = "unico"
+                return f"anexo {anx_tok}"
         elif ref_type == "disposicion":
             m = re.search(
-                r"disposicion\s+(adicional|transitoria|final)\s+([a-z0-9ºª]+)",
+                r"disposicio(?:n)?\s+(adicional|addicional|transitoria|final|derogatoria)\s+([a-z0-9ºª.]+)"
+                r"|([a-z0-9.]+)\s+(gehigarrizko|aldi\s+baterako|azken)\s+xedapen\w*"
+                r"|(gehigarrizko|aldi\s+baterako|azken)\s+xedapen\w*(?:\s+([a-z0-9.]+))?",
                 flat,
             )
             if m:
-                return f"disposicion {m.group(1)} {m.group(2)}"
+                if m.group(1):
+                    sub = _DISP_SUBTYPE_CANON.get(m.group(1), m.group(1))
+                    ord_tok = _canon_ordinal_token(m.group(2))
+                    return f"disposicion {sub} {ord_tok}".strip()
+                raw_sub = (m.group(4) or m.group(5) or "").strip()
+                raw_ord = (m.group(3) or m.group(6) or "1").strip()
+                sub = _DISP_SUBTYPE_CANON.get(raw_sub, raw_sub)
+                ord_tok = _canon_ordinal_token(raw_ord)
+                return f"disposicion {sub} {ord_tok}".strip()
         return flat
 
     @classmethod
@@ -765,7 +829,11 @@ class AiHorecaGraphNodes:
         first_line = body_clean.splitlines()[0][:140] if body_clean else ""
         heading_line = (
             first_line
-            if re.match(r"^(?:#+\s*|\*\*|_+)?(?:art|anexo|disposici[óo]n|tabla)", first_line, flags=re.IGNORECASE)
+            if re.match(
+                r"^(?:#+\s*|\*\*|_+)?(?:art|anex|annex|disposici[óo]|tabla|taula|t[áa]boa|\d+\.?\s*artikulua\b|(?:[ivxlcdm]+|\d+)\.?\s*eranskina\b|.*xedapena\b)",
+                first_line,
+                flags=re.IGNORECASE,
+            )
             else ""
         )
         surface = _normalize_text(f"{doc.titulo_o_capitulo} | {doc.articulo} | {heading_line}")
@@ -776,13 +844,19 @@ class AiHorecaGraphNodes:
 
         if ref_type == "articulo":
             surface_art = re.sub(
-                r"\bart(?:ic(?:ulo|le)|igo)?\.?\s*(\d+)(?:\.\d+)*\s*[ºª]?(?:\s+(bis|ter|quater))?",
-                lambda m: f"art {m.group(1)}" + (f" {m.group(2)}" if m.group(2) else ""),
+                r"\bart(?:ic(?:ulo|le)|igo|ikulu\w*)?\.?\s*(\d+)(?:\.\d+)*\s*[ºª]?(?:\s+(bis|ter|quater))?\b"
+                r"|\b(\d+)\.?\s*artikulu\w*\b",
+                lambda m: f"art {m.group(1) or m.group(3)}" + (f" {m.group(2)}" if m.group(2) else ""),
                 surface,
             )
             return bool(re.search(rf"(?<!\w){re.escape(ref_label)}(?!\w)", surface_art))
 
         if ref_type == "anexo":
+            surface_anx = re.sub(
+                r"\b(?:anexo|annex|eranskin\w*)\s+([ivxlcdm]+|\d+|unic[oa]?)\b|\b([ivxlcdm]+|\d+)\.?\s*eranskin\w*\b",
+                lambda m: f"anexo {'unico' if (m.group(1) or '') in ('unica', 'unico', 'unic') else (m.group(1) or m.group(2))}",
+                surface,
+            )
             roman_arabic = {
                 "i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5",
                 "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10",
@@ -794,7 +868,16 @@ class AiHorecaGraphNodes:
             for r_k, a_v in roman_arabic.items():
                 if tok == a_v:
                     variants.add(f"anexo {r_k}")
-            return any(bool(re.search(rf"(?<!\w){re.escape(v)}(?!\w)", surface)) for v in variants)
+            return any(bool(re.search(rf"(?<!\w){re.escape(v)}(?!\w)", surface_anx)) for v in variants)
+
+        if ref_type == "disposicion":
+            surface_disp = re.sub(
+                r"disposicio(?:n)?\s+(?:adicional|addicional|transitoria|final|derogatoria)\s+[a-z0-9ºª.]+"
+                r"|(?:[a-z0-9.]+\s+)?(?:gehigarrizko|aldi\s+baterako|azken)\s+xedapen\w*(?:\s+[a-z0-9.]+)?",
+                lambda m: cls._canonicalize_legal_ref("disposicion", m.group(0)),
+                surface,
+            )
+            return bool(re.search(rf"(?<!\w){re.escape(ref_label)}(?!\w)", surface_disp))
 
         return bool(re.search(rf"(?<!\w){re.escape(ref_label)}(?!\w)", surface))
 
@@ -808,18 +891,26 @@ class AiHorecaGraphNodes:
         requiere_tablas_salariales: Optional[bool] = None,
         branch_docs: Optional[list[RetrievedDocument]] = None,
     ) -> list[dict[str, str]]:
-        """Detecta remisiones normativas internas ausentes o cobertura territorial baja tras Cohere Rerank."""
+        """Detecta remisiones normativas internas ausentes (ES/CA/GL/EU) o cobertura territorial baja."""
         disp_re = re.compile(
-            r"(?i)disposici[oó]n\s+(?:adicional|transitoria|final)\s+"
-            r"(?:[uú]nica|primeira|primera|segunda|terceira|tercera|cuarta|quinta|sexta|s[eé]ptima|octava|novena|"
-            r"d[eé]cima|und[eé]cima|duod[eé]cima|decimotercera|decimocuarta|\d+[ªº]?)\b"
+            r"(?i)disposici[oó]n?\s+(?:adicional|addicional|transitoria|transit[oò]ria|final|derogat[oò]ria)\s+"
+            r"(?:[uú]nic[oa]?|primeir[ao]|primer[ao]?|segund[ao]|segon[ao]?|terceir[ao]|tercer[ao]?|cuart[ao]|quart[ao]?|"
+            r"quint[ao]|cinqu[eè]n?[ao]?|sext[ao]|sis[eè]n?[ao]?|s[eé]ptim[ao]|setim[ao]|seten[ao]|"
+            r"octav[ao]|oitav[ao]|vuit[eè]n?[ao]?|huit[eè]n?[ao]?|noven[ao]?|d[eé]cim[ao]|des[eè]n?[ao]?|"
+            r"und[eé]cim[ao]|onzen[ao]|duod[eé]cim[ao]|dotzen[ao]|decimotercer[ao]|tretzen[ao]|decimocuart[ao]|catorzen[ao]|"
+            r"[IVXLCDM]+|\d+[ªºa]?)\b"
+            r"|(?:\b(?:lehen(?:engo)?|bigarren|hirugarren|laugarren|\d+\.?)\s+)?(?:gehigarrizko|aldi\s+baterako|azken)\s+xedapen\w*",
         )
-        anexo_re = re.compile(r"(?i)\banexo\s+(?:[IVXLCDM]+|\d+|[uú]nico)\b")
+        anexo_re = re.compile(
+            r"(?i)\b(?:anexo|annex)\s+(?:[IVXLCDM]+|\d+|[uú]nic[oa]?)\b|\b(?:[IVXLCDM]+|\d+)\.?\s*eranskin\w*\b"
+        )
         remission_art_re = re.compile(
-            r"(?i)(?:previst[oa]s?|establecid[oa]s?|regulad[oa]s?|dispuest[oa]s?|indicad[oa]s?|"
-            r"recogid[oa]s?|recollid[oa]s?|remite(?:n)?|rem[íi]tese|conforme|seg[úu]n(?:\s+lo\s+(?:previsto|dispuesto))?)"
-            r"\s+(?:en\s+(?:el|los|o)|al|ao|no|do|a\s+lo\s+(?:dispuesto|previsto)\s+en\s+(?:el|o))\s+"
+            r"(?i)(?:previst[oa]?s?|establecid[oa]s?|establert[ae]?s?|regulad[oa]s?|regulat[ae]?s?|dispuest[oa]s?|disposat[ae]?s?|"
+            r"indicad[oa]s?|indicat[ae]?s?|recogid[oa]s?|recollid[oa]s?|recollit[ae]?s?|remite(?:n)?|remet(?:en)?|rem[íi]tese|"
+            r"conforme|seg[úu]n(?:\s+lo\s+(?:previsto|dispuesto))?|segons|d['’]acord)"
+            r"\s+(?:en\s+(?:el|los|els|la|l['’]|o|os)|a\s+l['’]|al|als|ao|aos|no|nos|do|dos|amb\s+(?:el|l['’])|a\s+lo\s+(?:dispuesto|previsto)\s+en\s+(?:el|o))\s*"
             r"(art(?:[íi]c(?:ulo|le)|igo)?\.?\s*\d+(?:\.\d+)*\s*[ºª]?(?:\s+(?:bis|ter|quater))?\b)"
+            r"|\b(\d+\.?\s*artikulu(?:an|aren|ko)\s+(?:ezarritako|aurreikusitako|jasotako)\w*)",
         )
         ext_suffix_re = re.compile(
             r"(?i)^\s*(?:y\s+\d+\s*)?(?:de(?:l| la)?\s+)?(?:"
@@ -894,7 +985,8 @@ class AiHorecaGraphNodes:
                 for m in anexo_re.finditer(body_flat):
                     candidates_found.append(("anexo", m.group(0), m.start(), m.end()))
                 for m in remission_art_re.finditer(body_flat):
-                    candidates_found.append(("articulo", m.group(1), m.start(1), m.end(1)))
+                    g_idx = 1 if m.group(1) else 2
+                    candidates_found.append(("articulo", m.group(g_idx), m.start(g_idx), m.end(g_idx)))
 
                 for ref_type, raw_match, start_pos, end_pos in candidates_found:
                     if per_terr_added >= 2 or len(missing_refs) >= 3:

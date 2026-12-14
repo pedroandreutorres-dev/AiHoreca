@@ -27,6 +27,7 @@ _SAFE_AST_BINOPS: dict[type[ast.operator], Any] = {
 
 
 _CARDINAL_WORD_VALUES: dict[str, int] = {
+    # Castellano
     "un": 1, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5,
     "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10, "once": 11,
     "doce": 12, "trece": 13, "catorce": 14, "quince": 15, "dieciseis": 16,
@@ -41,20 +42,42 @@ _CARDINAL_WORD_VALUES: dict[str, int] = {
     "quinientos": 500, "quinientas": 500, "seiscientos": 600, "seiscientas": 600,
     "setecientos": 700, "setecientas": 700, "ochocientos": 800, "ochocientas": 800,
     "novecientos": 900, "novecientas": 900,
+    # Catalán / Valenciano / Balear
+    "dues": 2, "quatre": 4, "cinc": 5, "sis": 6, "set": 7, "vuit": 8, "huit": 8,
+    "nou": 9, "deu": 10, "onze": 11, "dotze": 12, "tretze": 13, "catorze": 14,
+    "quinze": 15, "setze": 16, "disset": 17, "divuit": 18, "dihuit": 18, "dinou": 19,
+    "vint": 20, "trenta": 30, "quaranta": 40, "cinquanta": 50, "seixanta": 60,
+    "setanta": 70, "vuitanta": 80, "huitanta": 80, "noranta": 90,
+    "cent": 100, "cents": 100, "centes": 100,
+    # Gallego
+    "unha": 1, "dous": 2, "duas": 2, "catro": 4, "sete": 7, "oito": 8, "nove": 9,
+    "dez": 10, "dezaseis": 16, "dezasete": 17, "dezaoito": 18, "dezanove": 19,
+    "vinte": 20, "trinta": 30, "corenta": 40, "oitenta": 80, "cen": 100, "cento": 100,
+    # Euskera
+    "bat": 1, "bi": 2, "hiru": 3, "lau": 4, "bost": 5, "sei": 6, "zazpi": 7,
+    "zortzi": 8, "bederatzi": 9, "hamar": 10, "hamaika": 11, "hamabi": 12,
+    "hamahiru": 13, "hamalau": 14, "hamabost": 15, "hamasei": 16, "hamazazpi": 17,
+    "hemezortzi": 18, "hemeretzi": 19, "hogei": 20, "hogeita": 20,
+    "berrogei": 40, "berrogeita": 40, "hirurogei": 60, "hirurogeita": 60,
+    "laurogei": 80, "laurogeita": 80, "ehun": 100,
 }
 
 _CARDINAL_WORD_TOKEN_RE = "|".join(sorted(_CARDINAL_WORD_VALUES.keys(), key=len, reverse=True))
-_UNIT_PATTERN = r"d[ií]as?|dies|semanas?|setman(?:a|es)|mes(?:es|os)?|a[ñn]os?|anys?"
+_UNIT_PATTERN = (
+    r"d[ií]as?|dies|egun(?:ak|etan|eko)?|semanas?|setman(?:a|es)|aste(?:ak|bete|etan)?|"
+    r"mes(?:es|os)?|hilabete(?:ak|etan)?|a[ñn]os?|anys?|anos?|urte(?:ak|bete|etan)?"
+)
 _DIGIT_DURATION_RE = re.compile(rf"\b(\d{{1,4}})\s+({_UNIT_PATTERN})\b", flags=re.IGNORECASE)
 _WORD_DURATION_RE = re.compile(
-    rf"\b((?:(?:{_CARDINAL_WORD_TOKEN_RE})(?:\s+y\s+(?:{_CARDINAL_WORD_TOKEN_RE})|\s+(?:{_CARDINAL_WORD_TOKEN_RE}))*))\s+({_UNIT_PATTERN})\b",
+    rf"\b((?:(?:{_CARDINAL_WORD_TOKEN_RE})(?:(?:\s+(?:y|i|e|eta)\s+|\s*-\s*(?:i\s*-\s*)?|\s+)(?:{_CARDINAL_WORD_TOKEN_RE}))*))\s+({_UNIT_PATTERN})\b",
     flags=re.IGNORECASE,
 )
 
 
-def _spanish_words_to_int(raw_words: str) -> Optional[int]:
-    """Convierte numerales cardinales españoles escritos (1..999) a entero; None si no es válido."""
-    tokens = [t for t in normalize_text(raw_words).split() if t and t != "y"]
+def _words_to_int(raw_words: str) -> Optional[int]:
+    """Convierte numerales cardinales escritos (ES/CA/GL/EU, 1..999) a entero; None si no es válido."""
+    cleaned = (raw_words or "").replace("-", " ")
+    tokens = [t for t in normalize_text(cleaned).split() if t and t not in ("y", "i", "e", "eta")]
     if not tokens:
         return None
     total = 0
@@ -68,11 +91,11 @@ def _spanish_words_to_int(raw_words: str) -> Optional[int]:
 
 def _normalize_duration_unit(raw_unit: str) -> str:
     u = normalize_text(raw_unit).strip()
-    if u.startswith(("dia", "die")):
+    if u.startswith(("dia", "die", "egun")):
         return "dia"
-    if u.startswith(("semana", "setman")):
+    if u.startswith(("semana", "setman", "aste")):
         return "semana"
-    if u.startswith("mes"):
+    if u.startswith(("mes", "hilabete")):
         return "mes"
     return "ano"
 
@@ -89,7 +112,7 @@ def _extract_duration_claims(text: str) -> list[tuple[int, str, str]]:
         if val > 0:
             claims.append((val, _normalize_duration_unit(m.group(2)), m.group(0).strip()))
     for m in _WORD_DURATION_RE.finditer(src):
-        val = _spanish_words_to_int(m.group(1))
+        val = _words_to_int(m.group(1))
         if val is not None and val > 0:
             claims.append((val, _normalize_duration_unit(m.group(2)), m.group(0).strip()))
     return claims
@@ -495,8 +518,8 @@ def _collect_group_auto_derived(
     annual_hours_matched: list[float] = []
     seen_hours: set[float] = set()
     for hm in re.finditer(
-        r"(?i)(?:\b(1\.?[5-9]\d{2}|2\.?000)(?:,\d+)?\s*(?:horas?(?:\s+anuales)?|h\b)"
-        r"|(?:jornada|anual|divisor)[^\n]{0,30}\b(1\.?[5-9]\d{2}|2\.?000)(?:,\d+)?\b)",
+        r"(?i)(?:\b(1\.?[2-9]\d{2}|2\.?[0-2]\d{2})(?:,\d+)?\s*(?:horas?(?:\s+anuales)?|hores(?:\s+anuals)?|ordu(?:ak)?|h\b)"
+        r"|(?:jornada|xornada|lanaldia|anual|anuals|urtek[oa]|divisor)[^\n]{0,30}\b(1\.?[2-9]\d{2}|2\.?[0-2]\d{2})(?:,\d+)?\b)",
         group_text,
     ):
         raw_tok = hm.group(1) or hm.group(2) or ""
@@ -504,7 +527,7 @@ def _collect_group_auto_derived(
             h_val = float(raw_tok.replace(".", "").replace(",", "."))
         except ValueError:
             continue
-        if 1500.0 <= h_val <= 2000.0 and h_val not in seen_hours:
+        if 1200.0 <= h_val <= 2200.0 and h_val not in seen_hours:
             seen_hours.add(h_val)
             annual_hours_matched.append(h_val)
             if len(annual_hours_matched) >= 8:
@@ -517,7 +540,7 @@ def _collect_group_auto_derived(
             {
                 v
                 for v in group_floats
-                if 1500.0 <= v <= 2000.0
+                if 1200.0 <= v <= 2200.0
                 and abs(v - round(v)) < 1e-6
                 and v not in euro_group_floats
             }
@@ -531,12 +554,40 @@ def _collect_group_auto_derived(
         }
     )[:10]
 
+    detected_pagas: set[float] = {12.0, 14.0, 15.0}
+    for pm in re.finditer(
+        r"(?i)\b(1[2-8](?:[.,]5)?)\s*(?:pagas?|mensualidades?|mensualitats?|paga\s+anual)\b",
+        group_text,
+    ):
+        try:
+            p_cnt = float(normalize_number_token(pm.group(1)))
+            if 12.0 <= p_cnt <= 18.0:
+                detected_pagas.add(p_cnt)
+        except ValueError:
+            continue
+    for xm in re.finditer(
+        r"(?i)\b([1-6]|una|unha|dos|dues|dous|tres|hiru|cuatro|quatre|catro|lau|cinco|cinc|bost|seis|sis)\s+"
+        r"(?:pagas?\s+extra|gratificaciones?\s+extraordinarias?|gratificacions?\s+extraordin[aà]ries|aparteko\s+ordainsari)",
+        group_text,
+    ):
+        raw_k = xm.group(1)
+        k_val = int(raw_k) if raw_k.isdigit() else (_words_to_int(raw_k) or 0)
+        if 1 <= k_val <= 6:
+            detected_pagas.add(float(12 + k_val))
+    for p_cnt in detected_pagas:
+        standard_constants.add(f"{p_cnt:g}")
+
+    daily_multipliers: set[float] = {7.0, 11.0, 12.0, 14.0, 20.0, 21.0, 22.0, 24.0, 30.0, 31.0}
+    for d_val, _d_unit, _ in _extract_duration_claims(group_text):
+        if 2 <= d_val <= 31:
+            daily_multipliers.add(float(d_val))
+
     group_derived: set[float] = set()
     for c_val in group_floats:
         if 0.5 <= c_val < 500.0:
             for rev_mult in revision_multipliers:
                 group_derived.add(round(c_val * rev_mult, 2))
-            for mult in (11.0, 12.0, 20.0, 21.0, 22.0, 30.0):
+            for mult in daily_multipliers:
                 group_derived.add(round(c_val * mult, 2))
         if c_val >= 500.0:
             for r_jor in ratios_jornada:
@@ -544,12 +595,12 @@ def _collect_group_auto_derived(
                 for rev_mult in revision_multipliers:
                     rev_val = scaled_val * rev_mult
                     group_derived.add(round(rev_val, 2))
-                    for pagas in (12.0, 14.0, 15.0):
+                    for pagas in detected_pagas:
                         group_derived.add(round(rev_val / pagas, 2))
                         group_derived.add(round(rev_val * pagas, 2))
                         group_derived.add(round(rev_val * (pagas / 12.0), 2))
             for div_val in annual_hours_in_corpus:
-                for pagas in (12.0, 14.0, 15.0):
+                for pagas in detected_pagas:
                     base_hour = (c_val * pagas) / div_val
                     group_derived.add(round(base_hour, 2))
                     for rec in surcharge_multipliers:
@@ -600,7 +651,7 @@ def audit_numerical_and_citation_fidelity(
         normalize_number_token(m.group(0))
         for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", user_query)
     }
-    standard_constants = {"1", "11", "12", "14", "15", "30", "40", "100"}
+    standard_constants = {"1", "7", "11", "12", "14", "15", "24", "30", "40", "60", "100", "365"}
 
     query_floats: list[float] = []
     for q_str in norm_query_numbers:
@@ -652,24 +703,32 @@ def audit_numerical_and_citation_fidelity(
         except ValueError:
             pass
 
-    def _is_operand_grounded(norm_op: str) -> bool:
+    def _is_corpus_or_derived_grounded(norm_op: str) -> bool:
         if (
             norm_op in norm_corpus_numbers
             or norm_op in norm_query_numbers
-            or norm_op in standard_constants
             or norm_op in verified_derived_norms
         ):
             return True
         try:
             op_f = float(norm_op)
             g_str = f"{op_f:g}"
-            if g_str in standard_constants or g_str in norm_corpus_numbers or g_str in norm_query_numbers:
+            if g_str in norm_corpus_numbers or g_str in norm_query_numbers:
                 return True
             return (
                 f"{op_f:.2f}" in verified_derived_norms
-                or any(abs(op_f - scf) <= 1e-4 for scf in standard_constant_floats)
                 or _has_close_float(sorted_verified_floats, op_f, 0.02)
             )
+        except ValueError:
+            return False
+
+    def _is_operand_grounded(norm_op: str) -> bool:
+        if _is_corpus_or_derived_grounded(norm_op) or norm_op in standard_constants:
+            return True
+        try:
+            op_f = float(norm_op)
+            g_str = f"{op_f:g}"
+            return g_str in standard_constants or any(abs(op_f - scf) <= 1e-4 for scf in standard_constant_floats)
         except ValueError:
             return False
 
@@ -681,15 +740,19 @@ def audit_numerical_and_citation_fidelity(
             if calc_status[idx] != "pending":
                 continue
             ops_valid = True
-            for op in calc.operandos_base_del_corpus:
-                for op_m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", op):
+            has_real_anchor = False
+            op_sources = list(calc.operandos_base_del_corpus or []) or [calc.formula_aplicada or ""]
+            for op in op_sources:
+                for op_m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", str(op or "")):
                     norm_op = normalize_number_token(op_m.group(0))
                     if not _is_operand_grounded(norm_op):
                         ops_valid = False
                         break
+                    if norm_op != "1" and _is_corpus_or_derived_grounded(norm_op):
+                        has_real_anchor = True
                 if not ops_valid:
                     break
-            if not ops_valid:
+            if not ops_valid or not has_real_anchor:
                 continue
 
             declared_val = extract_declared_result_float(calc.resultado_formateado)
@@ -766,12 +829,22 @@ def audit_numerical_and_citation_fidelity(
     for c_val, c_unit, _ in _extract_duration_claims(f"{combined_corpus}\n{user_query}"):
         corpus_durations.add((c_val, c_unit))
     for c_val, c_unit in list(corpus_durations):
-        if c_unit == "ano" and c_val <= 10:
+        if c_unit == "ano" and 1 <= c_val <= 50:
             corpus_durations.add((c_val * 12, "mes"))
-        elif c_unit == "mes" and c_val in (1, 2, 3, 6):
+            corpus_durations.add((c_val * 365, "dia"))
+        elif c_unit == "mes" and 1 <= c_val <= 120:
             corpus_durations.add((c_val * 30, "dia"))
-        elif c_unit == "semana" and c_val in (1, 2):
+            if c_val % 12 == 0:
+                corpus_durations.add((c_val // 12, "ano"))
+        elif c_unit == "semana" and 1 <= c_val <= 104:
             corpus_durations.add((c_val * 7, "dia"))
+        elif c_unit == "dia" and 1 <= c_val <= 3650:
+            if c_val % 7 == 0:
+                corpus_durations.add((c_val // 7, "semana"))
+            if c_val % 30 == 0:
+                corpus_durations.add((c_val // 30, "mes"))
+            if c_val in (365, 366):
+                corpus_durations.add((1, "ano"))
 
     verified: list[str] = []
     derived: list[str] = list(derived_display_list)

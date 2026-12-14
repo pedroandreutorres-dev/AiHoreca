@@ -1058,7 +1058,6 @@ class TestAuditRemediation(unittest.TestCase):
 
         dyn_bm25 = AiHorecaVectorStore._extract_dynamic_aspect_bm25_queries(
             ["acumulación de faltas leves de puntualidad y sanciones"],
-            [],
         )
         self.assertEqual(len(dyn_bm25), 1)
         self.assertIn("puntualidad", dyn_bm25[0])
@@ -2479,6 +2478,281 @@ class TestAuditRemediation(unittest.TestCase):
             self.assertTrue(restored)
             self.assertEqual(syncer._last_known_remote_sha, "sha-remote-1")
             self.assertEqual(chmod_calls, [stat.S_IRUSR | stat.S_IWUSR])
+
+    def test_ola2_clean_lexical_engine_preserves_december_and_labor_concepts(self) -> None:
+        """Verifica purga de stopwords sobreajustadas en reranker y retirada de _TOPIC_BM25_SPECS en vector_store."""
+        from src.retrieval.reranker import _PURE_GRAMMATICAL_WORDS, _QUERY_LEXICAL_STOPWORDS
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        for preserved in ("diciembre", "indemnizacion", "fijo", "reduccion", "sustitutoria", "boe", "bop"):
+            self.assertNotIn(preserved, _PURE_GRAMMATICAL_WORDS)
+        for domain_concept in ("diciembre", "indemnizacion", "fijo", "reduccion", "sustitutoria"):
+            self.assertNotIn(domain_concept, _QUERY_LEXICAL_STOPWORDS)
+
+        self.assertFalse(hasattr(AiHorecaVectorStore, "_TOPIC_BM25_SPECS"))
+
+        store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
+        pool = [
+            RetrievedDocument(
+                chunk_id=f"gen-{i}",
+                score=0.90 - i * 0.02,
+                rerank_score=0.90 - i * 0.02,
+                text=f"Regulación ordinaria sobre horario y turnos número {i}.",
+                source_file="convenio_test.md",
+                norma_titulo="Convenio Test",
+                capa_normativa="convenio_provincial",
+                territorio="leon",
+                titulo_o_capitulo="Jornada",
+                articulo=f"Art. {i}",
+                tipo_contenido="articulo",
+            )
+            for i in range(1, 7)
+        ] + [
+            RetrievedDocument(
+                chunk_id="art-dic",
+                score=0.45,
+                rerank_score=0.45,
+                text="Los días 24 y 31 de diciembre tendrán consideración especial con recargo del 75%.",
+                source_file="convenio_test.md",
+                norma_titulo="Convenio Test",
+                capa_normativa="convenio_provincial",
+                territorio="leon",
+                titulo_o_capitulo="Festivos",
+                articulo="Art. 21. Diciembre",
+                tipo_contenido="articulo",
+            ),
+            RetrievedDocument(
+                chunk_id="art-indem",
+                score=0.44,
+                rerank_score=0.44,
+                text="La indemnización por cese de personal fijo discontinuo será de 20 días por año.",
+                source_file="convenio_test.md",
+                norma_titulo="Convenio Test",
+                capa_normativa="convenio_provincial",
+                territorio="leon",
+                titulo_o_capitulo="Extinción",
+                articulo="Art. 22. Indemnización y fijos discontinuos",
+                tipo_contenido="articulo",
+            ),
+            RetrievedDocument(
+                chunk_id="aleh-1",
+                score=0.5,
+                rerank_score=0.5,
+                text="VI ALEH",
+                source_file="aleh_vi_base_2023.md",
+                norma_titulo="VI ALEH",
+                capa_normativa="aleh_estatal",
+                territorio="estatal",
+                titulo_o_capitulo="ALEH",
+                articulo="Art. 1",
+                tipo_contenido="articulo",
+            ),
+            RetrievedDocument(
+                chunk_id="et-1",
+                score=0.5,
+                rerank_score=0.5,
+                text="ET",
+                source_file="estatuto_trabajadores_consolidado.md",
+                norma_titulo="Estatuto de los Trabajadores",
+                capa_normativa="estatuto_trabajadores",
+                territorio="estatal",
+                titulo_o_capitulo="ET",
+                articulo="Art. 34",
+                tipo_contenido="articulo",
+            ),
+        ]
+        sel_dic = store.rerank_and_select_by_territory(
+            candidates=pool,
+            query="¿Qué pasa si trabajo el 24 y 31 de diciembre?",
+            territorios=["leon"],
+            use_cohere_rerank=False,
+            requiere_tablas_salariales=False,
+        )
+        self.assertIn("art-dic", {d.chunk_id for d in sel_dic})
+
+        sel_indem = store.rerank_and_select_by_territory(
+            candidates=pool,
+            query="Indemnización para fijo discontinuo",
+            territorios=["leon"],
+            use_cohere_rerank=False,
+            requiere_tablas_salariales=False,
+        )
+        self.assertIn("art-indem", {d.chunk_id for d in sel_indem})
+
+    def test_ola2_auditor_rejects_pure_constant_hallucination_and_supports_multilingual_durations(self) -> None:
+        """Verifica anclaje real en DerivedCalculation, pagas dinámicas (16) y duraciones ES/CA/GL/EU."""
+        from src.graph.auditor import audit_numerical_and_citation_fidelity
+        from src.graph.state import DerivedCalculation, LegalCitation, LegalSynthesisSchema
+
+        doc_base = RetrievedDocument(
+            chunk_id="conv-16",
+            source_file="convenio_test.md",
+            norma_titulo="Convenio Test",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Salarios y Permisos",
+            articulo="Art. 15",
+            tipo_contenido="articulo",
+            text=(
+                "El salario base mensual es de 1.200,00 € en 16 pagas anuales. "
+                "Permisos y plazos: 4 meses, 3 semanas, 31 dies, 32 días, 20 egun."
+            ),
+            score=0.95,
+        )
+        cite = LegalCitation(
+            norma="Convenio Test",
+            capa_normativa="convenio_provincial",
+            articulo_o_tabla="Art. 15",
+            extracto_clave="1.200,00 € en 16 pagas anuales.",
+        )
+
+        # 1. Alucinación fabricada usando solo constantes estándar (30 * 1 = 30 €): DEBE fallar
+        synth_fake_const = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio Test Art. 15.",
+            citas_normativas=[cite],
+            calculos_derivados=[
+                DerivedCalculation(
+                    concepto="Plus inventado",
+                    formula_aplicada="30 * 1",
+                    operandos_base_del_corpus=["30", "1"],
+                    resultado_formateado="30 €",
+                )
+            ],
+            respuesta_final_markdown="Conforme al Art. 15 corresponde un plus adicional de 30 €.",
+        )
+        rep_fake = audit_numerical_and_citation_fidelity(synth_fake_const, [doc_base], expected_territorio="leon")
+        self.assertFalse(rep_fake.passed)
+        self.assertIn("30", rep_fake.unverified_numbers)
+
+        # 2. Derivación real con 16 pagas (1.200 * 16 = 19.200,00 €) y duraciones algebraicas multilingües: DEBE pasar
+        synth_valid = LegalSynthesisSchema(
+            jerarquia_normativa_aplicada="Convenio Test Art. 15.",
+            citas_normativas=[cite],
+            respuesta_final_markdown=(
+                "Conforme al Art. 15 del Convenio Test, el salario es 1.200,00 € en 16 pagas (19.200,00 € anuales). "
+                "Plazos equivalentes: 120 días, 21 días, trenta-un dies, trinta e dous días y hogei egun."
+            ),
+        )
+        rep_ok = audit_numerical_and_citation_fidelity(synth_valid, [doc_base], expected_territorio="leon")
+        self.assertTrue(rep_ok.passed, msg=rep_ok.warnings)
+        self.assertEqual(rep_ok.unverified_numbers, [])
+
+    def test_ola2_multilingual_cross_refs_es_ca_gl_eu(self) -> None:
+        """Verifica detección y cobertura simétrica de remisiones normativas en ES, CA, GL y EU."""
+        cat_doc = RetrievedDocument(
+            chunk_id="cat-1",
+            source_file="convenio_bcn.md",
+            norma_titulo="Conveni BCN",
+            capa_normativa="convenio_provincial",
+            territorio="barcelona",
+            titulo_o_capitulo="Jornada",
+            articulo="Article 10",
+            tipo_contenido="articulo",
+            text="Article 10.\n\nD'acord amb l'article 28, la Disposició addicional primera i l'Annex II s'aplicarà la regla general.",
+            score=0.9,
+            rerank_score=0.9,
+            matched_territorio="barcelona",
+        )
+        cat_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+            selected_docs=[cat_doc],
+            territorios=["barcelona"],
+            enriched_query="regla general",
+            role_context=None,
+            requiere_tablas_salariales=True,
+        )
+        cat_labels = {(r["ref_type"], r["ref_label"]) for r in cat_refs}
+        self.assertIn(("disposicion", "disposicion adicional 1"), cat_labels)
+        self.assertIn(("anexo", "anexo ii"), cat_labels)
+
+        cat_doc_art = RetrievedDocument(
+            chunk_id="cat-2",
+            source_file="convenio_bcn.md",
+            norma_titulo="Conveni BCN",
+            capa_normativa="convenio_provincial",
+            territorio="barcelona",
+            titulo_o_capitulo="Jornada",
+            articulo="Article 11",
+            tipo_contenido="articulo",
+            text="Article 11.\n\nD'acord amb l'article 28 s'aplicarà la regla general.",
+            score=0.9,
+            rerank_score=0.9,
+            matched_territorio="barcelona",
+        )
+        cat_art_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+            selected_docs=[cat_doc_art],
+            territorios=["barcelona"],
+            enriched_query="regla general",
+            role_context=None,
+        )
+        self.assertIn(("articulo", "art 28"), {(r["ref_type"], r["ref_label"]) for r in cat_art_refs})
+
+        # Verificar cobertura con formato distinto (romano/arábigo y ES/CA)
+        cov_disp = RetrievedDocument(
+            chunk_id="cat-d1",
+            source_file="convenio_bcn.md",
+            norma_titulo="Conveni BCN",
+            capa_normativa="convenio_provincial",
+            territorio="barcelona",
+            titulo_o_capitulo="Disposicions",
+            articulo="Disposició Addicional 1a",
+            tipo_contenido="anexo_o_disposicion",
+            text="Disposició Addicional Primera.",
+            score=0.8,
+        )
+        self.assertTrue(
+            AiHorecaGraphNodes._doc_covers_cross_ref(
+                cov_disp,
+                {"ref_type": "disposicion", "ref_label": "disposicion adicional 1"},
+            )
+        )
+
+        # Gallego y Euskera
+        gl_doc = RetrievedDocument(
+            chunk_id="gl-1",
+            source_file="convenio_lugo.md",
+            norma_titulo="Convenio Lugo",
+            capa_normativa="convenio_provincial",
+            territorio="lugo",
+            titulo_o_capitulo="Retribucións",
+            articulo="Art. 5",
+            tipo_contenido="articulo",
+            text="Art. 5.\n\nRemítese ao artigo 19 sobre compensación.",
+            score=0.9,
+            rerank_score=0.9,
+            matched_territorio="lugo",
+        )
+        gl_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+            selected_docs=[gl_doc],
+            territorios=["lugo"],
+            enriched_query="compensación",
+            role_context=None,
+        )
+        self.assertIn(("articulo", "art 19"), {(r["ref_type"], r["ref_label"]) for r in gl_refs})
+
+        eu_doc = RetrievedDocument(
+            chunk_id="eu-1",
+            source_file="convenio_alava.md",
+            norma_titulo="Álava",
+            capa_normativa="convenio_provincial",
+            territorio="alava",
+            titulo_o_capitulo="Lanaldia",
+            articulo="5. artikulua",
+            tipo_contenido="articulo",
+            text="5. artikulua.\n\n14. artikuluan ezarritakoaren arabera eta II. eranskinean jasotako taulak.",
+            score=0.9,
+            rerank_score=0.9,
+            matched_territorio="alava",
+        )
+        eu_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+            selected_docs=[eu_doc],
+            territorios=["alava"],
+            enriched_query="taulak",
+            role_context=None,
+            requiere_tablas_salariales=True,
+        )
+        eu_labels = {(r["ref_type"], r["ref_label"]) for r in eu_refs}
+        self.assertIn(("articulo", "art 14"), eu_labels)
+        self.assertIn(("anexo", "anexo ii"), eu_labels)
 
 
 if __name__ == "__main__":

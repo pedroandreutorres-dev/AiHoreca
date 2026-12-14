@@ -155,7 +155,7 @@ LABOR_TOPIC_SPECS: tuple[tuple[str, str, str, str, bool], ...] = (
     (
         "jornada",
         r"(?i)(?:jornada|xornada)\s+(?:ordinaria|de\s+traba(?:jo|llo)|laboral|anual|semanal|m[áa]xima)|horas?\s+(?:anua(?:les|is)|semanales)",
-        r"(?i)^(?!.*(?:fraccionamiento|reducci[óo]n|adaptaci[óo]n|registro|parcial|irregular)).*\b(?:jornada|xornada)\b",
+        r"(?i)^(?!.*(?:distribuci[óo]n|fraccionamiento|reducci[óo]n|adaptaci[óo]n|registro|parcial|irregular)).*\b(?:jornada|xornada)\b",
         "",
         True,
     ),
