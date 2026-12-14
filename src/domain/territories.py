@@ -27,11 +27,6 @@ CANONICAL_TERRITORY_MAP: dict[str, str] = dict(_RAW_DATA["canonical_territory_ma
 AUTONOMOUS_COMMUNITY_EXPANSION: dict[str, list[str]] = {
     k: list(v) for k, v in _RAW_DATA["autonomous_community_expansion"].items()
 }
-CATALUNYA_SIBLING_PROVINCES: frozenset[str] = frozenset(
-    p
-    for p in AUTONOMOUS_COMMUNITY_EXPANSION.get("catalunya", [])
-    if p != "catalunya"
-)
 OFFICIAL_NORMA_TITLES: dict[str, str] = dict(_RAW_DATA.get("official_norma_titles", {}))
 PRETTY_TERRITORY_LABELS: dict[str, str] = dict(_RAW_DATA["pretty_territory_labels"])
 PRETTY_TERRITORY_TITLES: dict[str, str] = dict(_RAW_DATA["pretty_territory_titles"])

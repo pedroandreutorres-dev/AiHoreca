@@ -70,6 +70,7 @@ from src.retrieval.reranker import (
     _strip_active_territory_aliases,
 )
 from src.retrieval.schemas import LegalChunk, RetrievedDocument
+from src.retrieval import table_classifier as tc
 from src.retrieval.vector_store import AiHorecaVectorStore
 
 
@@ -144,7 +145,7 @@ def _bm25f_score_chunks(
     b: float = 0.75,
 ) -> list[RetrievedDocument]:
     """Simula en CPU el ranking híbrido BM25F de dos campos (encabezado + cuerpo) en vez de scores planos."""
-    clean_q = AiHorecaVectorStore._clean_intent_query(query, role_context=role_context)
+    clean_q = tc.clean_intent_query(query, role_context=role_context)
     if aspectos_a_resolver:
         clean_q = f"{clean_q} {' '.join(aspectos_a_resolver)}"
     nfkd_q = _strip_active_territory_aliases(_strip_accents_lower(clean_q), territorios)
@@ -310,7 +311,7 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
                 source_file=chunk.source_file,
                 text=chunk.text,
             )
-            if AiHorecaVectorStore._is_classification_level_table(doc_view):
+            if tc.is_classification_level_table(doc_view):
                 base_level_count += 1
         self.assertEqual(base_level_count, 2)
 
@@ -329,9 +330,9 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
                 source_file=chunk.source_file,
                 text=chunk.text,
             )
-            if AiHorecaVectorStore._is_monetary_table(doc_view):
+            if tc.is_monetary_table(doc_view):
                 monetary_count += 1
-                yr = AiHorecaVectorStore._extract_chunk_year(doc_view)
+                yr = tc.extract_chunk_year(doc_view)
                 self.assertIn(yr, {2025, 2026}, msg=chunk.chunk_id)
                 monetary_years.add(yr)
         self.assertEqual(monetary_count, 37)
@@ -373,7 +374,7 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
                 source_file=chunk.source_file,
                 text=chunk.text,
             )
-            if AiHorecaVectorStore._is_classification_level_table(doc_view):
+            if tc.is_classification_level_table(doc_view):
                 level_count += 1
             if chunk.tipo_contenido == "tabla_salarial":
                 years_found.update(_extract_table_header_years(chunk.text))
@@ -404,7 +405,7 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
                 source_file=chunk.source_file,
                 text=chunk.text,
             )
-            if AiHorecaVectorStore._is_classification_level_table(doc_view):
+            if tc.is_classification_level_table(doc_view):
                 level_count += 1
         self.assertGreaterEqual(level_count, 2)
 
@@ -423,8 +424,8 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
                 source_file=chunk.source_file,
                 text=chunk.text,
             )
-            if AiHorecaVectorStore._is_monetary_table(doc_view):
-                yr = AiHorecaVectorStore._extract_chunk_year(doc_view)
+            if tc.is_monetary_table(doc_view):
+                yr = tc.extract_chunk_year(doc_view)
                 self.assertEqual(yr, 2026, msg=chunk.chunk_id)
                 years_found.add(yr)
         self.assertEqual(years_found, {2026})
@@ -457,7 +458,7 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
                 source_file=chunk.source_file,
                 text=chunk.text,
             )
-            if AiHorecaVectorStore._is_classification_level_table(doc_view):
+            if tc.is_classification_level_table(doc_view):
                 level_count += 1
         self.assertGreaterEqual(level_count, 2)
 
@@ -478,8 +479,8 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
                 source_file=chunk.source_file,
                 text=chunk.text,
             )
-            if AiHorecaVectorStore._is_monetary_table(doc_view):
-                yr = AiHorecaVectorStore._extract_chunk_year(doc_view)
+            if tc.is_monetary_table(doc_view):
+                yr = tc.extract_chunk_year(doc_view)
                 self.assertEqual(yr, 2025, msg=chunk.chunk_id)
                 years_found.add(yr)
         self.assertEqual(years_found, {2025})
@@ -507,7 +508,7 @@ class TestManifestAndSilverCorpusInvariants(unittest.TestCase):
         anexo2_cls = [
             c
             for c in tablas_chunks
-            if AiHorecaVectorStore._is_classification_level_table(
+            if tc.is_classification_level_table(
                 RetrievedDocument(
                     chunk_id=c.chunk_id,
                     score=1.0,
@@ -593,7 +594,7 @@ class TestCadizIngestionAndRetrieval(unittest.TestCase):
             )
             for c in anexo3_tables
         ]
-        selected_ids = AiHorecaVectorStore._select_preferred_monetary_tables(
+        selected_ids = tc.select_preferred_monetary_tables(
             docs_anexo3,
             [],
             reference_date=date(2026, 11, 23),
@@ -663,8 +664,8 @@ class TestCadizIngestionAndRetrieval(unittest.TestCase):
 
         anexo1_doc = _to_doc(anexo1, 0.01)
         anexo2_doc = _to_doc(anexo2, 0.02)
-        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(anexo1_doc))
-        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(anexo2_doc))
+        self.assertTrue(tc.is_classification_level_table(anexo1_doc))
+        self.assertTrue(tc.is_classification_level_table(anexo2_doc))
 
         state_docs = [
             RetrievedDocument(
@@ -714,8 +715,8 @@ class TestCadizIngestionAndRetrieval(unittest.TestCase):
         ]
 
         with patch.object(
-            AiHorecaVectorStore,
-            "_select_preferred_monetary_tables",
+            tc,
+            "select_preferred_monetary_tables",
             return_value={tbl26.chunk_id},
         ):
             sel_salary = store.rerank_and_select_by_territory(
@@ -836,8 +837,8 @@ class TestCadizIngestionAndRetrieval(unittest.TestCase):
         query_str = "Camarero restaurante Tarifa Cádiz salario, jornada máxima anual, nocturnidad y horas extraordinarias"
 
         with patch.object(
-            AiHorecaVectorStore,
-            "_select_preferred_monetary_tables",
+            tc,
+            "select_preferred_monetary_tables",
             return_value={tbl26.chunk_id},
         ):
             sel_full = store.rerank_and_select_by_territory(
@@ -920,7 +921,7 @@ class TestGranadaIngestionAndRetrieval(unittest.TestCase):
                 source_file=ch.source_file,
                 text=ch.text,
             )
-            if AiHorecaVectorStore._is_classification_level_table(doc_view):
+            if tc.is_classification_level_table(doc_view):
                 cls_chunks.append(ch)
         self.assertTrue(
             any("59" in c.articulo and "Hoteles de 4 y 5 estrellas" in c.text for c in cls_chunks),
@@ -956,21 +957,21 @@ class TestGranadaIngestionAndRetrieval(unittest.TestCase):
         self.assertNotIn("CAMARERA DE PISOS", nivel_v_block)
 
         otros_years = {
-            AiHorecaVectorStore._extract_chunk_year(d)
+            tc.extract_chunk_year(d)
             for d in tablas_docs
             if "OTROS CONCEPTOS RETRIBUTIVOS" in d.articulo
         }
         self.assertEqual(otros_years, {2026, 2027, 2028})
 
-        mon_docs = [d for d in tablas_docs if d.tipo_contenido == "tabla_salarial" and AiHorecaVectorStore._is_monetary_table(d)]
-        preferred_2026 = AiHorecaVectorStore._select_preferred_monetary_tables(
+        mon_docs = [d for d in tablas_docs if d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d)]
+        preferred_2026 = tc.select_preferred_monetary_tables(
             mon_docs,
             [],
             reference_date=date(2026, 11, 23),
         )
         self.assertEqual(len(preferred_2026), 2)
         self.assertEqual(
-            {AiHorecaVectorStore._extract_chunk_year(d) for d in mon_docs if d.chunk_id in preferred_2026},
+            {tc.extract_chunk_year(d) for d in mon_docs if d.chunk_id in preferred_2026},
             {2026},
         )
 
@@ -1010,9 +1011,9 @@ class TestGranadaIngestionAndRetrieval(unittest.TestCase):
         main_2027 = next(c for c in tablas_chunks if c.tipo_contenido == "tabla_salarial" and "ANEXO II" in c.titulo_o_capitulo and "OTROS CONCEPTOS" not in c.articulo)
 
         # Artículo 40 con horarios 22,00 h / 23,00 h / 0,00 h / 6,00 h NO es tabla monetaria
-        self.assertFalse(AiHorecaVectorStore._is_monetary_table(_to_doc(art40, 0.5)))
-        self.assertTrue(AiHorecaVectorStore._is_auxiliary_concepts_table(_to_doc(otros_2026, 0.5)))
-        self.assertFalse(AiHorecaVectorStore._is_auxiliary_concepts_table(_to_doc(main_2026, 0.5)))
+        self.assertFalse(tc.is_monetary_table(_to_doc(art40, 0.5)))
+        self.assertTrue(tc.is_auxiliary_concepts_table(_to_doc(otros_2026, 0.5)))
+        self.assertFalse(tc.is_auxiliary_concepts_table(_to_doc(main_2026, 0.5)))
 
         aleh_docs = [
             RetrievedDocument(
@@ -1067,8 +1068,8 @@ class TestGranadaIngestionAndRetrieval(unittest.TestCase):
             *et_docs,
         ]
         with patch.object(
-            AiHorecaVectorStore,
-            "_select_preferred_monetary_tables",
+            tc,
+            "select_preferred_monetary_tables",
             return_value={main_2026.chunk_id, otros_2026.chunk_id},
         ):
             sel_37 = store.rerank_and_select_by_territory(
@@ -1130,19 +1131,19 @@ class TestGuipuzcoaIngestionAndRetrieval(unittest.TestCase):
 
         self.assertIn("guipuzcoa", AiHorecaVectorStore.get_split_subsector_territories())
         self.assertEqual(
-            AiHorecaVectorStore._extract_query_agreement_subsector(
+            tc.extract_query_agreement_subsector(
                 "Trabajo como camarera de pisos en un hotel de 4 estrellas en Donostia."
             ),
             "alojamiento",
         )
         self.assertEqual(
-            AiHorecaVectorStore._extract_query_agreement_subsector(
+            tc.extract_query_agreement_subsector(
                 "Soy cocinero en un restaurante en Irún (Gipuzkoa)."
             ),
             "restauracion",
         )
         self.assertIsNone(
-            AiHorecaVectorStore._extract_query_agreement_subsector(
+            tc.extract_query_agreement_subsector(
                 "¿Cuántos días de vacaciones tengo en hostelería en Gipuzkoa?"
             )
         )
@@ -1302,8 +1303,8 @@ class TestGuipuzcoaIngestionAndRetrieval(unittest.TestCase):
         aloj_art18 = next(c for c in aloj_base if c.articulo.startswith("Artículo 18"))
         aloj_main_2026 = next(c for c in aloj_2026 if c.titulo_o_capitulo == "ANEXO II | 2026")
         aloj_anexo6_2026 = next(c for c in aloj_2026 if c.titulo_o_capitulo == "ANEXO VI | 2026")
-        self.assertTrue(AiHorecaVectorStore._is_auxiliary_concepts_table(_to_doc(aloj_anexo6_2026, 0.98)))
-        self.assertFalse(AiHorecaVectorStore._is_auxiliary_concepts_table(_to_doc(aloj_main_2026, 0.60)))
+        self.assertTrue(tc.is_auxiliary_concepts_table(_to_doc(aloj_anexo6_2026, 0.98)))
+        self.assertFalse(tc.is_auxiliary_concepts_table(_to_doc(aloj_main_2026, 0.60)))
         aloj_extra = [
             _to_doc(c, 0.25)
             for c in aloj_base
@@ -1436,9 +1437,9 @@ class TestAlavaIngestionAndRetrieval(unittest.TestCase):
 
         d25 = _to_doc(t_2025)
         d26 = _to_doc(t_2026)
-        self.assertEqual(AiHorecaVectorStore._extract_chunk_year(d25), 2025)
-        self.assertEqual(AiHorecaVectorStore._extract_chunk_year(d26), 2026)
-        preferred = AiHorecaVectorStore._select_preferred_monetary_tables(
+        self.assertEqual(tc.extract_chunk_year(d25), 2025)
+        self.assertEqual(tc.extract_chunk_year(d26), 2026)
+        preferred = tc.select_preferred_monetary_tables(
             [d25, d26],
             [],
             reference_date=date(2026, 11, 24),
@@ -1533,9 +1534,9 @@ class TestAlavaIngestionAndRetrieval(unittest.TestCase):
 
         store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
 
-        self.assertTrue(store._matches_primary_role_stem(_to_doc(anexo2, 0.5), ["camarer"]))
-        self.assertFalse(store._matches_primary_role_stem(_to_doc(anexo2_part3, 0.5), ["camarer"]))
-        self.assertTrue(store._matches_primary_role_stem(_to_doc(anexo2_part3, 0.5), ["camarer", "pis"]))
+        self.assertTrue(tc.matches_primary_role_stem(_to_doc(anexo2, 0.5), ["camarer"]))
+        self.assertFalse(tc.matches_primary_role_stem(_to_doc(anexo2_part3, 0.5), ["camarer"]))
+        self.assertTrue(tc.matches_primary_role_stem(_to_doc(anexo2_part3, 0.5), ["camarer", "pis"]))
 
         # Escenario GD_41: art11 y art6 con score superior a art8 para validar rescate por descanso semanal
         pool_41 = [
@@ -1665,14 +1666,14 @@ class TestACorunaIngestionAndRetrieval(unittest.TestCase):
         s3_m = _to_doc(next(c for c in chunks_base if "SALARIO BASE MENSUAL 2026 - SECCIÓN 3ª" in c.articulo))
         s3_he = _to_doc(next(c for c in chunks_base if "HORAS EXTRAS 2026 - SECCIÓN 3ª" in c.articulo))
 
-        self.assertEqual(store._extract_chunk_year(s1_m_p1), 2026)
-        self.assertTrue(store._is_monetary_table(s1_m_p1))
-        self.assertFalse(store._is_auxiliary_concepts_table(s1_m_p1))
-        self.assertTrue(store._is_auxiliary_concepts_table(s3_he))
+        self.assertEqual(tc.extract_chunk_year(s1_m_p1), 2026)
+        self.assertTrue(tc.is_monetary_table(s1_m_p1))
+        self.assertFalse(tc.is_auxiliary_concepts_table(s1_m_p1))
+        self.assertTrue(tc.is_auxiliary_concepts_table(s3_he))
 
-        self.assertTrue(store._matches_primary_role_stem(s1_m_p1, ["cociner"]))
-        self.assertFalse(store._matches_primary_role_stem(s1_m_p2, ["cociner"]))
-        self.assertTrue(store._matches_primary_role_stem(s3_m, ["camarer"]))
+        self.assertTrue(tc.matches_primary_role_stem(s1_m_p1, ["cociner"]))
+        self.assertFalse(tc.matches_primary_role_stem(s1_m_p2, ["cociner"]))
+        self.assertTrue(tc.matches_primary_role_stem(s3_m, ["camarer"]))
 
     def test_a_coruna_retrieval_selection_gd43_and_gd44(self) -> None:
         base_md = PROCESSED_DATA_DIR / "convenio_a_coruna.md"
@@ -1884,14 +1885,14 @@ class TestPontevedraIngestionAndRetrieval(unittest.TestCase):
             next(c for c in chunks if "CATEGORÍAS ACUERDO LABORAL" in c.articulo and "Cocinero/a" in c.text)
         )
 
-        self.assertEqual(store._extract_chunk_year(niveles_tbl), 2025)
-        self.assertTrue(store._is_monetary_table(niveles_tbl))
-        self.assertFalse(store._is_auxiliary_concepts_table(niveles_tbl))
-        self.assertTrue(store._is_auxiliary_concepts_table(pluses_tbl))
-        self.assertTrue(store._is_auxiliary_concepts_table(art42_tbl))
-        self.assertTrue(store._is_classification_level_table(desc_est))
-        self.assertTrue(store._is_classification_level_table(cat_p1))
-        self.assertTrue(store._matches_primary_role_stem(cat_p1, ["cociner"]))
+        self.assertEqual(tc.extract_chunk_year(niveles_tbl), 2025)
+        self.assertTrue(tc.is_monetary_table(niveles_tbl))
+        self.assertFalse(tc.is_auxiliary_concepts_table(niveles_tbl))
+        self.assertTrue(tc.is_auxiliary_concepts_table(pluses_tbl))
+        self.assertTrue(tc.is_auxiliary_concepts_table(art42_tbl))
+        self.assertTrue(tc.is_classification_level_table(desc_est))
+        self.assertTrue(tc.is_classification_level_table(cat_p1))
+        self.assertTrue(tc.matches_primary_role_stem(cat_p1, ["cociner"]))
 
     def test_pontevedra_retrieval_selection_gd45_and_gd46(self) -> None:
         pontevedra_md = PROCESSED_DATA_DIR / "convenio_pontevedra.md"
@@ -2126,14 +2127,14 @@ class TestAsturiasIngestionAndRetrieval(unittest.TestCase):
         hoteles_cls = _to_doc(next(c for c in base_chunks if "HOTELES" in c.articulo and c.tipo_contenido == "tabla_salarial"))
         rest_cls = _to_doc(next(c for c in base_chunks if "RESTAURANTES Y CASAS DE COMIDAS" in c.articulo))
 
-        self.assertEqual(store._extract_chunk_year(sal_2026), 2026)
-        self.assertEqual(store._extract_chunk_year(noc_2026), 2026)
-        self.assertTrue(store._is_monetary_table(sal_2026))
-        self.assertFalse(store._is_auxiliary_concepts_table(sal_2026))
-        self.assertTrue(store._is_auxiliary_concepts_table(noc_2026))
-        self.assertTrue(store._doc_matches_establishment_subsector(hoteles_cls, "hospedaje"))
-        self.assertFalse(store._doc_matches_establishment_subsector(hoteles_cls, "restauracion"))
-        self.assertTrue(store._doc_matches_establishment_subsector(rest_cls, "restauracion"))
+        self.assertEqual(tc.extract_chunk_year(sal_2026), 2026)
+        self.assertEqual(tc.extract_chunk_year(noc_2026), 2026)
+        self.assertTrue(tc.is_monetary_table(sal_2026))
+        self.assertFalse(tc.is_auxiliary_concepts_table(sal_2026))
+        self.assertTrue(tc.is_auxiliary_concepts_table(noc_2026))
+        self.assertTrue(tc.doc_matches_establishment_subsector(hoteles_cls, "hospedaje"))
+        self.assertFalse(tc.doc_matches_establishment_subsector(hoteles_cls, "restauracion"))
+        self.assertTrue(tc.doc_matches_establishment_subsector(rest_cls, "restauracion"))
 
     def test_asturias_retrieval_selection_gd47_and_gd48(self) -> None:
         ast_base = PROCESSED_DATA_DIR / "convenio_asturias.md"
@@ -2357,7 +2358,7 @@ class TestCantabriaIngestionAndRetrieval(unittest.TestCase):
         table_chunks = [c for c in chunks if c.tipo_contenido == "tabla_salarial"]
         self.assertEqual(len(table_chunks), 4)
         extracted_years = [
-            store._extract_chunk_year(
+            tc.extract_chunk_year(
                 RetrievedDocument(
                     chunk_id=c.chunk_id,
                     source_file=c.source_file,
@@ -2600,27 +2601,27 @@ class TestZaragozaIngestionAndRetrieval(unittest.TestCase):
         store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
         tables_2026 = [self._to_doc(c) for c in chunks_2026 if c.tipo_contenido == "tabla_salarial"]
         self.assertEqual(len(tables_2026), 4)
-        self.assertTrue(all(store._extract_chunk_year(d) == 2026 for d in tables_2026))
+        self.assertTrue(all(tc.extract_chunk_year(d) == 2026 for d in tables_2026))
 
         grupo_ii = next(d for d in tables_2026 if d.articulo.startswith("Grupo II de actividad"))
         grupo_iv = next(d for d in tables_2026 if d.articulo.startswith("Grupo de actividad IV"))
         pluses = next(d for d in tables_2026 if d.articulo.startswith("Pluses"))
-        self.assertTrue(store._is_auxiliary_concepts_table(pluses))
-        self.assertFalse(store._is_auxiliary_concepts_table(grupo_ii))
+        self.assertTrue(tc.is_auxiliary_concepts_table(pluses))
+        self.assertFalse(tc.is_auxiliary_concepts_table(grupo_ii))
 
         self.assertEqual(
-            store._extract_query_establishment_tier("camarero en un restaurante de 2 tenedores"),
+            tc.extract_query_establishment_tier("camarero en un restaurante de 2 tenedores"),
             ("tenedores", 2),
         )
         self.assertEqual(
-            store._extract_query_establishment_tier("cocinero en un hotel de 4 estrellas"),
+            tc.extract_query_establishment_tier("cocinero en un hotel de 4 estrellas"),
             ("estrellas", 4),
         )
-        self.assertTrue(store._doc_matches_establishment_tier(grupo_iv, "tenedores", 2))
-        self.assertFalse(store._doc_matches_establishment_tier(grupo_ii, "tenedores", 2))
-        self.assertTrue(store._doc_matches_establishment_tier(grupo_ii, "estrellas", 4))
-        self.assertFalse(store._doc_matches_establishment_tier(grupo_iv, "estrellas", 4))
-        self.assertTrue(store._doc_matches_establishment_subsector(grupo_iv, "restauracion"))
+        self.assertTrue(tc.doc_matches_establishment_tier(grupo_iv, "tenedores", 2))
+        self.assertFalse(tc.doc_matches_establishment_tier(grupo_ii, "tenedores", 2))
+        self.assertTrue(tc.doc_matches_establishment_tier(grupo_ii, "estrellas", 4))
+        self.assertFalse(tc.doc_matches_establishment_tier(grupo_iv, "estrellas", 4))
+        self.assertTrue(tc.doc_matches_establishment_subsector(grupo_iv, "restauracion"))
 
     def test_zaragoza_retrieval_selection_gd51_and_gd52(self) -> None:
         zgz_base = PROCESSED_DATA_DIR / "convenio_zaragoza.md"
@@ -2883,11 +2884,11 @@ class TestNavarraIngestionAndRetrieval(unittest.TestCase):
         euro_pair = [self._to_doc(art4_old, 0.99), self._to_doc(tbl_def, 0.80)]
         ref = date(2026, 11, 27)
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables(euro_pair, [], reference_date=ref),
+            tc.select_preferred_monetary_tables(euro_pair, [], reference_date=ref),
             {tbl_def.chunk_id},
         )
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables(euro_pair, [2026], reference_date=ref),
+            tc.select_preferred_monetary_tables(euro_pair, [2026], reference_date=ref),
             {tbl_def.chunk_id},
         )
 
@@ -3082,11 +3083,11 @@ class TestCordobaIngestionAndRetrieval(unittest.TestCase):
         ref = date(2026, 11, 27)
         euro_pair = [self._to_doc(tbl_2024_coc, 0.99), self._to_doc(tbl_2025_coc, 0.95), self._to_doc(tbl_2026_coc, 0.80)]
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables(euro_pair, [], reference_date=ref),
+            tc.select_preferred_monetary_tables(euro_pair, [], reference_date=ref),
             {tbl_2026_coc.chunk_id},
         )
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables(euro_pair, [2026], reference_date=ref),
+            tc.select_preferred_monetary_tables(euro_pair, [2026], reference_date=ref),
             {tbl_2026_coc.chunk_id},
         )
 
@@ -3259,16 +3260,16 @@ class TestJaenIngestionAndRetrieval(unittest.TestCase):
                 titulo_o_capitulo=c.titulo_o_capitulo,
             )
             docs_by_art[c.articulo] = doc
-            self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc), msg=c.articulo)
-            self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc), msg=c.articulo)
+            self.assertFalse(tc.is_monetary_table(doc), msg=c.articulo)
+            self.assertTrue(tc.is_classification_level_table(doc), msg=c.articulo)
 
         doc_hoteles_cocina = docs_by_art["Hoteles — Área funcional segunda:"]
-        self.assertTrue(AiHorecaVectorStore._doc_matches_establishment_subsector(doc_hoteles_cocina, "hospedaje"))
-        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_hoteles_cocina, ["cociner"]))
+        self.assertTrue(tc.doc_matches_establishment_subsector(doc_hoteles_cocina, "hospedaje"))
+        self.assertTrue(tc.matches_primary_role_stem(doc_hoteles_cocina, ["cociner"]))
 
         doc_rest_sala = docs_by_art["Restaurantes — Área funcional tercera:"]
-        self.assertTrue(AiHorecaVectorStore._doc_matches_establishment_subsector(doc_rest_sala, "restauracion"))
-        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_rest_sala, ["camarer"]))
+        self.assertTrue(tc.doc_matches_establishment_subsector(doc_rest_sala, "restauracion"))
+        self.assertTrue(tc.matches_primary_role_stem(doc_rest_sala, ["camarer"]))
 
     def test_jaen_municipality_aliases_and_ambiguity_guards(self) -> None:
         from src.graph.nodes import _canonicalize_llm_province
@@ -3338,17 +3339,17 @@ class TestHuelvaIngestionAndRetrieval(unittest.TestCase):
             )
 
         doc_2026 = _to_doc(tabla_2026_chunk)
-        self.assertTrue(AiHorecaVectorStore._is_monetary_table(doc_2026))
-        self.assertFalse(AiHorecaVectorStore._is_classification_level_table(doc_2026))
-        self.assertEqual(AiHorecaVectorStore._extract_chunk_year(doc_2026), 2026)
+        self.assertTrue(tc.is_monetary_table(doc_2026))
+        self.assertFalse(tc.is_classification_level_table(doc_2026))
+        self.assertEqual(tc.extract_chunk_year(doc_2026), 2026)
 
         anexo_ii_key = "ANEXO II — CLASIFICACIÓN DE LOS ESTABLECIMIENTOS HOTELEROS Y SIMILARES.-"
         self.assertIn(anexo_ii_key, by_art)
         self.assertIn("CLASE A", by_art[anexo_ii_key].text)
         self.assertIn("CLASE C", by_art[anexo_ii_key].text)
         doc_anexo_ii = _to_doc(by_art[anexo_ii_key])
-        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc_anexo_ii))
-        self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc_anexo_ii))
+        self.assertTrue(tc.is_classification_level_table(doc_anexo_ii))
+        self.assertFalse(tc.is_monetary_table(doc_anexo_ii))
 
         area2_key = "Área Funcional 2: Cocina y economato"
         area3_key = (
@@ -3358,13 +3359,13 @@ class TestHuelvaIngestionAndRetrieval(unittest.TestCase):
         self.assertIn(area3_key, by_art)
         doc_area2 = _to_doc(by_art[area2_key])
         doc_area3 = _to_doc(by_art[area3_key])
-        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc_area2))
-        self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc_area2))
-        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_area2, ["cociner"]))
+        self.assertTrue(tc.is_classification_level_table(doc_area2))
+        self.assertFalse(tc.is_monetary_table(doc_area2))
+        self.assertTrue(tc.matches_primary_role_stem(doc_area2, ["cociner"]))
 
-        self.assertTrue(AiHorecaVectorStore._is_classification_level_table(doc_area3))
-        self.assertFalse(AiHorecaVectorStore._is_monetary_table(doc_area3))
-        self.assertTrue(AiHorecaVectorStore._matches_primary_role_stem(doc_area3, ["camarer"]))
+        self.assertTrue(tc.is_classification_level_table(doc_area3))
+        self.assertFalse(tc.is_monetary_table(doc_area3))
+        self.assertTrue(tc.matches_primary_role_stem(doc_area3, ["camarer"]))
 
         # Selección determinista CPU multi-tema (incluyendo Art. 17º desplazamiento y Art. 19º Parte 2/2)
         store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
@@ -3517,11 +3518,11 @@ class TestCastellonIngestionAndRetrieval(unittest.TestCase):
         monetary_2026 = [
             _to_doc(c)
             for c in tablas_chunks
-            if AiHorecaVectorStore._is_monetary_table(_to_doc(c))
+            if tc.is_monetary_table(_to_doc(c))
         ]
         self.assertGreaterEqual(len(monetary_2026), 15)
         for doc in monetary_2026:
-            self.assertEqual(AiHorecaVectorStore._extract_chunk_year(doc), 2026, msg=doc.articulo)
+            self.assertEqual(tc.extract_chunk_year(doc), 2026, msg=doc.articulo)
 
         all_2026_text = "\n".join(c.text for c in tablas_chunks)
         for val in ("1.268,85", "19.032,82", "1.267,31", "19.009,68", "44,42", "42,30", "42,31", "25,67", "18,65", "10,23"):
@@ -3686,11 +3687,11 @@ class TestLugoIngestionAndRetrieval(unittest.TestCase):
         monetary_tabs = [
             _to_doc(c)
             for c in tablas_chunks
-            if AiHorecaVectorStore._is_monetary_table(_to_doc(c))
+            if tc.is_monetary_table(_to_doc(c))
         ]
         self.assertEqual(len(monetary_tabs), 16)
         for doc in monetary_tabs:
-            self.assertEqual(AiHorecaVectorStore._extract_chunk_year(doc), 2025, msg=doc.articulo)
+            self.assertEqual(tc.extract_chunk_year(doc), 2025, msg=doc.articulo)
 
         all_tables_text = "\n".join(c.text for c in tablas_chunks)
         for val in ("1.196,83", "62,92", "1.194,10", "32,40"):
@@ -3818,13 +3819,13 @@ class TestLaRiojaIngestionAndRetrieval(unittest.TestCase):
         self.assertTrue({"guipuzcoa", "la_rioja"}.issubset(split), msg=f"split={split}")
 
         self.assertEqual(
-            AiHorecaVectorStore._extract_query_agreement_subsector(
+            tc.extract_query_agreement_subsector(
                 "Trabajo como cocinero en un hotel de 4 estrellas en Logroño."
             ),
             "alojamiento",
         )
         self.assertEqual(
-            AiHorecaVectorStore._extract_query_agreement_subsector(
+            tc.extract_query_agreement_subsector(
                 "Soy camarero en un restaurante en Calahorra (La Rioja)."
             ),
             "restauracion",

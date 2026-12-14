@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 import re
 from typing import Optional
@@ -53,55 +54,65 @@ _SUBORDINATE_ROLE_RE = re.compile(
 )
 _SUBORDINATE_STEMS = ("ayudant", "axudant", "ajudant", "auxiliar", "aprendiz", "segund", "pinch")
 
-QUERY_SUBSECTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "hospedaje",
-        re.compile(
-            r"(?i)\b(?:hotel(?:es)?|hostal(?:es)?|pensi[óo]n(?:es)?|parador(?:es)?|balneario|hospedaje|alojamiento)\b"
-        ),
+@dataclass(frozen=True)
+class SubsectorSpec:
+    """Especificación declarativa única por subsector de hostelería para consulta, tabla y convenio dual."""
+
+    key: str
+    agreement_group: Optional[str]
+    query_pattern: str
+    doc_include_pattern: str
+    agreement_extra_est_pattern: str = ""
+    agreement_role_pattern: str = ""
+    use_query_in_agreement: bool = True
+
+
+SUBSECTOR_SPECS: tuple[SubsectorSpec, ...] = (
+    SubsectorSpec(
+        key="hospedaje",
+        agreement_group="alojamiento",
+        query_pattern=r"(?i)\b(?:hotel(?:es)?|hostal(?:es)?|pensi[óo]n(?:es)?|parador(?:es)?|balneario|hospedaje|alojamiento(?:s)?)\b",
+        doc_include_pattern=r"\b(?:hote(?:is|l(?:es|er[oa]s)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|pousadas?|hospedaje|alojamiento|h\s*[1-5]\*|[1-5]\s+estrellas?)\b",
+        agreement_extra_est_pattern=r"\b(?:casa\s+rural|agroturismo|albergue(?:s)?)\b",
+        agreement_role_pattern=r"(?i)\b(?:camarer[oa]s?\s+de\s+pisos?|gobernant[ae]s?|botones|conserje(?:s)?\s+de\s+noche|recepcionista(?:s)?)\b",
     ),
-    (
-        "apartamentos",
-        re.compile(
-            r"(?i)\b(?:apartamento(?:s)?|aparthotel|camping(?:s)?|vivienda(?:s)?\s+(?:vacacional(?:es)?|(?:de\s+(?:alquiler|uso)\s+)?tur[íi]stic[ao]s?)|vivendas?\s+de\s+aluguer\s+tur[íi]stico)\b"
-        ),
+    SubsectorSpec(
+        key="apartamentos",
+        agreement_group="alojamiento",
+        query_pattern=r"(?i)\b(?:apartamento(?:s)?|apartahotel(?:es)?|aparthotel(?:es)?|camping(?:s)?|vivienda(?:s)?\s+(?:vacacional(?:es)?|(?:de\s+(?:alquiler|uso)\s+)?tur[íi]stic[ao]s?)|vivendas?\s+de\s+aluguer\s+tur[íi]stico)\b",
+        doc_include_pattern=r"\b(?:apartamento(?:s)?|aptos?|camping(?:s)?|vivienda\s+vacacional|hoteis\s+apartamentos)\b",
+        agreement_extra_est_pattern=r"\bapartamentos?\s+tur[íi]sticos?\b",
     ),
-    (
-        "colectividades",
-        re.compile(
-            r"(?i)\b(?:catering|colectividades|comedor(?:es)?\s+(?:escolar(?:es)?|hospital|empresa)|club(?:es)?\s+privado|cafeter[íi]a\s+(?:de\s+(?:un\s+)?)?hospital|cafeter[íi]a\s+hospitalaria)\b"
-        ),
+    SubsectorSpec(
+        key="colectividades",
+        agreement_group="restauracion",
+        query_pattern=r"(?i)\b(?:catering|colectividades|comedor(?:es)?\s+(?:escolar(?:es)?|hospital|empresa)|club(?:es)?\s+privado|cafeter[íi]a\s+(?:de\s+(?:un\s+)?)?hospital|cafeter[íi]a\s+hospitalaria)\b",
+        doc_include_pattern=r"\b(?:colectividades|catering|club(?:es)?\s+privado)\b",
     ),
-    (
-        "lujo_ocio_especial",
-        re.compile(
-            r"(?i)\b(?:casino(?:s)?|campo(?:s)?\s+de\s+golf|sal[óo]n(?:es)?\s+de\s+juegos?|bingo|sala(?:s)?\s+de\s+fiestas?|lujo|5\s+tenedores|barra\s+americana)\b"
-        ),
+    SubsectorSpec(
+        key="lujo_ocio_especial",
+        agreement_group="restauracion",
+        query_pattern=r"(?i)\b(?:casino(?:s)?|campo(?:s)?\s+de\s+golf|sal[óo]n(?:es)?\s+de\s+juegos?|bingo|sala(?:s)?\s+de\s+fiestas?|lujo|5\s+tenedores|barra\s+americana)\b",
+        doc_include_pattern=r"\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|lujo)\b",
+        agreement_extra_est_pattern=r"\bsalas?\s+de\s+fiestas?\b",
+        use_query_in_agreement=False,
     ),
-    (
-        "restauracion",
-        re.compile(
-            r"(?i)\b(?:restaurante(?:s)?|bar(?:es)?|cafeter[íi]a(?:s)?|taberna|tasca|mes[óo]n|chiringuito|pizzer[íi]a|hamburgueser[íi]a|helader[íi]a|churrer[íi]a|pub|discoteca|ocio\s+nocturno|restauraci[óo]n)\b"
-        ),
+    SubsectorSpec(
+        key="restauracion",
+        agreement_group="restauracion",
+        query_pattern=r"(?i)\b(?:restaurante(?:s)?|bar(?:es)?|cafeter[íi]a(?:s)?|taberna(?:s)?|tasca|mes[óo]n(?:es)?|chiringuito(?:s)?|pizzer[íi]a(?:s)?|hamburgueser[íi]a(?:s)?|helader[íi]a(?:s)?|churrer[íi]a(?:s)?|pub(?:s)?|discoteca(?:s)?|ocio\s+nocturno|restauraci[óo]n)\b",
+        doc_include_pattern=r"\b(?:restauraci[óo]n(?:\s+y\s+ocio)?|restaurantes?|rtes\b|casas?\s+de\s+comidas|bares?\b|cafet(?:ar[íi]as?|er[íi]as?|\.)?|tabernas?|chiringuitos?|ocio\s+nocturno)\b",
+        agreement_extra_est_pattern=r"\b(?:sidrer[íi]a(?:s)?|asador(?:es)?|fast\s+food|comida\s+r[áa]pida)\b",
+        agreement_role_pattern=r"(?i)\b(?:riders?|repartidor(?:es|as)?(?:\s+de\s+comida)?)\b",
     ),
 )
 
+QUERY_SUBSECTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (spec.key, re.compile(spec.query_pattern)) for spec in SUBSECTOR_SPECS
+)
+
 DOC_SUBSECTOR_INCLUDE: dict[str, re.Pattern[str]] = {
-    "hospedaje": re.compile(
-        r"\b(?:hote(?:is|l(?:es|er[oa]s)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|pousadas?|hospedaje|alojamiento|h\s*[1-5]\*|[1-5]\s+estrellas?)\b"
-    ),
-    "apartamentos": re.compile(
-        r"\b(?:apartamento(?:s)?|aptos?|camping(?:s)?|vivienda\s+vacacional|hoteis\s+apartamentos)\b"
-    ),
-    "colectividades": re.compile(
-        r"\b(?:colectividades|catering|club(?:es)?\s+privado)\b"
-    ),
-    "lujo_ocio_especial": re.compile(
-        r"\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|lujo)\b"
-    ),
-    "restauracion": re.compile(
-        r"\b(?:restauraci[óo]n(?:\s+y\s+ocio)?|restaurantes?|rtes\b|casas?\s+de\s+comidas|bares?\b|cafet(?:ar[íi]as?|er[íi]as?|\.)?|tabernas?|chiringuitos?|ocio\s+nocturno)\b"
-    ),
+    spec.key: re.compile(spec.doc_include_pattern) for spec in SUBSECTOR_SPECS
 }
 
 _DOC_RESTAURACION_EXCLUDE_RE = re.compile(
@@ -109,61 +120,63 @@ _DOC_RESTAURACION_EXCLUDE_RE = re.compile(
 )
 _DOC_RESTAURACION_SECONDARY_EXCLUDE_RE = re.compile(r"\b(?:colectividades|catering)\b")
 
-_AGREEMENT_ALOJAMIENTO_EST_RE = re.compile(
-    r"(?i)\b(?:hotel(?:es)?|hostal(?:es)?|pensi[óo]n(?:es)?|parador(?:es)?|balneario|hospedaje|alojamiento(?:s)?|apartahotel(?:es)?|aparthotel(?:es)?|apartamentos?\s+tur[íi]sticos?|campings?|casa\s+rural|agroturismo|albergue(?:s)?)\b"
-)
-_AGREEMENT_RESTAURACION_EST_RE = re.compile(
-    r"(?i)\b(?:restaurante(?:s)?|bar(?:es)?|cafeter[íi]a(?:s)?|taberna(?:s)?|tasca|sidrer[íi]a(?:s)?|asador(?:es)?|mes[óo]n(?:es)?|chiringuito(?:s)?|pizzer[íi]a(?:s)?|hamburgueser[íi]a(?:s)?|helader[íi]a(?:s)?|churrer[íi]a(?:s)?|pub(?:s)?|discoteca(?:s)?|salas?\s+de\s+fiestas?|catering|colectividades|comedor(?:es)?\s+escolares?|restauraci[óo]n|fast\s+food|comida\s+r[áa]pida)\b"
-)
-_AGREEMENT_ALOJAMIENTO_ROLE_RE = re.compile(
-    r"(?i)\b(?:camarer[oa]s?\s+de\s+pisos?|gobernant[ae]s?|botones|conserje(?:s)?\s+de\s+noche|recepcionista(?:s)?)\b"
-)
-_AGREEMENT_RESTAURACION_ROLE_RE = re.compile(
-    r"(?i)\b(?:riders?|repartidor(?:es|as)?(?:\s+de\s+comida)?)\b"
-)
 
-# Catálogo único de pilares laborales estatutarios universales (query_pattern, article_pattern, bm25_terms, include_in_rerank_articles)
-LABOR_TOPIC_SPECS: tuple[tuple[str, str, str, str, bool], ...] = (
+def _compile_agreement_patterns(group_name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    est_parts: list[str] = []
+    role_parts: list[str] = []
+    for spec in SUBSECTOR_SPECS:
+        if spec.agreement_group != group_name:
+            continue
+        if spec.use_query_in_agreement and spec.query_pattern:
+            est_parts.append(re.sub(r"^\(\?[aiLmsux]+\)", "", spec.query_pattern))
+        if spec.agreement_extra_est_pattern:
+            est_parts.append(re.sub(r"^\(\?[aiLmsux]+\)", "", spec.agreement_extra_est_pattern))
+        if spec.agreement_role_pattern:
+            role_parts.append(re.sub(r"^\(\?[aiLmsux]+\)", "", spec.agreement_role_pattern))
+    est_rx = re.compile(rf"(?i)(?:{'|'.join(est_parts)})") if est_parts else re.compile(r"(?!)")
+    role_rx = re.compile(rf"(?i)(?:{'|'.join(role_parts)})") if role_parts else re.compile(r"(?!)")
+    return est_rx, role_rx
+
+
+_AGREEMENT_ALOJAMIENTO_EST_RE, _AGREEMENT_ALOJAMIENTO_ROLE_RE = _compile_agreement_patterns("alojamiento")
+_AGREEMENT_RESTAURACION_EST_RE, _AGREEMENT_RESTAURACION_ROLE_RE = _compile_agreement_patterns("restauracion")
+
+# Catálogo único de pilares laborales estatutarios universales (key, query_pattern, article_pattern, include_in_rerank_articles)
+LABOR_TOPIC_SPECS: tuple[tuple[str, str, str, bool], ...] = (
     (
         "pagas_extra",
         r"(?i)pagas?\s+extra|gratificaci[óo][ns]",
         r"(?i)gratificaci[óo]n(?:es|s)?\s+extraordinarias?|pagas?\s+extra(?:ordinaria)?s?",
-        "",
         False,
     ),
     (
         "horas_extra",
         r"(?i)horas?\s+extra(?:ordinaria)?s?|divisor\s+anual",
         r"(?i)horas?\s+extra(?:ordinaria)?s?",
-        "",
         True,
     ),
     (
         "nocturnidad",
         r"(?i)nocturn(?:idad(?:e)?)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?",
         r"(?i)nocturn(?:idad(?:e)?)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?",
-        "",
         True,
     ),
     (
         "vacaciones",
         r"(?i)vacaci[óo]n(?:es|s)",
         r"(?i)vacaci[óo]n(?:es|s)",
-        "",
         True,
     ),
     (
         "jornada",
         r"(?i)(?:jornada|xornada)\s+(?:ordinaria|de\s+traba(?:jo|llo)|laboral|anual|semanal|m[áa]xima)|horas?\s+(?:anua(?:les|is)|semanales)",
         r"(?i)^(?!.*(?:distribuci[óo]n|fraccionamiento|reducci[óo]n|adaptaci[óo]n|registro|parcial|irregular)).*\b(?:jornada|xornada)\b",
-        "",
         True,
     ),
     (
         "descanso_semanal",
         r"(?i)descansos?\s+semanal(?:es)?",
         r"(?i)descansos?\s+semanal(?:es)?",
-        "",
         True,
     ),
 )

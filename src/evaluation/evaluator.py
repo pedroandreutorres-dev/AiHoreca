@@ -269,6 +269,160 @@ def _write_checkpoint_atomic(
     os.replace(tmp_file, cache_file)
 
 
+def _load_cached_evaluation_cases(cache_file: Path) -> dict[str, EvaluationCaseResult]:
+    """Carga los resultados previos válidos desde el fichero JSON de evaluación."""
+    disk_cases: dict[str, EvaluationCaseResult] = {}
+    if not cache_file.exists():
+        return disk_cases
+    try:
+        raw_data = json.loads(cache_file.read_text(encoding="utf-8"))
+        for item in raw_data.get("cases", []):
+            res = EvaluationCaseResult.model_validate(item)
+            disk_cases[res.case_id] = res
+    except Exception as exc:
+        logger.warning("No se pudo cargar caché previa de evaluación (%s). Ignorando...", exc)
+    return disk_cases
+
+
+def _evaluate_single_golden_case(
+    tc: GoldenTestCase,
+    mem: SessionMemoryStore,
+    app: Any,
+    skip_semantic_judge: bool,
+) -> EvaluationCaseResult:
+    """Ejecuta un caso individual del Golden Set y calcula métricas deterministas y de juez."""
+    state_out = run_legal_query(
+        query=tc.query,
+        session_id=tc.session_id,
+        memory_store=mem,
+        compiled_graph=app,
+    )
+
+    pred_intent = state_out.get("intent", "OUT_OF_SCOPE")
+    pred_route = state_out.get("route_decision", "block_out_of_scope")
+    if pred_intent == "OUT_OF_SCOPE":
+        pred_terr = state_out.get("territorio_normalizado")
+    else:
+        pred_terr = state_out.get("territorio_normalizado") or state_out.get("provincia_detectada")
+    eff_query = state_out.get("effective_query") or tc.query
+    cat_aleh = state_out.get("categoria_profesional_aleh")
+    docs = state_out.get("retrieved_docs") or []
+    audit = state_out.get("audit_report") or {}
+    timings = state_out.get("node_timings_ms") or {}
+    final_resp = state_out.get("final_response", "")
+
+    intent_match = pred_intent == tc.expected_intent
+    route_match = pred_route == tc.expected_route
+    terr_match = pred_terr == tc.expected_territorio
+
+    retrieved_layers = sorted({d.capa_normativa for d in docs})
+    if not tc.expected_layers:
+        layer_cov = 1.0 if len(docs) == 0 else 0.0
+    else:
+        hits = sum(1 for lyr in tc.expected_layers if lyr in retrieved_layers)
+        layer_cov = round(hits / len(tc.expected_layers), 4)
+
+    combined_docs_meta_and_text = "\n".join(
+        f"{d.norma_titulo} | {d.titulo_o_capitulo} | {d.articulo} | {d.text}" for d in docs
+    ).lower()
+
+    if not tc.expected_citation_keywords:
+        cit_recall = 1.0
+    else:
+        cit_hits = sum(1 for kw in tc.expected_citation_keywords if kw.lower() in combined_docs_meta_and_text)
+        cit_recall = round(cit_hits / len(tc.expected_citation_keywords), 4)
+
+    combined_eval_surface = f"{combined_docs_meta_and_text}\n{final_resp.lower()}"
+    combined_eval_surface_no_thousands = re.sub(r"(?<=\d)\.(?=\d{3}\b)", "", combined_eval_surface)
+    if not tc.expected_numbers_any:
+        num_hit = 1.0
+    else:
+        matched_nums = sum(
+            1
+            for num in tc.expected_numbers_any
+            if num.lower() in combined_eval_surface
+            or re.sub(r"(?<=\d)\.(?=\d{3}\b)", "", num.lower()) in combined_eval_surface_no_thousands
+        )
+        num_hit = round(min(1.0, matched_nums / max(1, len(tc.expected_numbers_any) - 1)), 4)
+
+    unverified_nums = audit.get("unverified_numbers") or []
+    verified_nums = audit.get("verified_numbers") or []
+    zero_hallucination = len(unverified_nums) == 0
+
+    if skip_semantic_judge:
+        passed_det = intent_match and route_match and terr_match and zero_hallucination
+        score_val = 1.0 if passed_det else 0.0
+        faithfulness = answer_rel = ctx_recall_sem = hier_score = score_val
+        critique = (
+            "Evaluación rápida en modo determinista (0 tokens de Juez Semántico)."
+            if passed_det
+            else "Discrepancia en comprobaciones deterministas (enrutamiento o auditoría numérica)."
+        )
+        judge_model = "deterministic-quick-check"
+    elif pred_route == "parallel_retrieve" and docs:
+        ctx_str = "\n\n".join(
+            f"[{d.norma_titulo} | {d.capa_normativa} | {d.articulo}]\n{d.text}" for d in docs
+        )
+        judge_res, judge_model = _evaluate_ragas_single_pass(
+            tc=tc,
+            effective_query=eff_query,
+            retrieved_context=ctx_str,
+            final_response=final_resp,
+        )
+        faithfulness = round(float(judge_res.faithfulness), 4)
+        answer_rel = round(float(judge_res.answer_relevancy), 4)
+        ctx_recall_sem = round(float(judge_res.context_recall_semantic), 4)
+        hier_score = round(float(judge_res.hierarchy_application_score), 4)
+        critique = judge_res.critica_experta
+        time.sleep(1.2)
+    else:
+        passed_shortcircuit = intent_match and route_match and terr_match
+        score_val = 1.0 if passed_shortcircuit else 0.0
+        faithfulness = answer_rel = ctx_recall_sem = hier_score = score_val
+        critique = (
+            "Cortocircuito determinista (Guardrail / Gatekeeper HITL) ejecutado con precisión exacta (0 tokens de síntesis)."
+            if passed_shortcircuit
+            else "Discrepancia en el enrutamiento del cortocircuito."
+        )
+        judge_model = "deterministic-guardrail-verifier"
+
+    return EvaluationCaseResult(
+        case_id=tc.case_id,
+        category=tc.category,
+        session_id=tc.session_id,
+        query=tc.query,
+        effective_query=eff_query,
+        expected_intent=tc.expected_intent,
+        predicted_intent=pred_intent,
+        intent_match=intent_match,
+        expected_route=tc.expected_route,
+        predicted_route=pred_route,
+        route_match=route_match,
+        expected_territorio=tc.expected_territorio,
+        predicted_territorio=pred_terr,
+        territorio_match=terr_match,
+        categoria_aleh_detectada=cat_aleh,
+        num_retrieved_docs=len(docs),
+        retrieved_layers=retrieved_layers,
+        retrieved_articles=[f"{d.capa_normativa}:{d.articulo}" for d in docs],
+        layer_coverage_score=layer_cov,
+        citation_recall_at_k=cit_recall,
+        ground_truth_number_hit=num_hit,
+        zero_numerical_hallucination=zero_hallucination,
+        verified_numbers=verified_nums,
+        unverified_numbers=unverified_nums,
+        faithfulness=faithfulness,
+        answer_relevancy=answer_rel,
+        context_recall_semantic=ctx_recall_sem,
+        hierarchy_application_score=hier_score,
+        judge_critique=critique,
+        judge_model_used=judge_model,
+        node_timings_ms=timings,
+        total_latency_ms=round(sum(timings.values()), 1),
+        final_response=final_resp,
+    )
+
+
 def evaluate_golden_dataset(
     force_recompute: bool = False,
     output_path: Optional[Path] = None,
@@ -282,16 +436,7 @@ def evaluate_golden_dataset(
     cache_file.parent.mkdir(parents=True, exist_ok=True)
 
     dataset = cases if cases is not None else get_golden_dataset()
-    disk_cases: dict[str, EvaluationCaseResult] = {}
-
-    if cache_file.exists():
-        try:
-            raw_data = json.loads(cache_file.read_text(encoding="utf-8"))
-            for item in raw_data.get("cases", []):
-                res = EvaluationCaseResult.model_validate(item)
-                disk_cases[res.case_id] = res
-        except Exception as exc:
-            logger.warning("No se pudo cargar caché previa de evaluación (%s). Ignorando...", exc)
+    disk_cases = _load_cached_evaluation_cases(cache_file)
 
     if not force_recompute:
         persisted_cases = dict(disk_cases)
@@ -322,17 +467,12 @@ def evaluate_golden_dataset(
     app = build_aihoreca_graph(vector_store=vstore)
 
     results: list[EvaluationCaseResult] = []
-
     try:
         for idx, tc in enumerate(dataset, start=1):
             if tc.case_id in skippable_ids:
                 logger.info("[%d/%d] Reutilizando caso en caché: %s", idx, len(dataset), tc.case_id)
                 if show_progress:
-                    print(
-                        f"[{idx}/{len(dataset)}] ⏭️ {tc.case_id} (checkpoint)",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                    print(f"[{idx}/{len(dataset)}] ⏭️ {tc.case_id} (checkpoint)", file=sys.stderr, flush=True)
                 results.append(persisted_cases[tc.case_id])
                 continue
 
@@ -341,168 +481,13 @@ def evaluate_golden_dataset(
 
             logger.info("[%d/%d] Ejecutando caso %s (%s)...", idx, len(dataset), tc.case_id, tc.category)
             if show_progress:
-                print(
-                    f"[{idx}/{len(dataset)}] ▶ Ejecutando {tc.case_id}...",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            state_out = run_legal_query(
-                query=tc.query,
-                session_id=tc.session_id,
-                memory_store=mem,
-                compiled_graph=app,
-            )
-
-            pred_intent = state_out.get("intent", "OUT_OF_SCOPE")
-            pred_route = state_out.get("route_decision", "block_out_of_scope")
-            if pred_intent == "OUT_OF_SCOPE":
-                pred_terr = state_out.get("territorio_normalizado")
-            else:
-                pred_terr = state_out.get("territorio_normalizado") or state_out.get("provincia_detectada")
-            eff_query = state_out.get("effective_query") or tc.query
-            cat_aleh = state_out.get("categoria_profesional_aleh")
-            docs = state_out.get("retrieved_docs") or []
-            audit = state_out.get("audit_report") or {}
-            timings = state_out.get("node_timings_ms") or {}
-            final_resp = state_out.get("final_response", "")
-
-            intent_match = pred_intent == tc.expected_intent
-            route_match = pred_route == tc.expected_route
-            terr_match = pred_terr == tc.expected_territorio
-
-            # Cobertura de capas normativas
-            retrieved_layers = sorted({d.capa_normativa for d in docs})
-            if not tc.expected_layers:
-                layer_cov = 1.0 if len(docs) == 0 else 0.0
-            else:
-                hits = sum(1 for lyr in tc.expected_layers if lyr in retrieved_layers)
-                layer_cov = round(hits / len(tc.expected_layers), 4)
-
-            # Recall determinista de citas/artículos/anexos en los fragmentos recuperados
-            combined_docs_meta_and_text = "\n".join(
-                f"{d.norma_titulo} | {d.titulo_o_capitulo} | {d.articulo} | {d.text}" for d in docs
-            ).lower()
-
-            if not tc.expected_citation_keywords:
-                cit_recall = 1.0
-            else:
-                cit_hits = sum(
-                    1 for kw in tc.expected_citation_keywords if kw.lower() in combined_docs_meta_and_text
-                )
-                cit_recall = round(cit_hits / len(tc.expected_citation_keywords), 4)
-
-            # Hit rate de cifras del Ground Truth en contexto + respuesta (aceptando variante con o sin punto de millar)
-            combined_eval_surface = f"{combined_docs_meta_and_text}\n{final_resp.lower()}"
-            combined_eval_surface_no_thousands = re.sub(
-                r"(?<=\d)\.(?=\d{3}\b)",
-                "",
-                combined_eval_surface,
-            )
-            if not tc.expected_numbers_any:
-                num_hit = 1.0
-            else:
-                matched_nums = sum(
-                    1
-                    for num in tc.expected_numbers_any
-                    if num.lower() in combined_eval_surface
-                    or re.sub(r"(?<=\d)\.(?=\d{3}\b)", "", num.lower())
-                    in combined_eval_surface_no_thousands
-                )
-                # Si al menos las cifras principales de la tabla/artículo están presentes, calculamos ratio
-                num_hit = round(min(1.0, matched_nums / max(1, len(tc.expected_numbers_any) - 1)), 4)
-
-            unverified_nums = audit.get("unverified_numbers") or []
-            verified_nums = audit.get("verified_numbers") or []
-            zero_hallucination = len(unverified_nums) == 0
-
-            # Evaluación Semántica RAGAS (Single-Pass Judge para casos generativos, determinista para cortocircuitos)
-            if skip_semantic_judge:
-                passed_det = intent_match and route_match and terr_match and zero_hallucination
-                score_val = 1.0 if passed_det else 0.0
-                faithfulness = score_val
-                answer_rel = score_val
-                ctx_recall_sem = score_val
-                hier_score = score_val
-                critique = (
-                    "Evaluación rápida en modo determinista (0 tokens de Juez Semántico)."
-                    if passed_det
-                    else "Discrepancia en comprobaciones deterministas (enrutamiento o auditoría numérica)."
-                )
-                judge_model = "deterministic-quick-check"
-            elif pred_route == "parallel_retrieve" and docs:
-                ctx_str = "\n\n".join(
-                    f"[{d.norma_titulo} | {d.capa_normativa} | {d.articulo}]\n{d.text}" for d in docs
-                )
-                judge_res, judge_model = _evaluate_ragas_single_pass(
-                    tc=tc,
-                    effective_query=eff_query,
-                    retrieved_context=ctx_str,
-                    final_response=final_resp,
-                )
-                faithfulness = round(float(judge_res.faithfulness), 4)
-                answer_rel = round(float(judge_res.answer_relevancy), 4)
-                ctx_recall_sem = round(float(judge_res.context_recall_semantic), 4)
-                hier_score = round(float(judge_res.hierarchy_application_score), 4)
-                critique = judge_res.critica_experta
-                # Pausa breve para respetar ventana RPM/TPM del Free Tier
-                time.sleep(1.2)
-            else:
-                passed_shortcircuit = intent_match and route_match and terr_match
-                score_val = 1.0 if passed_shortcircuit else 0.0
-                faithfulness = score_val
-                answer_rel = score_val
-                ctx_recall_sem = score_val
-                hier_score = score_val
-                critique = (
-                    "Cortocircuito determinista (Guardrail / Gatekeeper HITL) ejecutado con precisión exacta (0 tokens de síntesis)."
-                    if passed_shortcircuit
-                    else "Discrepancia en el enrutamiento del cortocircuito."
-                )
-                judge_model = "deterministic-guardrail-verifier"
-
-            total_ms = round(sum(timings.values()), 1)
-            case_result = EvaluationCaseResult(
-                case_id=tc.case_id,
-                category=tc.category,
-                session_id=tc.session_id,
-                query=tc.query,
-                effective_query=eff_query,
-                expected_intent=tc.expected_intent,
-                predicted_intent=pred_intent,
-                intent_match=intent_match,
-                expected_route=tc.expected_route,
-                predicted_route=pred_route,
-                route_match=route_match,
-                expected_territorio=tc.expected_territorio,
-                predicted_territorio=pred_terr,
-                territorio_match=terr_match,
-                categoria_aleh_detectada=cat_aleh,
-                num_retrieved_docs=len(docs),
-                retrieved_layers=retrieved_layers,
-                retrieved_articles=[f"{d.capa_normativa}:{d.articulo}" for d in docs],
-                layer_coverage_score=layer_cov,
-                citation_recall_at_k=cit_recall,
-                ground_truth_number_hit=num_hit,
-                zero_numerical_hallucination=zero_hallucination,
-                verified_numbers=verified_nums,
-                unverified_numbers=unverified_nums,
-                faithfulness=faithfulness,
-                answer_relevancy=answer_rel,
-                context_recall_semantic=ctx_recall_sem,
-                hierarchy_application_score=hier_score,
-                judge_critique=critique,
-                judge_model_used=judge_model,
-                node_timings_ms=timings,
-                total_latency_ms=total_ms,
-                final_response=final_resp,
-            )
+                print(f"[{idx}/{len(dataset)}] ▶ Ejecutando {tc.case_id}...", file=sys.stderr, flush=True)
+            case_result = _evaluate_single_golden_case(tc, mem, app, skip_semantic_judge)
             results.append(case_result)
             persisted_cases[case_result.case_id] = case_result
 
-            # Guardar progreso incremental atómico en disco preservando orden determinista
             ordered_merged = [persisted_cases[cid] for cid in ordered_ids if cid in persisted_cases]
-            partial_summary = _build_summary_report(ordered_merged)
-            _write_checkpoint_atomic(cache_file, partial_summary)
+            _write_checkpoint_atomic(cache_file, _build_summary_report(ordered_merged))
             if show_progress:
                 print(
                     f"[{idx}/{len(dataset)}] 💾 Checkpoint guardado ({len(results)}/{len(dataset)}): {tc.case_id}",
@@ -513,9 +498,7 @@ def evaluate_golden_dataset(
         vstore.close()
         tmp_mem_dir.cleanup()
 
-    # Si se evaluó un subconjunto, devolvemos el informe del subconjunto solicitado
-    final_summary = _build_summary_report(results)
-    return final_summary
+    return _build_summary_report(results)
 
 
 def _build_summary_report(cases: list[EvaluationCaseResult]) -> EvaluationSummaryReport:

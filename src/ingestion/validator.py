@@ -32,7 +32,7 @@ from src.ingestion.schemas import (
 )
 from src.retrieval.chunker import chunk_markdown_document
 from src.retrieval.schemas import RetrievedDocument
-from src.retrieval.vector_store import AiHorecaVectorStore
+from src.retrieval import table_classifier as tc
 
 # Importes en formato español con 2 decimales (con o sin punto de millar, ej. "12,50", "1279,94" o "1.623,07")
 _SPANISH_DECIMAL_RE = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\b")
@@ -611,10 +611,10 @@ def _check_chunks_and_retriever_invariants(
         is_real_table = chunk.tipo_contenido == "tabla_salarial" or (
             next(iter(_iter_markdown_tables(chunk.text.splitlines())), None) is not None
         )
-        if AiHorecaVectorStore._is_monetary_table(doc_view):
+        if tc.is_monetary_table(doc_view):
             header_years = _extract_table_header_years(chunk.text)
-            year = AiHorecaVectorStore._extract_chunk_year(doc_view)
-            date_span = AiHorecaVectorStore._extract_chunk_date_span(doc_view)
+            year = tc.extract_chunk_year(doc_view)
+            date_span = tc.extract_chunk_date_span(doc_view)
             if year > 0:
                 observed_years.add(year)
             observed_years.update(header_years)

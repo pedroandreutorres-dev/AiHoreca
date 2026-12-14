@@ -88,6 +88,7 @@ from src.llm.client import (
     extract_genai_usage as _extract_genai_usage,
 )
 from src.retrieval.schemas import RetrievedDocument
+from src.retrieval import table_classifier as tc
 from src.retrieval.vector_store import AiHorecaVectorStore
 
 logger = logging.getLogger(__name__)
@@ -196,77 +197,54 @@ class AiHorecaGraphNodes:
         self.vector_store = vector_store or AiHorecaVectorStore()
         self.indexed_territories = get_indexed_territories()
 
-    def analyze_and_route_node(self, state: LegalGraphState) -> LegalGraphState:
-        """Nodo 0 + 1 + 2: Guardrail + Gatekeeper + Resolución de Correferencia Multi-Turno + Traductor ALEH VI."""
-        t0 = time.perf_counter()
-        query = state.get("query", "").strip()
-        history = state.get("conversation_history") or []
-        slots = SessionContextSlots.model_validate(state.get("session_slots") or {})
+    @staticmethod
+    def _build_greeting_shortcut_state(
+        query: str,
+        slots: SessionContextSlots,
+        state: LegalGraphState,
+        t0: float,
+    ) -> LegalGraphState:
+        """Construye respuesta determinista de coste 0 tokens para saludos o cortesía aislada."""
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        timings = dict(state.get("node_timings_ms") or {})
+        timings["analyze_and_route"] = elapsed_ms
+        models_used = dict(state.get("models_used") or {})
+        models_used["analyze_and_route"] = "cpu_deterministic_shortcut"
+        return {
+            "effective_query": query,
+            "intent": "HOSPITALITY_CORE",
+            "motivo_clasificacion": "Saludo o cortesía inicial sin consulta jurídica (atajo determinista CPU)",
+            "provincia_detectada": None,
+            "territorio_normalizado": slots.active_territorio,
+            "territorios_normalizados": [slots.active_territorio] if slots.active_territorio else [],
+            "requiere_consulta_normativa_bbdd": False,
+            "requiere_convenio_provincial": False,
+            "requiere_puesto_o_categoria": False,
+            "es_comparativa_global": False,
+            "respuesta_conversacional_directa": None,
+            "aviso_ambiguedad_geografica": None,
+            "datos_completos": False,
+            "route_decision": "ask_clarification",
+            "oficio_coloquial_detectado": slots.active_oficio_coloquial,
+            "categoria_profesional_aleh": slots.active_categoria_aleh,
+            "area_funcional_aleh": slots.active_area_funcional_aleh,
+            "query_busqueda_hibrida": query,
+            "aspectos_a_resolver": [],
+            "requiere_tablas_salariales": False,
+            "condiciones_activas": dict(slots.active_condiciones or {}),
+            "node_timings_ms": timings,
+            "models_used": models_used,
+        }
 
-        # 0. Atajo determinista CPU para saludos y despedidas conversacionales aislados (0 tokens, latencia <1ms)
-        if not slots.pending_clarification_query and _GREETING_OR_FAREWELL_RE.match(query):
-            elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
-            timings = dict(state.get("node_timings_ms") or {})
-            timings["analyze_and_route"] = elapsed_ms
-            models_used = dict(state.get("models_used") or {})
-            models_used["analyze_and_route"] = "cpu_deterministic_shortcut"
-            return {
-                "effective_query": query,
-                "intent": "HOSPITALITY_CORE",
-                "motivo_clasificacion": "Saludo o cortesía inicial sin consulta jurídica (atajo determinista CPU)",
-                "provincia_detectada": None,
-                "territorio_normalizado": slots.active_territorio,
-                "territorios_normalizados": [slots.active_territorio] if slots.active_territorio else [],
-                "requiere_consulta_normativa_bbdd": False,
-                "requiere_convenio_provincial": False,
-                "requiere_puesto_o_categoria": False,
-                "es_comparativa_global": False,
-                "respuesta_conversacional_directa": None,
-                "aviso_ambiguedad_geografica": None,
-                "datos_completos": False,
-                "route_decision": "ask_clarification",
-                "oficio_coloquial_detectado": slots.active_oficio_coloquial,
-                "categoria_profesional_aleh": slots.active_categoria_aleh,
-                "area_funcional_aleh": slots.active_area_funcional_aleh,
-                "query_busqueda_hibrida": query,
-                "aspectos_a_resolver": [],
-                "requiere_tablas_salariales": False,
-                "condiciones_activas": dict(slots.active_condiciones or {}),
-                "node_timings_ms": timings,
-                "models_used": models_used,
-            }
-
-        supported_inline, _ = _format_supported_territories_display(self.indexed_territories)
-        indexed_list_str = (
-            f"{', '.join(sorted(self.indexed_territories))} "
-            f"(cobertura legible: {supported_inline.replace('**', '')})"
-        )
-
-        system_instruction = build_router_system_instruction(indexed_list_str)
-
-        compact_history = SessionMemoryStore.compact_history_for_router(history)
-        prompt = (
-            f"SLOTS ACTIVOS DE LA SESIÓN (WORKING MEMORY): {json.dumps(slots.model_dump(), ensure_ascii=False)}\n"
-            f"VENTANA COMPACTA DE TURNOS RECIENTES: {json.dumps(compact_history, ensure_ascii=False)}\n"
-            f"MENSAJE ACTUAL DEL USUARIO: {query}\n"
-            f"TERRITORIOS SOPORTADOS EN ÍNDICE QDRANT: {indexed_list_str}"
-        )
-
-        step_usage: list[dict[str, Any]] = []
-        analysis, model_used = _call_structured_llm(
-            prompt=prompt,
-            schema=QueryAnalysisSchema,
-            preferred_model=GEMINI_LITE_MODEL,
-            system_instruction=system_instruction,
-            temperature=0.0,
-            usage_out=step_usage,
-            step_name="analyze_and_route",
-            timeout_ms=12000,
-            thinking_level="minimal",
-        )
-
-        # 1. Resolución de Provincias (list[str]) con Precedencia Temporal Estricta (Turno Actual > Slots) y Comparativas Sin Tope:
-        canonical_all = _canonical_indexed_territories(self.indexed_territories)
+    @staticmethod
+    def _resolve_turn_territories(
+        analysis: QueryAnalysisSchema,
+        query: str,
+        slots: SessionContextSlots,
+        indexed_territories: set[str],
+    ) -> tuple[Optional[str], Optional[str], list[str], bool, Optional[str], str]:
+        """Resuelve territorios del turno actual con precedencia estricta sobre slots previos."""
+        canonical_all = _canonical_indexed_territories(indexed_territories)
 
         def _parse_prov_items(raw_items: list[str]) -> list[str]:
             out_provs: list[str] = []
@@ -301,7 +279,7 @@ class AiHorecaGraphNodes:
 
         current_turn_provs = _collapse_multiprovincial_territories(
             _parse_prov_items(list(analysis.provincias_detectadas_en_turno_actual or [])),
-            self.indexed_territories,
+            indexed_territories,
         )
         is_global_request_in_turn = bool(
             getattr(analysis, "es_comparativa_global", False)
@@ -318,12 +296,10 @@ class AiHorecaGraphNodes:
             candidate_provs = list(canonical_all)
             is_all_indexed = bool(canonical_all)
         elif aviso_geo or not analysis.requiere_convenio_provincial:
-            # Topónimo homónimo sin coincidencia o materia puramente estatal: nunca heredar territorios previos
             candidate_provs = []
         else:
             raw_slot_terr = (slots.active_territorio or "").strip()
             if raw_slot_terr.lower() == ALL_TERRITORIES_SENTINEL:
-                # Nunca contagiar 'todas_las_provincias' a un turno independiente no comparativo
                 if slots.pending_clarification_query or is_global_request_in_turn:
                     candidate_provs = list(canonical_all)
                     is_all_indexed = bool(canonical_all)
@@ -332,7 +308,7 @@ class AiHorecaGraphNodes:
             else:
                 candidate_provs = _collapse_multiprovincial_territories(
                     _parse_prov_items([raw_slot_terr] if raw_slot_terr else []),
-                    self.indexed_territories,
+                    indexed_territories,
                 )
                 if canonical_all and candidate_provs and set(canonical_all).issubset(set(candidate_provs)):
                     candidate_provs = list(canonical_all)
@@ -347,58 +323,28 @@ class AiHorecaGraphNodes:
                 else (candidate_provs[0] if len(candidate_provs) == 1 else ",_".join(candidate_provs))
             )
         )
-
         intent = analysis.intent
         territorio_norm: Optional[str] = None
         territorios_norm_list: list[str] = []
-
         if intent != "OUT_OF_SCOPE" and candidate_provs:
-            if all(c in self.indexed_territories for c in candidate_provs):
+            if all(c in indexed_territories for c in candidate_provs):
                 intent = "HOSPITALITY_CORE"
                 territorio_norm = raw_prov
                 territorios_norm_list = candidate_provs
             else:
                 intent = "UNSUPPORTED_PROVINCE"
                 territorio_norm = raw_prov
+        return raw_prov, territorio_norm, territorios_norm_list, is_all_indexed, aviso_geo, intent
 
-        # 2. Resolución de Categoría Profesional ALEH (Turno actual vs Herencia de Slots)
-        if analysis.cambio_de_puesto_en_turno_actual or not slots.active_categoria_aleh:
-            oficio_resuelto = analysis.oficio_coloquial_detectado or slots.active_oficio_coloquial
-            cat_aleh_resuelta = analysis.categoria_profesional_aleh or slots.active_categoria_aleh
-            area_aleh_resuelta = analysis.area_funcional_aleh or slots.active_area_funcional_aleh
-        else:
-            oficio_resuelto = slots.active_oficio_coloquial or analysis.oficio_coloquial_detectado
-            cat_aleh_resuelta = slots.active_categoria_aleh or analysis.categoria_profesional_aleh
-            area_aleh_resuelta = slots.active_area_funcional_aleh or analysis.area_funcional_aleh
-
-        # 3. Consulta autocontenida resuelta (fusión de pending_clarification_query o correferencia)
-        effective_query = (analysis.consulta_autocontenida_resuelta or query).strip()
-        if slots.pending_clarification_query and len(query.split()) <= 10:
-            # Garantía determinista: si había una pregunta bloqueada y el usuario respondió con un dato corto
-            # (ej. "En Madrid" o "De camarera"), aseguramos que la pregunta original no se pierda
-            if slots.pending_clarification_query.lower()[:20] not in effective_query.lower():
-                context_parts: list[str] = []
-                if territorio_norm:
-                    context_parts.append(f"Provincia: {territorio_norm}")
-                if oficio_resuelto:
-                    context_parts.append(f"Puesto: {oficio_resuelto}")
-                suffix = f" ({', '.join(context_parts)})" if context_parts else f" ({query})"
-                effective_query = f"{slots.pending_clarification_query}{suffix}"
-
-        # 4. Decisión determinista de enrutamiento (Acceso a BBDD + Gatekeeper de Provincia y Puesto/Categoría)
-        has_pending = bool(slots.pending_clarification_query)
-        was_unsupported_reclassified = (
-            analysis.intent == "UNSUPPORTED_PROVINCE" and intent == "HOSPITALITY_CORE"
-        )
-        requiere_bbdd = bool(
-            analysis.requiere_consulta_normativa_bbdd
-            or has_pending
-            or was_unsupported_reclassified
-        )
-        missing_prov = bool(analysis.requiere_convenio_provincial and not territorio_norm)
-        missing_role = bool(analysis.requiere_puesto_o_categoria and not cat_aleh_resuelta)
-        is_global_comp = bool(is_all_indexed)
-
+    @staticmethod
+    def _sanitize_direct_reply_and_route(
+        analysis: QueryAnalysisSchema,
+        intent: str,
+        requiere_bbdd: bool,
+        missing_prov: bool,
+        missing_role: bool,
+    ) -> tuple[Optional[str], bool, bool, RouteDecision]:
+        """Aplica la decisión determinista de ruta y bloquea cortocircuitos con contenido jurídico."""
         if intent in ("OUT_OF_SCOPE", "UNSUPPORTED_PROVINCE"):
             requiere_bbdd = False
             datos_completos = False
@@ -409,12 +355,6 @@ class AiHorecaGraphNodes:
         else:
             datos_completos = True
             route_decision = "parallel_retrieve"
-
-        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
-        timings = dict(state.get("node_timings_ms") or {})
-        timings["analyze_and_route"] = elapsed_ms
-        models_used = dict(state.get("models_used") or {})
-        models_used["analyze_and_route"] = model_used
 
         direct_conv_reply = (
             (getattr(analysis, "respuesta_conversacional_directa", None) or "").strip() or None
@@ -437,7 +377,14 @@ class AiHorecaGraphNodes:
             requiere_bbdd = True
             datos_completos = not (missing_prov or missing_role)
             route_decision = "ask_clarification" if (missing_prov or missing_role) else "parallel_retrieve"
+        return direct_conv_reply, requiere_bbdd, datos_completos, route_decision
 
+    @staticmethod
+    def _normalize_router_aspects_and_conditions(
+        analysis: QueryAnalysisSchema,
+        slots: SessionContextSlots,
+    ) -> tuple[list[str], dict[str, str]]:
+        """Deduplica aspectos del router y normaliza el diccionario de condiciones activas."""
         aspectos_resueltos: list[str] = []
         seen_asp: set[str] = set()
         for raw_asp in (getattr(analysis, "aspectos_a_resolver", None) or []):
@@ -471,8 +418,95 @@ class AiHorecaGraphNodes:
             }
         else:
             condiciones_activas = dict(slots.active_condiciones or {})
+        return aspectos_resueltos, condiciones_activas
 
-        req_tablas = getattr(analysis, "requiere_tablas_salariales", None)
+    def analyze_and_route_node(self, state: LegalGraphState) -> LegalGraphState:
+        """Nodo 0 + 1 + 2: Guardrail + Gatekeeper + Resolución de Correferencia Multi-Turno + Traductor ALEH VI."""
+        t0 = time.perf_counter()
+        query = state.get("query", "").strip()
+        history = state.get("conversation_history") or []
+        slots = SessionContextSlots.model_validate(state.get("session_slots") or {})
+
+        if not slots.pending_clarification_query and _GREETING_OR_FAREWELL_RE.match(query):
+            return self._build_greeting_shortcut_state(query, slots, state, t0)
+
+        supported_inline, _ = _format_supported_territories_display(self.indexed_territories)
+        indexed_list_str = (
+            f"{', '.join(sorted(self.indexed_territories))} "
+            f"(cobertura legible: {supported_inline.replace('**', '')})"
+        )
+        system_instruction = build_router_system_instruction(indexed_list_str)
+        compact_history = SessionMemoryStore.compact_history_for_router(history)
+        prompt = (
+            f"SLOTS ACTIVOS DE LA SESIÓN (WORKING MEMORY): {json.dumps(slots.model_dump(), ensure_ascii=False)}\n"
+            f"VENTANA COMPACTA DE TURNOS RECIENTES: {json.dumps(compact_history, ensure_ascii=False)}\n"
+            f"MENSAJE ACTUAL DEL USUARIO: {query}\n"
+            f"TERRITORIOS SOPORTADOS EN ÍNDICE QDRANT: {indexed_list_str}"
+        )
+
+        step_usage: list[dict[str, Any]] = []
+        analysis, model_used = _call_structured_llm(
+            prompt=prompt,
+            schema=QueryAnalysisSchema,
+            preferred_model=GEMINI_LITE_MODEL,
+            system_instruction=system_instruction,
+            temperature=0.0,
+            usage_out=step_usage,
+            step_name="analyze_and_route",
+            timeout_ms=12000,
+            thinking_level="minimal",
+        )
+
+        raw_prov, territorio_norm, territorios_norm_list, is_all_indexed, aviso_geo, intent = (
+            self._resolve_turn_territories(analysis, query, slots, self.indexed_territories)
+        )
+
+        if analysis.cambio_de_puesto_en_turno_actual or not slots.active_categoria_aleh:
+            oficio_resuelto = analysis.oficio_coloquial_detectado or slots.active_oficio_coloquial
+            cat_aleh_resuelta = analysis.categoria_profesional_aleh or slots.active_categoria_aleh
+            area_aleh_resuelta = analysis.area_funcional_aleh or slots.active_area_funcional_aleh
+        else:
+            oficio_resuelto = slots.active_oficio_coloquial or analysis.oficio_coloquial_detectado
+            cat_aleh_resuelta = slots.active_categoria_aleh or analysis.categoria_profesional_aleh
+            area_aleh_resuelta = slots.active_area_funcional_aleh or analysis.area_funcional_aleh
+
+        effective_query = (analysis.consulta_autocontenida_resuelta or query).strip()
+        if slots.pending_clarification_query and len(query.split()) <= 10:
+            if slots.pending_clarification_query.lower()[:20] not in effective_query.lower():
+                context_parts: list[str] = []
+                if territorio_norm:
+                    context_parts.append(f"Provincia: {territorio_norm}")
+                if oficio_resuelto:
+                    context_parts.append(f"Puesto: {oficio_resuelto}")
+                suffix = f" ({', '.join(context_parts)})" if context_parts else f" ({query})"
+                effective_query = f"{slots.pending_clarification_query}{suffix}"
+
+        has_pending = bool(slots.pending_clarification_query)
+        was_unsupported_reclassified = (
+            analysis.intent == "UNSUPPORTED_PROVINCE" and intent == "HOSPITALITY_CORE"
+        )
+        requiere_bbdd = bool(
+            analysis.requiere_consulta_normativa_bbdd
+            or has_pending
+            or was_unsupported_reclassified
+        )
+        missing_prov = bool(analysis.requiere_convenio_provincial and not territorio_norm)
+        missing_role = bool(analysis.requiere_puesto_o_categoria and not cat_aleh_resuelta)
+
+        direct_conv_reply, requiere_bbdd, datos_completos, route_decision = (
+            self._sanitize_direct_reply_and_route(
+                analysis, intent, requiere_bbdd, missing_prov, missing_role
+            )
+        )
+        aspectos_resueltos, condiciones_activas = self._normalize_router_aspects_and_conditions(
+            analysis, slots
+        )
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        timings = dict(state.get("node_timings_ms") or {})
+        timings["analyze_and_route"] = elapsed_ms
+        models_used = dict(state.get("models_used") or {})
+        models_used["analyze_and_route"] = model_used
 
         return {
             "effective_query": effective_query,
@@ -484,7 +518,7 @@ class AiHorecaGraphNodes:
             "requiere_consulta_normativa_bbdd": requiere_bbdd,
             "requiere_convenio_provincial": analysis.requiere_convenio_provincial,
             "requiere_puesto_o_categoria": analysis.requiere_puesto_o_categoria,
-            "es_comparativa_global": is_global_comp,
+            "es_comparativa_global": bool(is_all_indexed),
             "respuesta_conversacional_directa": direct_conv_reply,
             "aviso_ambiguedad_geografica": aviso_geo,
             "datos_completos": datos_completos,
@@ -494,7 +528,7 @@ class AiHorecaGraphNodes:
             "area_funcional_aleh": area_aleh_resuelta,
             "query_busqueda_hibrida": analysis.query_busqueda_hibrida or effective_query,
             "aspectos_a_resolver": aspectos_resueltos,
-            "requiere_tablas_salariales": req_tablas,
+            "requiere_tablas_salariales": getattr(analysis, "requiere_tablas_salariales", None),
             "condiciones_activas": condiciones_activas,
             "node_timings_ms": timings,
             "models_used": models_used,
@@ -1123,7 +1157,7 @@ class AiHorecaGraphNodes:
                 )
                 tipo_contenido = "articulo" if ref_type == "articulo" else None
                 agreement_subsector = (
-                    self.vector_store._extract_query_agreement_subsector(
+                    tc.extract_query_agreement_subsector(
                         effective_query, role_context=role_context
                     )
                     if terr in split_territories
@@ -1355,52 +1389,31 @@ class AiHorecaGraphNodes:
             "usage_events": step_usage,
         }
 
-    def _synthesize_massive_comparison_map_reduce(
+    def _run_massive_comparison_map_batches(
         self,
-        state: LegalGraphState,
-        territorios_norm: list[str],
+        *,
+        unique_terrs: list[str],
         docs: list[RetrievedDocument],
-        preferred_synth_model: str,
-        synth_fallbacks: list[str],
+        state_ctx_str: str,
+        raw_query: str,
+        effective_query: str,
+        cat_aleh: Optional[str],
+        area_aleh: Optional[str],
+        condiciones_activas: dict[str, Any],
+        aspectos_a_resolver: list[str],
         today: date,
         current_year: int,
-        aviso_geo: str,
-        t0: float,
-    ) -> LegalGraphState:
-        """Síntesis Map-Reduce paralela por lotes para comparativas de N territorios sin tope ni truncamientos."""
-        raw_query = state.get("query", "")
-        effective_query = state.get("effective_query") or raw_query
-        effective_role_applies = state.get("requiere_puesto_o_categoria") is not False
-        cat_aleh = state.get("categoria_profesional_aleh") if effective_role_applies else None
-        area_aleh = state.get("area_funcional_aleh") if effective_role_applies else None
-        condiciones_activas = state.get("condiciones_activas") or {}
-        aspectos_a_resolver = state.get("aspectos_a_resolver") or []
-        retry_count = int(state.get("audit_retry_count") or 0)
-        prev_audit = state.get("audit_report") or {}
-
-        unique_terrs = list(dict.fromkeys(t.strip().lower() for t in territorios_norm if t and t.strip()))
-        state_docs = [
-            d for d in docs if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal")
-        ]
-        state_ctx_blocks = [
-            f"[{d.norma_titulo} | {d.articulo}]\n{d.text[:1400]}"
-            for d in state_docs[:3]
-        ]
-        state_ctx_str = "\n\n".join(state_ctx_blocks) if state_ctx_blocks else "Sin fragmentos estatales adjuntos."
-
+        retry_count: int,
+        retry_note: str,
+        preferred_synth_model: str,
+        synth_fallbacks: list[str],
+    ) -> tuple[dict[str, TerritoryComparisonRow], list[dict[str, Any]], list[str], int]:
+        """Ejecuta en paralelo los lotes Map por territorio y alinea filas resultantes."""
         batches = [
             unique_terrs[i : i + MASSIVE_COMPARISON_BATCH_SIZE]
             for i in range(0, len(unique_terrs), MASSIVE_COMPARISON_BATCH_SIZE)
         ]
-
         batch_system_instruction = build_map_reduce_batch_system_instruction(current_year)
-
-        retry_note = ""
-        if retry_count > 0 and prev_audit and not prev_audit.get("passed", True):
-            retry_note = (
-                f"\n⚠️ REINTENTO TRAS AUDITORÍA: elimina cualquier cifra no respaldada literalmente por los fragmentos del territorio "
-                f"(no verificadas previas: {prev_audit.get('unverified_numbers') or []}) y cita artículo/tabla exacta."
-            )
 
         def _process_batch(
             batch_idx: int, batch_terrs: list[str]
@@ -1411,12 +1424,11 @@ class AiHorecaGraphNodes:
                 if not t_docs:
                     terr_blocks.append(f"=== TERRITORIO: {t_key} ({_pretty_territory_label(t_key)}) ===\n(Sin fragmentos provinciales recuperados)")
                     continue
-                frag_lines = []
-                for idx_d, d in enumerate(t_docs, start=1):
-                    frag_lines.append(
-                        f"-- Fragmento {idx_d} | NORMA: {d.norma_titulo} | SECCIÓN: {d.titulo_o_capitulo} | "
-                        f"ARTÍCULO/TABLA: {d.articulo} | TIPO: {d.tipo_contenido} --\n{d.text}"
-                    )
+                frag_lines = [
+                    f"-- Fragmento {idx_d} | NORMA: {d.norma_titulo} | SECCIÓN: {d.titulo_o_capitulo} | "
+                    f"ARTÍCULO/TABLA: {d.articulo} | TIPO: {d.tipo_contenido} --\n{d.text}"
+                    for idx_d, d in enumerate(t_docs, start=1)
+                ]
                 terr_blocks.append(
                     f"=== TERRITORIO: {t_key} ({_pretty_territory_label(t_key)}) ===\n"
                     + "\n\n".join(frag_lines)
@@ -1468,15 +1480,13 @@ class AiHorecaGraphNodes:
                 return batch_idx, batch_terrs, fallback_rows, f"{preferred_synth_model}:error", local_usage
 
         batch_results: list[tuple[int, list[str], list[TerritoryComparisonRow], str, list[dict[str, Any]]]] = []
-        max_workers = min(4, max(1, len(batches)))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(batches)))) as pool:
             futures = [
                 pool.submit(_process_batch, b_idx + 1, b_terrs)
                 for b_idx, b_terrs in enumerate(batches)
             ]
             for fut in futures:
                 batch_results.append(fut.result())
-
         batch_results.sort(key=lambda item: item[0])
 
         rows_by_terr: dict[str, TerritoryComparisonRow] = {}
@@ -1499,9 +1509,14 @@ class AiHorecaGraphNodes:
                             break
                 if matched_key and matched_key not in rows_by_terr:
                     rows_by_terr[matched_key] = row
+        return rows_by_terr, all_usage, models_seen, len(batches)
 
-        ordered_terrs = sorted(unique_terrs, key=lambda t: _normalize_text(_pretty_territory_label(t)))
-
+    @staticmethod
+    def _assemble_massive_comparison_markdown_and_citations(
+        ordered_terrs: list[str],
+        rows_by_terr: dict[str, TerritoryComparisonRow],
+    ) -> tuple[list[str], list[LegalCitation], list[str], list[DerivedCalculation]]:
+        """Construye la tabla Markdown determinista y consolida citas, cifras y cálculos."""
         def _clean_cell(val: str) -> str:
             return re.sub(r"\s+", " ", (val or "").replace("|", "/")).strip()
 
@@ -1544,11 +1559,66 @@ class AiHorecaGraphNodes:
                     seen_cifras.add(cf_s)
                     cifras_list.append(cf_s)
             calcs_list.extend(row.calculos_derivados or [])
+        return md_rows, citas_list, cifras_list, calcs_list
 
+    def _synthesize_massive_comparison_map_reduce(
+        self,
+        state: LegalGraphState,
+        territorios_norm: list[str],
+        docs: list[RetrievedDocument],
+        preferred_synth_model: str,
+        synth_fallbacks: list[str],
+        today: date,
+        current_year: int,
+        aviso_geo: str,
+        t0: float,
+    ) -> LegalGraphState:
+        """Síntesis Map-Reduce paralela por lotes para comparativas de N territorios sin tope ni truncamientos."""
+        raw_query = state.get("query", "")
+        effective_query = state.get("effective_query") or raw_query
+        effective_role_applies = state.get("requiere_puesto_o_categoria") is not False
+        cat_aleh = state.get("categoria_profesional_aleh") if effective_role_applies else None
+        area_aleh = state.get("area_funcional_aleh") if effective_role_applies else None
+        unique_terrs = list(dict.fromkeys(t.strip().lower() for t in territorios_norm if t and t.strip()))
+        state_docs = [d for d in docs if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal")]
+        state_ctx_str = (
+            "\n\n".join(f"[{d.norma_titulo} | {d.articulo}]\n{d.text[:1400]}" for d in state_docs[:3])
+            or "Sin fragmentos estatales adjuntos."
+        )
+
+        retry_count = int(state.get("audit_retry_count") or 0)
+        prev_audit = state.get("audit_report") or {}
+        retry_note = ""
+        if retry_count > 0 and prev_audit and not prev_audit.get("passed", True):
+            retry_note = (
+                f"\n⚠️ REINTENTO TRAS AUDITORÍA: elimina cualquier cifra no respaldada literalmente por los fragmentos del territorio "
+                f"(no verificadas previas: {prev_audit.get('unverified_numbers') or []}) y cita artículo/tabla exacta."
+            )
+
+        rows_by_terr, all_usage, models_seen, n_batches = self._run_massive_comparison_map_batches(
+            unique_terrs=unique_terrs,
+            docs=docs,
+            state_ctx_str=state_ctx_str,
+            raw_query=raw_query,
+            effective_query=effective_query,
+            cat_aleh=cat_aleh,
+            area_aleh=area_aleh,
+            condiciones_activas=state.get("condiciones_activas") or {},
+            aspectos_a_resolver=state.get("aspectos_a_resolver") or [],
+            today=today,
+            current_year=current_year,
+            retry_count=retry_count,
+            retry_note=retry_note,
+            preferred_synth_model=preferred_synth_model,
+            synth_fallbacks=synth_fallbacks,
+        )
+
+        ordered_terrs = sorted(unique_terrs, key=lambda t: _normalize_text(_pretty_territory_label(t)))
+        md_rows, citas_list, cifras_list, calcs_list = (
+            self._assemble_massive_comparison_markdown_and_citations(ordered_terrs, rows_by_terr)
+        )
         scope_title = _format_territory_scope_label(
-            state.get("territorio_normalizado"),
-            ordered_terrs,
-            self.indexed_territories,
+            state.get("territorio_normalizado"), ordered_terrs, self.indexed_territories
         )
         reduce_summary = self._reduce_massive_comparison_summary(
             raw_query=raw_query,
@@ -1576,7 +1646,7 @@ class AiHorecaGraphNodes:
         timings = dict(state.get("node_timings_ms") or {})
         timings["synthesize_response"] = round(float(timings.get("synthesize_response", 0.0)) + elapsed_ms, 1)
         models_used = dict(state.get("models_used") or {})
-        models_used["synthesize_response"] = f"map_reduce({len(batches)}x):{'|'.join(models_seen) or preferred_synth_model}"
+        models_used["synthesize_response"] = f"map_reduce({n_batches}x):{'|'.join(models_seen) or preferred_synth_model}"
 
         return {
             "jerarquia_normativa_aplicada": (

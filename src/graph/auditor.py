@@ -638,70 +638,19 @@ def _collect_group_auto_derived(
     return group_derived
 
 
-def audit_numerical_and_citation_fidelity(
-    synthesis: LegalSynthesisSchema,
-    docs: list[RetrievedDocument],
-    user_query: str = "",
-    expected_territorio: Optional[str] = None,
-) -> AuditReport:
-    """Nodo 5 (Guardrail Determinista de Salida): verifica citas explícitas, coherencia territorial, cifras literales y cálculos derivados."""
-    combined_corpus = "\n".join(d.text for d in docs)
-    norm_corpus_numbers, _, _, _ = _extract_numbers_and_products(combined_corpus)
-    norm_query_numbers = {
-        normalize_number_token(m.group(0))
-        for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", user_query)
-    }
-    standard_constants = {"1", "7", "11", "12", "14", "15", "24", "30", "40", "60", "100", "365"}
-
-    query_floats: list[float] = []
-    for q_str in norm_query_numbers:
-        try:
-            q_val = float(q_str)
-            if 1.0 <= q_val <= 40.0:
-                query_floats.append(q_val)
-                standard_constants.add(f"{round(q_val / 40.0, 4):g}")
-        except ValueError:
-            pass
-
-    state_docs = [
-        d for d in docs if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal")
-    ]
-    prov_groups: dict[str, list[RetrievedDocument]] = {}
-    for d in docs:
-        if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal"):
-            continue
-        t_key = (d.matched_territorio or d.territorio or "general").strip().lower()
-        prov_groups.setdefault(t_key, []).append(d)
-
-    if len(prov_groups) <= 1:
-        auto_derived_floats = _collect_group_auto_derived(
-            docs, query_floats, standard_constants, is_massive_group=False
-        )
-    else:
-        is_massive = len(prov_groups) > MASSIVE_COMPARISON_BATCH_THRESHOLD
-        auto_derived_floats = set()
-        for t_docs in prov_groups.values():
-            auto_derived_floats.update(
-                _collect_group_auto_derived(
-                    t_docs + state_docs,
-                    query_floats,
-                    standard_constants,
-                    is_massive_group=is_massive,
-                )
-            )
-
-    verified_derived_norms: set[str] = {f"{v:.2f}" for v in auto_derived_floats}
-    verified_derived_floats: set[float] = set(auto_derived_floats)
-    sorted_verified_floats: list[float] = sorted(verified_derived_floats)
+def _verify_declared_calculations_fixed_point(
+    raw_calcs: list[Any],
+    norm_corpus_numbers: set[str],
+    norm_query_numbers: set[str],
+    standard_constants: set[str],
+    standard_constant_floats: set[float],
+    verified_derived_norms: set[str],
+    verified_derived_floats: set[float],
+) -> tuple[list[str], list[str], list[float]]:
+    """Verifica por punto fijo transitivo las fórmulas derivadas declaradas por el LLM."""
+    sorted_verified_floats = sorted(verified_derived_floats)
     derived_display_list: list[str] = []
     arithmetic_warnings: list[str] = []
-
-    standard_constant_floats: set[float] = set()
-    for sc in standard_constants:
-        try:
-            standard_constant_floats.add(float(sc))
-        except ValueError:
-            pass
 
     def _is_corpus_or_derived_grounded(norm_op: str) -> bool:
         if (
@@ -732,7 +681,6 @@ def audit_numerical_and_citation_fidelity(
         except ValueError:
             return False
 
-    raw_calcs = list(getattr(synthesis, "calculos_derivados", []) or [])
     calc_status: list[str] = ["pending"] * len(raw_calcs)
     for _ in range(max(1, len(raw_calcs))):
         changed = False
@@ -812,19 +760,11 @@ def audit_numerical_and_citation_fidelity(
         if not changed:
             break
 
-    has_citations = len(synthesis.citas_normativas) > 0 and bool(
-        re.search(
-            r"(?i)\b(?:art[íi]culos?|artigos?|articles?|arts?\.(?=\s|\d|$)|arts?\s+\d|anexos?\b|tablas?\b|t[áa]boas?\b|disposici[óo]n(?:es|s)?\b)",
-            synthesis.respuesta_final_markdown,
-        )
-    )
+    return derived_display_list, arithmetic_warnings, sorted_verified_floats
 
-    extracted_tokens = re.findall(
-        r"\b(\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?)\s*(?:€|euros?|%)",
-        synthesis.respuesta_final_markdown,
-        flags=re.IGNORECASE,
-    )
 
+def _build_grounded_corpus_durations(combined_corpus: str, user_query: str) -> set[tuple[int, str]]:
+    """Extrae duraciones literales del corpus y sus equivalencias algebraicas de calendario."""
     corpus_durations: set[tuple[int, str]] = {(12, "mes")}
     for c_val, c_unit, _ in _extract_duration_claims(f"{combined_corpus}\n{user_query}"):
         corpus_durations.add((c_val, c_unit))
@@ -845,9 +785,27 @@ def audit_numerical_and_citation_fidelity(
                 corpus_durations.add((c_val // 30, "mes"))
             if c_val in (365, 366):
                 corpus_durations.add((1, "ano"))
+    return corpus_durations
 
+
+def _classify_response_numbers_and_durations(
+    markdown_text: str,
+    combined_corpus: str,
+    norm_corpus_numbers: set[str],
+    norm_query_numbers: set[str],
+    verified_derived_norms: set[str],
+    sorted_verified_floats: list[float],
+    corpus_durations: set[tuple[int, str]],
+    initial_derived: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Clasifica cifras monetarias, porcentajes y duraciones en verificadas, derivadas o no verificadas."""
+    extracted_tokens = re.findall(
+        r"\b(\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?)\s*(?:€|euros?|%)",
+        markdown_text,
+        flags=re.IGNORECASE,
+    )
     verified: list[str] = []
-    derived: list[str] = list(derived_display_list)
+    derived: list[str] = list(initial_derived)
     unverified: list[str] = []
     for raw_num in extracted_tokens:
         norm_num = normalize_number_token(raw_num)
@@ -871,7 +829,7 @@ def audit_numerical_and_citation_fidelity(
             if raw_num not in unverified:
                 unverified.append(raw_num)
 
-    for d_val, d_unit, d_span in _extract_duration_claims(synthesis.respuesta_final_markdown):
+    for d_val, d_unit, d_span in _extract_duration_claims(markdown_text):
         if d_val <= 1:
             continue
         is_grounded_duration = (
@@ -882,33 +840,135 @@ def audit_numerical_and_citation_fidelity(
         )
         if not is_grounded_duration and d_span not in unverified:
             unverified.append(d_span)
+    return verified, derived, unverified
+
+
+def _check_territory_consistency(
+    docs: list[RetrievedDocument],
+    expected_territorio: Optional[str],
+) -> tuple[bool, Optional[str]]:
+    """Verifica que los fragmentos provinciales recuperados correspondan al territorio esperado."""
+    if not expected_territorio or expected_territorio == ALL_TERRITORIES_SENTINEL:
+        return True, None
+    raw_exp_tokens = [
+        canonicalize_territory(t.strip(" _").replace("_", " "))
+        for t in re.split(r"[,/|]|\s+y\s+", expected_territorio)
+        if t.strip(" _")
+    ]
+    valid_terrs = {t for t in raw_exp_tokens if t}
+    for t in list(valid_terrs):
+        for comm, provs in AUTONOMOUS_COMMUNITY_EXPANSION.items():
+            if t in provs or t == comm:
+                valid_terrs.add(comm)
+                valid_terrs.update(provs)
+    mismatched_terrs = {
+        d.territorio
+        for d in docs
+        if d.capa_normativa == "convenio_provincial"
+        and d.territorio
+        and normalize_text(d.territorio) not in valid_terrs
+    }
+    if mismatched_terrs:
+        return (
+            False,
+            f"Incoherencia territorial detectada: se recuperaron fragmentos de {mismatched_terrs} para una consulta de '{expected_territorio}'.",
+        )
+    return True, None
+
+
+def audit_numerical_and_citation_fidelity(
+    synthesis: LegalSynthesisSchema,
+    docs: list[RetrievedDocument],
+    user_query: str = "",
+    expected_territorio: Optional[str] = None,
+) -> AuditReport:
+    """Nodo 5 (Guardrail Determinista de Salida): verifica citas explícitas, coherencia territorial, cifras literales y cálculos derivados."""
+    combined_corpus = "\n".join(d.text for d in docs)
+    norm_corpus_numbers, _, _, _ = _extract_numbers_and_products(combined_corpus)
+    norm_query_numbers = {
+        normalize_number_token(m.group(0))
+        for m in re.finditer(r"\b\d{1,3}(?:\.\d{3})+(?:,\d+)?\b|\b\d+(?:[.,]\d+)?\b", user_query)
+    }
+    standard_constants = {"1", "7", "11", "12", "14", "15", "24", "30", "40", "60", "100", "365"}
+
+    query_floats: list[float] = []
+    for q_str in norm_query_numbers:
+        try:
+            q_val = float(q_str)
+            if 1.0 <= q_val <= 40.0:
+                query_floats.append(q_val)
+                standard_constants.add(f"{round(q_val / 40.0, 4):g}")
+        except ValueError:
+            pass
+
+    state_docs = [d for d in docs if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal")]
+    prov_groups: dict[str, list[RetrievedDocument]] = {}
+    for d in docs:
+        if d.capa_normativa in ("estatuto_trabajadores", "aleh_estatal"):
+            continue
+        t_key = (d.matched_territorio or d.territorio or "general").strip().lower()
+        prov_groups.setdefault(t_key, []).append(d)
+
+    if len(prov_groups) <= 1:
+        auto_derived_floats = _collect_group_auto_derived(
+            docs, query_floats, standard_constants, is_massive_group=False
+        )
+    else:
+        is_massive = len(prov_groups) > MASSIVE_COMPARISON_BATCH_THRESHOLD
+        auto_derived_floats = set()
+        for t_docs in prov_groups.values():
+            auto_derived_floats.update(
+                _collect_group_auto_derived(
+                    t_docs + state_docs,
+                    query_floats,
+                    standard_constants,
+                    is_massive_group=is_massive,
+                )
+            )
+
+    verified_derived_norms: set[str] = {f"{v:.2f}" for v in auto_derived_floats}
+    verified_derived_floats: set[float] = set(auto_derived_floats)
+    standard_constant_floats: set[float] = set()
+    for sc in standard_constants:
+        try:
+            standard_constant_floats.add(float(sc))
+        except ValueError:
+            pass
+
+    derived_display_list, arithmetic_warnings, sorted_verified_floats = (
+        _verify_declared_calculations_fixed_point(
+            list(getattr(synthesis, "calculos_derivados", []) or []),
+            norm_corpus_numbers,
+            norm_query_numbers,
+            standard_constants,
+            standard_constant_floats,
+            verified_derived_norms,
+            verified_derived_floats,
+        )
+    )
+
+    has_citations = len(synthesis.citas_normativas) > 0 and bool(
+        re.search(
+            r"(?i)\b(?:art[íi]culos?|artigos?|articles?|arts?\.(?=\s|\d|$)|arts?\s+\d|anexos?\b|tablas?\b|t[áa]boas?\b|disposici[óo]n(?:es|s)?\b)",
+            synthesis.respuesta_final_markdown,
+        )
+    )
+    corpus_durations = _build_grounded_corpus_durations(combined_corpus, user_query)
+    verified, derived, unverified = _classify_response_numbers_and_durations(
+        synthesis.respuesta_final_markdown,
+        combined_corpus,
+        norm_corpus_numbers,
+        norm_query_numbers,
+        verified_derived_norms,
+        sorted_verified_floats,
+        corpus_durations,
+        derived_display_list,
+    )
 
     warnings: list[str] = []
-    territory_consistent = True
-    if expected_territorio and expected_territorio != ALL_TERRITORIES_SENTINEL:
-        raw_exp_tokens = [
-            canonicalize_territory(t.strip(" _").replace("_", " "))
-            for t in re.split(r"[,/|]|\s+y\s+", expected_territorio)
-            if t.strip(" _")
-        ]
-        valid_terrs = {t for t in raw_exp_tokens if t}
-        for t in list(valid_terrs):
-            for comm, provs in AUTONOMOUS_COMMUNITY_EXPANSION.items():
-                if t in provs or t == comm:
-                    valid_terrs.add(comm)
-                    valid_terrs.update(provs)
-        mismatched_terrs = {
-            d.territorio
-            for d in docs
-            if d.capa_normativa == "convenio_provincial"
-            and d.territorio
-            and normalize_text(d.territorio) not in valid_terrs
-        }
-        if mismatched_terrs:
-            territory_consistent = False
-            warnings.append(
-                f"Incoherencia territorial detectada: se recuperaron fragmentos de {mismatched_terrs} para una consulta de '{expected_territorio}'."
-            )
+    territory_consistent, terr_warning = _check_territory_consistency(docs, expected_territorio)
+    if terr_warning:
+        warnings.append(terr_warning)
 
     consistency_warnings = audit_table_and_pay_consistency(synthesis.respuesta_final_markdown)
     collapsed_warnings = audit_collapsed_comparative_tables(synthesis.respuesta_final_markdown)

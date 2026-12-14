@@ -59,6 +59,7 @@ from src.retrieval.chunker import (
     chunk_markdown_document,
 )
 from src.retrieval.schemas import LegalChunk, RetrievedDocument
+from src.retrieval import table_classifier as tc
 from src.retrieval.vector_store import AiHorecaVectorStore
 
 
@@ -747,25 +748,25 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
         )
 
         self.assertEqual(
-            AiHorecaVectorStore._extract_chunk_date_span(d_25_26),
+            tc.extract_chunk_date_span(d_25_26),
             (date(2025, 7, 1), date(2026, 6, 30)),
         )
         self.assertEqual(
-            AiHorecaVectorStore._extract_chunk_date_span(d_26_27),
+            tc.extract_chunk_date_span(d_26_27),
             (date(2026, 7, 1), date(2027, 6, 30)),
         )
 
         tenerife_docs = [d_25_26, d_26_27, d_27_28]
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables(tenerife_docs, [], reference_date=ref),
+            tc.select_preferred_monetary_tables(tenerife_docs, [], reference_date=ref),
             {"t26_27"},
         )
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables(tenerife_docs, [2026], reference_date=ref),
+            tc.select_preferred_monetary_tables(tenerife_docs, [2026], reference_date=ref),
             {"t26_27"},
         )
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables(tenerife_docs, [2025], reference_date=ref),
+            tc.select_preferred_monetary_tables(tenerife_docs, [2025], reference_date=ref),
             {"t25_26"},
         )
 
@@ -778,15 +779,15 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
             text="| Nivel IV | 1.518,51 € |",
         )
         self.assertEqual(
-            AiHorecaVectorStore._select_preferred_monetary_tables([d_ultra_25], [], reference_date=ref),
+            tc.select_preferred_monetary_tables([d_ultra_25], [], reference_date=ref),
             {"lp_25"},
         )
 
-        area_pat = AiHorecaVectorStore._extract_aleh_area_pattern(
+        area_pat = tc.extract_aleh_area_pattern(
             "Cocinero/a (Área Funcional 2ª Cocina y Economato, Grupo Profesional II)"
         )
         self.assertIsNotNone(area_pat)
-        self.assertTrue(AiHorecaVectorStore._doc_matches_area(d_26_27, area_pat))
+        self.assertTrue(tc.doc_matches_area(d_26_27, area_pat))
 
     def test_audit_accepts_annual_percentage_revision_and_prorated_and_rejects_hallucination(self) -> None:
         docs = [
@@ -1061,13 +1062,13 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
         self,
     ) -> None:
         self.assertEqual(
-            AiHorecaVectorStore._extract_query_establishment_subsector(
+            tc.extract_query_establishment_subsector(
                 "Trabajo como camarero en un restaurante ordinario en La Gomera"
             ),
             "restauracion",
         )
         self.assertEqual(
-            AiHorecaVectorStore._extract_query_establishment_subsector(
+            tc.extract_query_establishment_subsector(
                 "Soy camarero en un hotel de 4 estrellas en Alicante"
             ),
             "hospedaje",

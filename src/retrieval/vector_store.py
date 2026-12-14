@@ -37,7 +37,11 @@ from src.config import (
 )
 from src.domain.territories import get_sibling_provinces
 from src.retrieval.chunker import _canonicalize_territory, chunk_all_processed_documents
-from src.retrieval.reranker import rerank_and_select_by_territory as _rerank_and_select_impl
+from src.retrieval.reranker import (
+    doc_matches_query_auxiliary_concepts,
+    extract_auxiliary_query_matchers,
+    rerank_and_select_by_territory as _rerank_and_select_impl,
+)
 from src.retrieval.schemas import LegalChunk, RetrievedDocument
 import src.retrieval.table_classifier as tc
 
@@ -648,37 +652,10 @@ class AiHorecaVectorStore:
             for pt in result.points
         ]
 
-    _DOC_SUBSECTOR_INCLUDE = tc.DOC_SUBSECTOR_INCLUDE
     _SPLIT_TERRITORIES_CACHE: Optional[tuple[tuple[int, int], set[str]]] = None
 
-    _extract_chunk_year = staticmethod(tc.extract_chunk_year)
-    _extract_chunk_date_span = staticmethod(tc.extract_chunk_date_span)
-    _select_preferred_monetary_tables = staticmethod(tc.select_preferred_monetary_tables)
-    _extract_aleh_area_pattern = staticmethod(tc.extract_aleh_area_pattern)
-    _doc_matches_area = staticmethod(tc.doc_matches_area)
-    _build_search_query = staticmethod(tc.build_search_query)
-    _is_remuneration_query = staticmethod(tc.is_remuneration_query)
-    _clean_intent_query = staticmethod(tc.clean_intent_query)
-    _needs_table_retrieval = staticmethod(tc.needs_table_retrieval)
-    _stem_variants = staticmethod(tc.stem_variants)
-    _build_role_stems = staticmethod(tc.build_role_stems)
-    _resolve_role_stems_for_docs = staticmethod(tc.resolve_role_stems_for_docs)
-    _line_matches_all_stems = staticmethod(tc.line_matches_all_stems)
-    _matches_role_stem = staticmethod(tc.matches_role_stem)
-    _matches_primary_role_stem = staticmethod(tc.matches_primary_role_stem)
-    _extract_query_agreement_subsector = staticmethod(tc.extract_query_agreement_subsector)
-    _extract_query_establishment_subsector = staticmethod(tc.extract_query_establishment_subsector)
-    _doc_matches_establishment_subsector = staticmethod(tc.doc_matches_establishment_subsector)
-    _extract_query_establishment_tier = staticmethod(tc.extract_query_establishment_tier)
-    _doc_establishment_tier_clauses = staticmethod(tc.doc_establishment_tier_clauses)
-    _doc_matches_establishment_tier = staticmethod(tc.doc_matches_establishment_tier)
-    _doc_declares_conflicting_establishment_tier = staticmethod(tc.doc_declares_conflicting_establishment_tier)
-    _is_monetary_table = staticmethod(tc.is_monetary_table)
-    _is_auxiliary_concepts_table = staticmethod(tc.is_auxiliary_concepts_table)
-    _is_classification_level_table = staticmethod(tc.is_classification_level_table)
-
     @staticmethod
-    def _will_use_cohere(use_cohere_rerank: bool) -> bool:
+    def will_use_cohere(use_cohere_rerank: bool) -> bool:
         """Determina si Cohere Rerank está habilitado y dispone de clave configurada."""
         cohere_key = os.getenv("COHERE_API_KEY", "").strip()
         return bool(use_cohere_rerank and cohere_key and not cohere_key.startswith("..."))
@@ -741,7 +718,7 @@ class AiHorecaVectorStore:
         results = self._run_calls([lambda kw=kw: self.hybrid_search(**kw) for _, kw in query_specs])
         return dict(zip(keys, results))
 
-    _ASPECT_STOPWORDS: frozenset[str] = frozenset({
+    ASPECT_STOPWORDS: frozenset[str] = frozenset({
         "para", "sobre", "como", "segun", "desde", "hasta", "entre", "este", "esta", "estos",
         "estas", "caso", "turno", "actual", "trabajador", "trabajadora", "convenio", "hosteleria",
         "provincia", "provincial", "estatal", "articulo", "calculo", "importe", "bruto", "neto",
@@ -770,7 +747,7 @@ class AiHorecaVectorStore:
             tokens = [
                 tok
                 for tok in re.findall(r"[a-z0-9]{4,}", plain)
-                if tok not in cls._ASPECT_STOPWORDS
+                if tok not in cls.ASPECT_STOPWORDS
             ]
             novel_tokens = [t for t in tokens if t[:5] not in already_matched_surface]
             if novel_tokens:
@@ -790,7 +767,7 @@ class AiHorecaVectorStore:
         aspectos_a_resolver: Optional[list[str]] = None,
     ) -> list[RetrievedDocument]:
         """Rama paralela B1: recupera candidatos de Estatuto de los Trabajadores y VI ALEH."""
-        search_query = self._build_search_query(query, role_context)
+        search_query = tc.build_search_query(query, role_context)
         d_vec = self._get_query_dense_vec(
             search_query,
             usage_out=usage_out,
@@ -802,7 +779,7 @@ class AiHorecaVectorStore:
             else search_query
         )
         s_vec = self._get_query_sparse_vec(sparse_input)
-        include_vectors = not self._will_use_cohere(use_cohere_rerank)
+        include_vectors = not self.will_use_cohere(use_cohere_rerank)
 
         query_specs: list[tuple[str, dict]] = [
             (
@@ -831,6 +808,146 @@ class AiHorecaVectorStore:
         layer_results = self._run_query_specs(query_specs)
         return self._deduplicate_docs(layer_results["et"] + layer_results["aleh"])
 
+    def _fetch_territory_topic_bm25_docs(
+        self,
+        *,
+        norm_p: str,
+        agreement_subsector: Optional[str],
+        aspectos_a_resolver: Optional[list[str]],
+        is_remuneration_query: bool,
+        fetch_tables: bool,
+        include_seniority_tables: bool,
+    ) -> list[RetrievedDocument]:
+        """Recupera artículos por aspecto del router y tablas de clasificación mediante búsqueda BM25."""
+        matched_bm25_topics = self._extract_dynamic_aspect_bm25_queries(aspectos_a_resolver)[:8]
+        cls_bm25_terms = (
+            "clasificacion categorias niveles grupos establecimientos"
+            if (is_remuneration_query and fetch_tables)
+            else None
+        )
+        if not (matched_bm25_topics or cls_bm25_terms) or getattr(self, "qdrant", None) is None:
+            return []
+
+        bm25_calls = [
+            lambda terms=t_terms: self.sparse_topic_search(
+                terms,
+                capa_normativa="convenio_provincial",
+                provincia=norm_p,
+                tipo_contenido=None,
+                subsector=agreement_subsector,
+                top_k=3,
+            )
+            for t_terms in matched_bm25_topics
+        ]
+        if cls_bm25_terms:
+            bm25_calls.append(
+                lambda: self.sparse_topic_search(
+                    cls_bm25_terms,
+                    capa_normativa="convenio_provincial",
+                    provincia=norm_p,
+                    tipo_contenido=None,
+                    subsector=agreement_subsector,
+                    top_k=4,
+                )
+            )
+        bm25_results = self._run_calls(bm25_calls)
+        topic_art_docs: list[RetrievedDocument] = []
+        topic_batches = bm25_results[:-1] if cls_bm25_terms else bm25_results
+        for batch in topic_batches:
+            topic_art_docs.extend(
+                d for d in batch if d.tipo_contenido in ("articulo", "anexo_o_disposicion")
+            )
+        if cls_bm25_terms:
+            for cls_doc in bm25_results[-1]:
+                if tc.is_classification_level_table(cls_doc, include_seniority_tables):
+                    topic_art_docs.append(cls_doc)
+        return topic_art_docs
+
+    def _rank_and_balance_territory_tables(
+        self,
+        *,
+        raw_tables: list[RetrievedDocument],
+        anexo_docs: list[RetrievedDocument],
+        norm_p: str,
+        clean_q: str,
+        role_context: Optional[str],
+        explicit_years: list[int],
+        include_seniority_tables: bool,
+        top_k_per_layer: int,
+        aspectos_a_resolver: Optional[list[str]],
+    ) -> list[RetrievedDocument]:
+        """Filtra provincias hermanas y equilibra tablas monetarias vigentes frente a clasificación."""
+        other_siblings = get_sibling_provinces(norm_p)
+        filtered_tables = [
+            t
+            for t in raw_tables
+            if not any(
+                sib in f"{t.titulo_o_capitulo} {t.articulo}".lower()
+                for sib in other_siblings
+            )
+        ]
+
+        euro_tables = [t for t in filtered_tables if tc.is_monetary_table(t)]
+        level_tables = [t for t in filtered_tables if t not in euro_tables]
+        role_stems = tc.resolve_role_stems_for_docs(role_context, euro_tables + level_tables)
+        preferred_euro_ids = tc.select_preferred_monetary_tables(euro_tables, explicit_years)
+        query_subsector = tc.extract_query_establishment_subsector(clean_q)
+        asks_hours_extra_q = bool(re.search(r"(?i)horas?\s+extra(?:ordinaria)?s?", clean_q))
+        aux_matchers = extract_auxiliary_query_matchers(
+            clean_q,
+            [norm_p],
+            role_stems,
+            aspectos_a_resolver,
+        )
+        if euro_tables:
+            euro_tables.sort(
+                key=lambda t: (
+                    bool(preferred_euro_ids) and t.chunk_id not in preferred_euro_ids,
+                    bool(query_subsector) and not tc.doc_matches_establishment_subsector(t, query_subsector),
+                    tc.is_auxiliary_concepts_table(t)
+                    and not (asks_hours_extra_q or doc_matches_query_auxiliary_concepts(t, aux_matchers)),
+                    bool(role_stems) and not tc.matches_primary_role_stem(t, role_stems),
+                    bool(role_stems) and not tc.matches_role_stem(t, role_stems),
+                )
+            )
+
+        top_level_candidates: list[RetrievedDocument] = []
+        seen_level_sections: set[tuple[str, str]] = set()
+        classification_annexes = [
+            a
+            for a in anexo_docs
+            if tc.is_classification_level_table(a, include_seniority_tables)
+        ]
+        cls_levels = sorted(
+            [t for t in level_tables if tc.is_classification_level_table(t, include_seniority_tables)]
+            + classification_annexes,
+            key=lambda t: (
+                bool(query_subsector) and not tc.doc_matches_establishment_subsector(t, query_subsector),
+                not tc.matches_primary_role_stem(t, role_stems),
+                not tc.matches_role_stem(t, role_stems),
+            ),
+        )
+        for item in cls_levels:
+            base_art = re.sub(r"\s*\(Parte\s+\d+/\d+\)$", "", item.articulo).strip()
+            sec_key = (item.titulo_o_capitulo.strip(), base_art)
+            if sec_key not in seen_level_sections:
+                top_level_candidates.append(item)
+                seen_level_sections.add(sec_key)
+                if len(top_level_candidates) >= 4:
+                    break
+        for item in cls_levels + level_tables:
+            if len(top_level_candidates) >= 4:
+                break
+            if item not in top_level_candidates:
+                top_level_candidates.append(item)
+
+        balanced_tables: list[RetrievedDocument] = []
+        for seq in (euro_tables[:8], top_level_candidates, euro_tables[8:]):
+            for item in seq:
+                if item not in balanced_tables:
+                    balanced_tables.append(item)
+        return (balanced_tables or raw_tables)[: max(top_k_per_layer + 6, 12)]
+
     def retrieve_territory_candidates(
         self,
         query: str,
@@ -845,18 +962,18 @@ class AiHorecaVectorStore:
     ) -> list[RetrievedDocument]:
         """Rama paralela B1 por territorio: recupera articulado, tablas estratificadas y anexos de un único convenio."""
         norm_p = provincia.lower().strip()
-        search_query = self._build_search_query(query, role_context)
+        search_query = tc.build_search_query(query, role_context)
         d_vec = self._get_query_dense_vec(
             search_query,
             usage_out=usage_out,
             step_name=f"embed_territory_{norm_p}",
         )
         s_vec = self._get_query_sparse_vec(search_query)
-        include_vectors = not self._will_use_cohere(use_cohere_rerank)
+        include_vectors = not self.will_use_cohere(use_cohere_rerank)
 
         explicit_years = [2000 + int(m.group(1)) for m in re.finditer(r"\b2\.?0(2[3-9])\b", query)]
         is_remuneration_query = (
-            self._is_remuneration_query(query)
+            tc.is_remuneration_query(query)
             if requiere_tablas_salariales is None
             else bool(requiere_tablas_salariales)
         )
@@ -864,14 +981,12 @@ class AiHorecaVectorStore:
         include_seniority_tables = bool(
             re.search(r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?", query)
         )
-        role_stems = self._build_role_stems(role_context)
-
-        clean_q = self._clean_intent_query(
+        clean_q = tc.clean_intent_query(
             topic_source_query or query,
             role_context=role_context,
         )
         agreement_subsector: Optional[str] = (
-            self._extract_query_agreement_subsector(clean_q, role_context=role_context)
+            tc.extract_query_agreement_subsector(clean_q, role_context=role_context)
             if norm_p in self.get_split_subsector_territories()
             else None
         )
@@ -910,124 +1025,33 @@ class AiHorecaVectorStore:
         query_specs.append(_spec("prov_anexo", "anexo_o_disposicion", 4 if is_remuneration_query else 2, q=query))
 
         layer_results = self._run_query_specs(query_specs)
-
-        matched_bm25_topics = self._extract_dynamic_aspect_bm25_queries(aspectos_a_resolver)[:8]
-        cls_bm25_terms = (
-            "clasificacion categorias niveles grupos establecimientos"
-            if (is_remuneration_query and fetch_tables)
-            else None
+        topic_art_docs = self._fetch_territory_topic_bm25_docs(
+            norm_p=norm_p,
+            agreement_subsector=agreement_subsector,
+            aspectos_a_resolver=aspectos_a_resolver,
+            is_remuneration_query=is_remuneration_query,
+            fetch_tables=fetch_tables,
+            include_seniority_tables=include_seniority_tables,
         )
-        topic_art_docs: list[RetrievedDocument] = []
-        if (matched_bm25_topics or cls_bm25_terms) and getattr(self, "qdrant", None) is not None:
-            bm25_calls = [
-                lambda terms=t_terms: self.sparse_topic_search(
-                    terms,
-                    capa_normativa="convenio_provincial",
-                    provincia=norm_p,
-                    tipo_contenido=None,
-                    subsector=agreement_subsector,
-                    top_k=3,
-                )
-                for t_terms in matched_bm25_topics
-            ]
-            if cls_bm25_terms:
-                bm25_calls.append(
-                    lambda: self.sparse_topic_search(
-                        cls_bm25_terms,
-                        capa_normativa="convenio_provincial",
-                        provincia=norm_p,
-                        tipo_contenido=None,
-                        subsector=agreement_subsector,
-                        top_k=4,
-                    )
-                )
-            bm25_results = self._run_calls(bm25_calls)
-            topic_batches = bm25_results[:-1] if cls_bm25_terms else bm25_results
-            for batch in topic_batches:
-                topic_art_docs.extend(
-                    d for d in batch if d.tipo_contenido in ("articulo", "anexo_o_disposicion")
-                )
-            if cls_bm25_terms:
-                for cls_doc in bm25_results[-1]:
-                    if self._is_classification_level_table(cls_doc, include_seniority_tables):
-                        topic_art_docs.append(cls_doc)
-
         raw_tables = self._deduplicate_docs(
             layer_results.get("prov_tables", []) + layer_results.get("prov_cls_tables", [])
         )
-        other_siblings = get_sibling_provinces(norm_p)
-        filtered_tables = [
-            t
-            for t in raw_tables
-            if not any(
-                sib in f"{t.titulo_o_capitulo} {t.articulo}".lower()
-                for sib in other_siblings
-            )
-        ]
-
-        euro_tables = [t for t in filtered_tables if self._is_monetary_table(t)]
-        level_tables = [t for t in filtered_tables if t not in euro_tables]
-        role_stems = self._resolve_role_stems_for_docs(role_context, euro_tables + level_tables)
-        preferred_euro_ids = self._select_preferred_monetary_tables(euro_tables, explicit_years)
-        query_subsector = self._extract_query_establishment_subsector(clean_q)
-        asks_hours_extra_q = bool(re.search(r"(?i)horas?\s+extra(?:ordinaria)?s?", clean_q))
-        asks_aux_q = bool(
-            re.search(
-                r"(?i)\b(?:plus|nocturnidad|manutenci[óo]n|herramientas|[úu]tiles|ropa|vestuario|calzado|seguro|quebranto|alojamiento|residencia|vinculaci[óo]n|garantizado|garant[íi]a|smi|bolsa\s+de\s+vacaciones|servicios?\s+extras?)\b",
-                clean_q,
-            )
+        balanced_tables = self._rank_and_balance_territory_tables(
+            raw_tables=raw_tables,
+            anexo_docs=layer_results["prov_anexo"],
+            norm_p=norm_p,
+            clean_q=clean_q,
+            role_context=role_context,
+            explicit_years=explicit_years,
+            include_seniority_tables=include_seniority_tables,
+            top_k_per_layer=top_k_per_layer,
+            aspectos_a_resolver=aspectos_a_resolver,
         )
-        if euro_tables:
-            euro_tables.sort(
-                key=lambda t: (
-                    bool(preferred_euro_ids) and t.chunk_id not in preferred_euro_ids,
-                    bool(query_subsector) and not self._doc_matches_establishment_subsector(t, query_subsector),
-                    self._is_auxiliary_concepts_table(t) and not (asks_hours_extra_q or asks_aux_q),
-                    bool(role_stems) and not self._matches_primary_role_stem(t, role_stems),
-                    bool(role_stems) and not self._matches_role_stem(t, role_stems),
-                )
-            )
-
-        top_level_candidates: list[RetrievedDocument] = []
-        seen_level_sections: set[tuple[str, str]] = set()
-        classification_annexes = [
-            a
-            for a in layer_results["prov_anexo"]
-            if self._is_classification_level_table(a, include_seniority_tables)
-        ]
-        cls_levels = sorted(
-            [t for t in level_tables if self._is_classification_level_table(t, include_seniority_tables)]
-            + classification_annexes,
-            key=lambda t: (
-                bool(query_subsector) and not self._doc_matches_establishment_subsector(t, query_subsector),
-                not self._matches_primary_role_stem(t, role_stems),
-                not self._matches_role_stem(t, role_stems),
-            ),
-        )
-        for item in cls_levels:
-            base_art = re.sub(r"\s*\(Parte\s+\d+/\d+\)$", "", item.articulo).strip()
-            sec_key = (item.titulo_o_capitulo.strip(), base_art)
-            if sec_key not in seen_level_sections:
-                top_level_candidates.append(item)
-                seen_level_sections.add(sec_key)
-                if len(top_level_candidates) >= 4:
-                    break
-        for item in cls_levels + level_tables:
-            if len(top_level_candidates) >= 4:
-                break
-            if item not in top_level_candidates:
-                top_level_candidates.append(item)
-
-        balanced_tables: list[RetrievedDocument] = []
-        for seq in (euro_tables[:8], top_level_candidates, euro_tables[8:]):
-            for item in seq:
-                if item not in balanced_tables:
-                    balanced_tables.append(item)
 
         combined: list[RetrievedDocument] = []
         combined.extend(layer_results["prov_art"])
         combined.extend(topic_art_docs)
-        combined.extend((balanced_tables or raw_tables)[: max(top_k_per_layer + 6, 12)])
+        combined.extend(balanced_tables)
         combined.extend(layer_results["prov_anexo"])
 
         deduped = self._deduplicate_docs(combined)

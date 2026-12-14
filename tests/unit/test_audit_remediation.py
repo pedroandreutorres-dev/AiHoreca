@@ -1522,10 +1522,9 @@ class TestAuditRemediation(unittest.TestCase):
 
     def test_auxiliary_mini_tables_do_not_eclipse_base_salary_tables(self) -> None:
         """Verifica que mini-tablas auxiliares (p. ej. Arts. 21/23 de Murcia) no descartan tablas salariales base."""
+        from src.retrieval import table_classifier as tc
         from src.retrieval.chunker import chunk_all_processed_documents
-        from src.retrieval.vector_store import AiHorecaVectorStore
 
-        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
         chunks = chunk_all_processed_documents()
 
         def _to_docs(terr_filter: str) -> list[RetrievedDocument]:
@@ -1547,34 +1546,33 @@ class TestAuditRemediation(unittest.TestCase):
                 if c.territorio == terr_filter and c.tipo_contenido == "tabla_salarial"
             ]
 
-        mur_euro = [d for d in _to_docs("murcia") if vs._is_monetary_table(d)]
-        mur_pref = vs._select_preferred_monetary_tables(mur_euro, [])
+        mur_euro = [d for d in _to_docs("murcia") if tc.is_monetary_table(d)]
+        mur_pref = tc.select_preferred_monetary_tables(mur_euro, [])
         mur_pref_docs = [d for d in mur_euro if d.chunk_id in mur_pref]
         self.assertTrue(
-            any("AREA FUNCIONAL TERCERA" in d.articulo and vs._extract_chunk_year(d) == 2024 for d in mur_pref_docs)
+            any("AREA FUNCIONAL TERCERA" in d.articulo and tc.extract_chunk_year(d) == 2024 for d in mur_pref_docs)
         )
         self.assertTrue(any("Artículo 23" in d.articulo for d in mur_pref_docs))
-        self.assertTrue(any(not vs._is_auxiliary_concepts_table(d) for d in mur_pref_docs))
+        self.assertTrue(any(not tc.is_auxiliary_concepts_table(d) for d in mur_pref_docs))
 
-        cat_euro = [d for d in _to_docs("catalunya") if vs._is_monetary_table(d)]
-        cat_pref = vs._select_preferred_monetary_tables(cat_euro, [])
+        cat_euro = [d for d in _to_docs("catalunya") if tc.is_monetary_table(d)]
+        cat_pref = tc.select_preferred_monetary_tables(cat_euro, [])
         cat_pref_docs = [d for d in cat_euro if d.chunk_id in cat_pref]
         self.assertTrue(cat_pref_docs)
-        self.assertTrue(all(vs._extract_chunk_year(d) == 2026 for d in cat_pref_docs))
+        self.assertTrue(all(tc.extract_chunk_year(d) == 2026 for d in cat_pref_docs))
 
-        lle_euro = [d for d in _to_docs("lleida") if vs._is_monetary_table(d)]
-        lle_pref = vs._select_preferred_monetary_tables(lle_euro, [])
+        lle_euro = [d for d in _to_docs("lleida") if tc.is_monetary_table(d)]
+        lle_pref = tc.select_preferred_monetary_tables(lle_euro, [])
         lle_pref_docs = [d for d in lle_euro if d.chunk_id in lle_pref]
-        self.assertTrue(any("Taules Salarials 2025" in d.articulo and not vs._is_auxiliary_concepts_table(d) for d in lle_pref_docs))
-        self.assertTrue(all(vs._extract_chunk_year(d) == 2025 for d in lle_pref_docs))
+        self.assertTrue(any("Taules Salarials 2025" in d.articulo and not tc.is_auxiliary_concepts_table(d) for d in lle_pref_docs))
+        self.assertTrue(all(tc.extract_chunk_year(d) == 2025 for d in lle_pref_docs))
 
     def test_catalunya_provinces_and_lleida_have_dedicated_salary_tables(self) -> None:
         """Verifica desacoplamiento de Lleida y presencia real de tablas vigentes en BCN/TGN/GIR/LLE."""
         from src.graph.nodes import AUTONOMOUS_COMMUNITY_EXPANSION
+        from src.retrieval import table_classifier as tc
         from src.retrieval.chunker import chunk_all_processed_documents
-        from src.retrieval.vector_store import AiHorecaVectorStore
 
-        vs = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
         self.assertNotIn("lleida", AUTONOMOUS_COMMUNITY_EXPANSION["catalunya"])
         chunks = chunk_all_processed_documents()
 
@@ -1599,7 +1597,7 @@ class TestAuditRemediation(unittest.TestCase):
         lle_cls = [
             c
             for c in lle_chunks
-            if vs._is_classification_level_table(
+            if tc.is_classification_level_table(
                 RetrievedDocument(
                     chunk_id=c.chunk_id,
                     text=c.text,
@@ -1879,7 +1877,7 @@ class TestAuditRemediation(unittest.TestCase):
         fake_co.rerank.side_effect = _fake_rerank
 
         with (
-            patch.object(vs, "_will_use_cohere", return_value=True),
+            patch.object(vs, "will_use_cohere", return_value=True),
             patch("src.retrieval.reranker.cohere.ClientV2", return_value=fake_co),
         ):
             selected = vs.rerank_and_select_by_territory(
@@ -1898,7 +1896,7 @@ class TestAuditRemediation(unittest.TestCase):
         # Si Cohere falla (ej. 429), debe ordenar preservando `doc.score` híbrido en lugar de colapsar a 0.0
         fake_co.rerank.side_effect = RuntimeError("429 Too Many Requests")
         with (
-            patch.object(vs, "_will_use_cohere", return_value=True),
+            patch.object(vs, "will_use_cohere", return_value=True),
             patch("src.retrieval.reranker.cohere.ClientV2", return_value=fake_co),
         ):
             fallback_selected = vs.rerank_and_select_by_territory(
@@ -2255,7 +2253,7 @@ class TestAuditRemediation(unittest.TestCase):
         )
 
         with (
-            patch.object(vs, "_will_use_cohere", return_value=True),
+            patch.object(vs, "will_use_cohere", return_value=True),
             patch("src.retrieval.reranker.cohere.ClientV2", return_value=fake_co),
         ):
             selected = vs.rerank_and_select_by_territory(
@@ -2753,6 +2751,87 @@ class TestAuditRemediation(unittest.TestCase):
         eu_labels = {(r["ref_type"], r["ref_label"]) for r in eu_refs}
         self.assertIn(("articulo", "art 14"), eu_labels)
         self.assertIn(("anexo", "anexo ii"), eu_labels)
+
+    def test_ola3_dynamic_auxiliary_matchers_without_hardcoded_catalog(self) -> None:
+        """Verifica Ola 3: matching dinámico de pluses inéditos sin lista cerrada de conceptos auxiliares."""
+        from src.retrieval.reranker import (
+            doc_matches_query_auxiliary_concepts,
+            extract_auxiliary_query_matchers,
+        )
+
+        aux_doc = RetrievedDocument(
+            chunk_id="aux-canario",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="tenerife",
+            titulo_o_capitulo="Retribuciones Complementarias",
+            articulo="Tabla de otros conceptos",
+            tipo_contenido="tabla_salarial",
+            text=(
+                "| Concepto | Importe |\n|---|---|\n"
+                "| Plus de insularidad volcánica | 45,00 € |\n"
+                "| Quebranto de moneda | 22,50 € |\n"
+                "| Bolsa de vacaciones | 180,00 € |\n"
+                "| Plus de convenio | 62,92 € |"
+            ),
+            score=0.8,
+        )
+
+        for query_str in (
+            "¿Cuánto corresponde por plus de insularidad volcánica?",
+            "¿Qué importe tiene el quebranto de moneda?",
+            "¿Cuánto es mi plus de convenio mensual?",
+            "¿Qué cuantía tiene la bolsa de vacaciones?",
+        ):
+            matchers = extract_auxiliary_query_matchers(query_str, ["tenerife"], ["camarer"])
+            self.assertTrue(matchers, msg=query_str)
+            self.assertTrue(doc_matches_query_auxiliary_concepts(aux_doc, matchers), msg=query_str)
+
+        core_matchers = extract_auxiliary_query_matchers(
+            "¿Cuál es mi salario base mensual, jornada anual y cuántos días de vacaciones tengo?",
+            ["tenerife"],
+            ["camarer"],
+        )
+        self.assertFalse(doc_matches_query_auxiliary_concepts(aux_doc, core_matchers))
+
+    def test_ola3_decoupled_table_classifier_and_modular_function_lengths(self) -> None:
+        """Verifica Ola 3: retirada de CATALUNYA_SIBLING_PROVINCES, wrappers store._* y modularización < 150 L."""
+        import ast
+        import src.domain.territories as terr_mod
+        from src.retrieval import table_classifier as tc
+        from src.retrieval.vector_store import AiHorecaVectorStore
+
+        self.assertFalse(hasattr(terr_mod, "CATALUNYA_SIBLING_PROVINCES"))
+        for attr in (
+            "_is_monetary_table",
+            "_is_auxiliary_concepts_table",
+            "_is_classification_level_table",
+            "_extract_chunk_year",
+            "_select_preferred_monetary_tables",
+            "_DOC_SUBSECTOR_INCLUDE",
+        ):
+            self.assertFalse(hasattr(AiHorecaVectorStore, attr), msg=f"Wrapper residual: {attr}")
+        self.assertTrue(len(tc.SUBSECTOR_SPECS) >= 5)
+        self.assertEqual(len(tc.LABOR_TOPIC_SPECS[0]), 4)
+
+        targets = {
+            ("src/graph/nodes.py", "analyze_and_route_node"),
+            ("src/graph/nodes.py", "_synthesize_massive_comparison_map_reduce"),
+            ("src/graph/auditor.py", "audit_numerical_and_citation_fidelity"),
+            ("src/retrieval/vector_store.py", "retrieve_territory_candidates"),
+            ("src/evaluation/evaluator.py", "evaluate_golden_dataset"),
+        }
+        for file_rel, fn_name in targets:
+            tree = ast.parse(Path(file_rel).read_text(encoding="utf-8"), filename=file_rel)
+            matched = [
+                n
+                for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == fn_name
+            ]
+            self.assertEqual(len(matched), 1, msg=f"{file_rel}:{fn_name}")
+            span = (matched[0].end_lineno or matched[0].lineno) - matched[0].lineno + 1
+            self.assertLess(span, 150, msg=f"{file_rel}:{fn_name} sigue teniendo {span} líneas")
 
 
 if __name__ == "__main__":
