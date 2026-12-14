@@ -509,6 +509,7 @@ def extract_auxiliary_query_matchers(
     raw_src = " ".join([clean_intent_q or ""] + list(aspectos_a_resolver or []))
     acronyms = set(re.findall(r"\b[A-Z]{3,}\b", raw_src))
     cleaned = _strip_active_territory_aliases(_strip_accents_lower(raw_src), territorios)
+    cleaned = re.sub(r"\b(?:\d{1,2}\s+d[e']\s*)?[a-z]{3,12}\s+de(?:l)?\s+20\d{2}\b", " ", cleaned)
     excluded: set[str] = set()
     for terr in territorios:
         excluded.update(re.findall(r"[a-z0-9]+", _strip_accents_lower(terr)))
@@ -571,18 +572,24 @@ def extract_auxiliary_query_matchers(
     return tuple(patterns)
 
 
+def count_query_auxiliary_concept_matches(
+    doc: RetrievedDocument,
+    matchers: tuple[re.Pattern[str], ...],
+) -> int:
+    """Cuenta dinámicamente cuántos conceptos retributivos consultados cubre el cuerpo o título propio de la tabla."""
+    if not matchers:
+        return 0
+    body = (doc.text or "").split("\n\n", 1)[-1]
+    surface_norm = _strip_accents_lower(f"{doc.articulo or ''}\n{body}")
+    return sum(1 for rx in matchers if rx.search(surface_norm))
+
+
 def doc_matches_query_auxiliary_concepts(
     doc: RetrievedDocument,
     matchers: tuple[re.Pattern[str], ...],
 ) -> bool:
     """Comprueba dinámicamente si una tabla auxiliar cubre términos informativos consultados."""
-    if not matchers:
-        return False
-    body = (doc.text or "").split("\n\n", 1)[-1]
-    surface_norm = _strip_accents_lower(
-        f"{doc.titulo_o_capitulo or ''}\n{doc.articulo or ''}\n{body}"
-    )
-    return any(rx.search(surface_norm) for rx in matchers)
+    return count_query_auxiliary_concept_matches(doc, matchers) > 0
 
 
 def _select_query_lexically_matched_articles(
@@ -966,6 +973,7 @@ def _select_territory_tables(
     has_separate_hours_extra_table: bool,
     asks_aux_concepts: bool,
     matches_asked_aux_terms: Callable[[RetrievedDocument], bool],
+    score_asked_aux_terms: Optional[Callable[[RetrievedDocument], int]] = None,
 ) -> None:
     role_stems = ctx.role_stems
     area_pattern = ctx.area_pattern
@@ -1067,11 +1075,24 @@ def _select_territory_tables(
             and tc.is_auxiliary_concepts_table(d)
             and not _HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")
         )
+        best_aux_hits = (
+            max(
+                (
+                    score_asked_aux_terms(d)
+                    for d in terr_cands
+                    if _is_aux_non_he(d) and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids)
+                ),
+                default=0,
+            )
+            if score_asked_aux_terms is not None
+            else 0
+        )
         _pick_first_tier(
             _pick_with_period_preference,
             [
                 (bool(target_subsector and role_stems), lambda d: _is_aux_non_he(d) and matches_asked_aux_terms(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_role_stem(d, role_stems)),
                 (bool(target_subsector), lambda d: _is_aux_non_he(d) and matches_asked_aux_terms(d) and tc.doc_matches_establishment_subsector(d, target_subsector)),
+                (best_aux_hits >= 2 and score_asked_aux_terms is not None, lambda d: _is_aux_non_he(d) and score_asked_aux_terms is not None and score_asked_aux_terms(d) == best_aux_hits),
                 (True, lambda d: _is_aux_non_he(d) and matches_asked_aux_terms(d)),
                 (True, _is_aux_non_he),
             ],
@@ -1424,6 +1445,7 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
         has_separate_hours_extra_table=has_separate_hours_extra_table,
         asks_aux_concepts=asks_aux_concepts,
         matches_asked_aux_terms=_matches_asked_aux_terms,
+        score_asked_aux_terms=lambda doc: count_query_auxiliary_concept_matches(doc, aux_matchers),
     )
 
     if ctx.target_subsector and any(

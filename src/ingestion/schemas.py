@@ -102,6 +102,10 @@ class DocumentManifestEntry(DocumentBoundary):
         default=None,
         description="Marcador textual opcional donde termina el texto útil en end_page (excluye anuncios posteriores en boletines completos).",
     )
+    norma_titulo: Optional[str] = Field(
+        default=None,
+        description="Título oficial explícito opcional de la norma en el manifiesto.",
+    )
 
 
 ValidationSeverity = Literal["ERROR", "WARNING", "INFO"]

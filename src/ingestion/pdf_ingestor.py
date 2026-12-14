@@ -10,23 +10,13 @@ from __future__ import annotations
 
 import argparse
 
-import base64
-
 from collections import Counter
 
 import json
 
 import logging
 
-import os
-
 import re
-
-import subprocess
-
-import sys
-
-import tempfile
 
 import time
 
@@ -85,6 +75,7 @@ from src.ingestion.pdf_tables import (
     _synthesize_headless_headers,
 )
 from src.domain.text_cleaning import is_bulletin_noise_line
+from src.ingestion.pdf_ocr import _ocr_clip_with_local_cpu
 from src.ingestion.pdf_text import (
     _HEADING_PERIOD_SUBTITLE_RE,
     _NON_SPANISH_COOFFICIAL_TOKENS,
@@ -102,6 +93,8 @@ from src.ingestion.pdf_text import (
     _merge_heading_period_subtitles,
     _normalize_spanish_thousands,
     _normalize_unicode_spaces,
+    detect_repeated_pdf_margin_signatures,
+    strip_repeated_pdf_margins,
 )
 
 logging.basicConfig(
@@ -129,15 +122,16 @@ def build_pdf_page_index(pdf_path: Path) -> tuple[int, str]:
     """Construye en CPU (<0.1s) un resumen ligero de cabeceras y pies de cada página del PDF."""
     doc = pymupdf.open(pdf_path)
     total_pages = len(doc)
+    raw_pages = [_normalize_unicode_spaces(doc[idx].get_text("text")) for idx in range(total_pages)]
+    repeated_margins = detect_repeated_pdf_margin_signatures(raw_pages)
     summary_lines: list[str] = []
 
-    for idx in range(total_pages):
+    for idx, raw_text in enumerate(raw_pages):
         page_num = idx + 1
-        page = doc[idx]
-        raw_text = _normalize_unicode_spaces(page.get_text("text"))
+        stripped_text = strip_repeated_pdf_margins(raw_text, repeated_margins)
         lines = [
             line.strip()
-            for line in raw_text.splitlines()
+            for line in stripped_text.splitlines()
             if line.strip()
             and not is_bulletin_noise_line(line.strip(), include_standalone_territory_banners=True)
             and not re.fullmatch(r"\d{1,5}", line.strip())
@@ -248,68 +242,6 @@ def _has_recitation_finish_reason(response: object) -> bool:
         if "RECITATION" in str(finish_reason or "").upper():
             return True
     return False
-
-def _ocr_clip_with_local_cpu(page: pymupdf.Page, clip: pymupdf.Rect) -> str:
-    """Red de seguridad 100% local en CPU para recortes escaneados cuando Gemini bloquea por RECITATION."""
-    png_bytes = page.get_pixmap(dpi=300, clip=clip, colorspace=pymupdf.csGRAY).tobytes("png")
-    try:
-        from rapidocr_onnxruntime import RapidOCR  # type: ignore
-
-        ocr_engine = RapidOCR()
-        result, _ = ocr_engine(png_bytes)
-        if result:
-            raw_lines = [str(item[1]).strip() for item in result if len(item) >= 2 and str(item[1]).strip()]
-            if raw_lines:
-                return _format_plain_page_to_markdown("\n".join(raw_lines))
-    except Exception:
-        pass
-
-    if sys.platform != "win32":
-        return ""
-
-    tmp_path = ""
-    try:
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-            tf.write(png_bytes)
-            tmp_path = tf.name
-        escaped_path = tmp_path.replace("'", "''")
-        ps_script = (
-            "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n"
-            "$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]\n"
-            "$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType=WindowsRuntime]\n"
-            "$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]\n"
-            "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
-            "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 "
-            "-and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\n"
-            "function Await($op, $t) { $task = $asTaskGeneric.MakeGenericMethod($t).Invoke($null, @($op)); $task.Wait(); return $task.Result }\n"
-            "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n"
-            "if ($null -eq $engine) { exit 0 }\n"
-            f"$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{escaped_path}')) ([Windows.Storage.StorageFile])\n"
-            "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n"
-            "$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n"
-            "$bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n"
-            "$res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])\n"
-            "foreach ($ln in $res.Lines) { Write-Output $ln.Text }\n"
-        )
-        encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-EncodedCommand", encoded],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        raw_text = (proc.stdout or "").strip()
-        return _format_plain_page_to_markdown(raw_text) if raw_text else ""
-    except Exception as exc:
-        logger.warning("  -> Falló OCR local en CPU (%s).", exc)
-        return ""
-    finally:
-        if tmp_path:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
 
 def _extract_clip_with_recitation_bisection(
     page: pymupdf.Page,
@@ -580,6 +512,9 @@ def extract_hybrid_markdown(
 
     start_idx = boundary.start_page - 1
     end_idx = boundary.end_page - 1
+    repeated_margins = detect_repeated_pdf_margin_signatures(
+        [_normalize_unicode_spaces(doc[idx].get_text("text")) for idx in range(start_idx, end_idx + 1)]
+    )
 
     markdown_parts: list[str] = []
     pending_table_pages: list[int] = []
@@ -718,7 +653,11 @@ def extract_hybrid_markdown(
                 if layout == "double_column"
                 else page.get_text("text")
             )
-            markdown_parts.append(_format_plain_page_to_markdown(raw_page_text))
+            cleaned_margin_text = strip_repeated_pdf_margins(
+                _normalize_unicode_spaces(raw_page_text),
+                repeated_margins,
+            )
+            markdown_parts.append(_format_plain_page_to_markdown(cleaned_margin_text))
 
     flush_coord_table_stream()
     flush_table_batch()

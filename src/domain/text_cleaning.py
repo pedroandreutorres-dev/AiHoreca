@@ -33,17 +33,16 @@ _SHARED_BULLETIN_NOISE_RE = re.compile(
     r"(?:edita\s*:?\s*)?d[ei]putaci[óo]n(?:\s+provincial)?\s+(?:de|da)\s+[a-záéíóúñ]+\s*$|"
     r"edita:\s*d[ei]putaci[óo]n\s+de\s+.*|"
     r"centro\s+de\s+ediciones\s+.*|"
-    # Siglas explícitas de boletines oficiales (nunca palabras comunes como bonus/bolsa)
+    # Siglas estructurales genéricas de boletines oficiales (BO*/DO*) sin enumerar provincias
     r"b\.?\s*o\.?\s*p\.?(?:\s+d[ae]\b.*|\s+n[úu]m\.?\b.*|\s+[a-záéíóúñ]{3,15}$|$)|"
-    r"(?:bocm|bopz|boppo|bops|bob)(?:-\d+.*)?$|"
-    r"n[úu]m\.\s+bop\s+\d+\s+·.*|"
-    r"boc\.cantabria\.es.*|"
-    r"\*{0,2}#*\s*b\s*<mark>o</mark>\s*\*\*<mark>cm</mark>\*\*.*|"
+    r"(?-i:(?:BO[A-Z]{1,4}|DO[A-Z]{1,3}))(?:-\d+[A-Za-z0-9-]*)?$|"
+    r"n[úu]m\.\s+b\.?o\.?[a-z]{1,3}\s+\d+\s+·.*|"
+    r"\*{0,2}#*\s*[bd]\s*<mark>o</mark>\s*\*{0,2}<mark>[a-z]{1,3}</mark>\*{0,2}.*|"
     # Códigos electrónicos de verificación, depósito legal y firmas digitales
-    r"c\.?v\.?e\.?:\s*(?:\d{8}-\d+-\d+|bop[-a-z0-9]+|20[12]\d-\d+).*|"
+    r"c\.?v\.?e\.?:\s*(?:\d{8}-\d+-\d+|[a-z]{2,6}[-a-z0-9]+|20[12]\d-\d+).*|"
     r"cve-\d+-\d+.*|"
     r"c[óo]d\.?\s*20[12]\d-\d{3,6}.*|"
-    r"(?:e?k\\?cv\s+gao-[a-z0-9-]+.*)|"
+    r"(?:e?k\\?cv\s+[a-z]{2,5}-[a-z0-9-]+.*)|"
     r"c[óo]digo\s+seguro\s+de\s+verificaci[óo]n\s*:.*|"
     r"verificable\s+en\s+https?://\S+.*|"
     r"pode\s+verificar\s+a\s+integridade.*|"
@@ -55,7 +54,7 @@ _SHARED_BULLETIN_NOISE_RE = re.compile(
     # URLs, correos institucionales y hosts oficiales genéricos
     r"tel[ée]fonos?:\s*\d.*|"
     r"[a-z0-9._%+-]+@[a-z0-9.-]*dipu[a-z0-9.-]*\.[a-z]{2,}$|"
-    r"(?:www|sede|boc)\.[a-z0-9.-]+\.(?:gob|es|gal|cat|eus)(?:/\S*)?$|"
+    r"(?:www|sede|[bd]o[a-z]{1,3})\.[a-z0-9.-]+\.(?:gob|es|gal|cat|eus)(?:/\S*)?$|"
     # Paginación, números de boletín/anuncio, fascículos y secciones
     r"p[áa]gina\s+\d+(?:\s+(?:de\s+(?:\d+|un\s+total\s+de\s+\d+)|/\s*\d+))?$|"
     r"sec\.\s+[ivx]+\.\s+p[áa]g\.\s*\d+.*|"
@@ -65,53 +64,48 @@ _SHARED_BULLETIN_NOISE_RE = re.compile(
     r"n[úu]m\.?\s*\d+\s*[-–—]\s*" + _WEEKDAY_PAT + r"\b.*|"
     r"n[úu]m\.$|"
     r"n[úu]mero\s+(?:de\s+anuncio\b.*|\d{6,}$)|"
-    r"anuncio\s+publicado\s+en:\s*num\s+bop\b.*|"
+    r"anuncio\s+publicado\s+en:\s*num\s+b\.?o\.?[a-z]{1,3}\b.*|"
     r"20[12]\d/\d{3,6}$|"
     r"\d{1,3}/\d{1,3}$|"
     # Fechas y cabeceras de día sueltas
     rf"{_WEEKDAY_PAT},?\s+\d+\s+de\s+\w+\s+de\s+\d{{4}}$|"
-    rf"\d{{1,2}}(?:\s+de)?\s+{_MONTH_PAT}(?:\s+de)?\s+\d{{4}}$|"
-    # Mensajes heredados de parsers antiguos
-    r"===\s*document\s+parser\s+messages\s*===|"
-    r"warning:\s*rapidocr\s+is\s+missing.*"
+    rf"\d{{1,2}}(?:\s+de)?\s+{_MONTH_PAT}(?:\s+de)?\s+\d{{4}}$"
     r")$"
 )
 
-# Reglas adicionales aplicadas durante extracción directa de PDF (no alteran archivos .md ya curados en chunker)
+# Reglas estructurales aplicadas durante extracción directa de PDF (limpieza fina por estadísticas de página en `pdf_text`)
 _INGEST_EXTRA_NOISE_RE = re.compile(
     r"(?i)^(?:"
     r"bolet[íi]n\s+oficial(?:\s+d[ae]l?\b.*|$)|"
-    r"diari[o]?\s+oficial\s+de\b.*|"
-    r"butllet[íi]\s+oficial\s+de\b.*|"
-    r"eusko\s+jaurlaritza\b.*|"
-    r"edita\s+excma\.?\s+diputaci[óo]n?\s+provincial.*|"
-    r"administraci[óo]n:\s*excma\.\s*diputaci[óo]n\s+provincial\b.*|"
+    r"diari[o]?\s+oficial\s+d[ae]\b.*|"
+    r"butllet[íi]\s+oficial\s+d[ae]\b.*|"
+    r"edita\s+excma\.?\s+d[ei]putaci[óo]n?\s+provincial.*|"
+    r"administraci[óo]n:\s*excma\.\s*d[ei]putaci[óo]n?\s+provincial\b.*|"
     r"(?:de\s+la\s+|provincia\s+de\s+[a-záéíóúüñ\s]{2,25})$|"
-    r"b\.?\s*o\.?\s*(?:c\.?\s*m\.?(?:\s+n[úu]m)?|p\.?(?:\|\w+|v-\d+/\d+)?|e)$|"
-    r"(?:bocm|bopv|bopso|bome|bocce|bob)-\d+.*|"
-    r"bop[a-z]*@\S+$|"
-    r"(?:bon\s+\d+,\s*de\b|bocce\s+n[º°o]\.?\s*\d[\d.]*$|bome\s+n[úu]mero\s+\d+.*)|"
-    r"(?:bolet[íi]n|art[íi]culo|p[áa]gina):\s*bome-[a-z]-\d+-\d+.*|"
+    r"[bd]\.?\s*o\.?\s*(?:[a-z]\.?\s*[a-z]?\.?(?:\s+n[úu]m)?|p\.?(?:\|\w+|[a-z]-\d+/\d+)?)$|"
+    r"(?:bo[a-z]{1,4}|do[a-z]{1,3})-(?:[a-z]-)?\d+.*|"
+    r"(?:bo[a-z]{1,4}|do[a-z]{1,3})\s+(?:n[º°oúu]\.?m?(?:ero)?\.?\s*\d[\d.]*.*|\d+,\s*de\b.*)|"
+    r"(?:bolet[íi]n|art[íi]culo|p[áa]gina):\s*[a-z]{3,6}-[a-z]-\d+-\d+.*|"
+    r"[bd]o[a-z]{1,4}@\S+$|"
     r"(?:csv|cve|cod\.?\s*verificaci[óo]n|id\s+documento|fecha\s+firma|e-mail):\s*.*|"
     r"cve\s+verificable\s+en\s+https?://.*|"
     r"c[óo]d(?:igo)?\.?\s*(?:de\s+)?(?:seguro\s+de\s+)?(?:validaci[óo]n|verificaci[óo]n)(?:\s*\([^)]+\))?\s*:.*|"
     r"verificar(?:ci[óo]n)?(?:\s+c[óo]digo)?:\s*https?://.*|"
     r"(?:puede\s+realizar\s+la\s+verificaci[óo]n|documento\s+firmado\s+electr[óo]nicamente\b).*|"
     r"(?:este\s+documento\s+(?:es\s+una\s+copia\s+electr[óo]nica|se\s+ha\s+almacenado)|reflejado\s+al\s+margen\s+en\s+la\s+sede).*|"
-    r"(?:sede\s+electr[óo]nica:\s*https?://|powered\s+by\s+tcpdf\b|hay\s+varias\s+firmas\s+ilegibles\.?$|firma\s+autom[áa]tica$).*|"
+    r"(?:sede\s+electr[óo]nica:\s*https?://|hay\s+varias\s+firmas\s+ilegibles\.?$|firma\s+autom[áa]tica$).*|"
     r"firmado\s+por\s+.*\s+el\s+\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2}$|"
     r"el\s+documento\s+consta\s+de\s+\d+\s+p[áa]gina/s\.\s*p[áa]gina\s+\d+\s+de\s+\d+$|"
-    r"d\.?\s*l\.?\s*:?\s*[a-z]{1,3}\.?[\s/-]*\d+.*|"
-    r"lg\.?:?\s*s\.?s\.?\s*\d+.*|"
+    r"(?:d\.?\s*l\.?|l\.?\s*g\.?)\s*:?\s*[a-z]{1,3}\.?[\s/-]*\d+.*|"
     r"(?:https?://\S+|www\.\S+).*|"
     r"p[áa]g\.?\s*(?:\d+(?:\s*(?:de|/)\s*(?:un\s+total\s+de\s+)?\d+)?)?$|"
     r"n[úu.]?m?\.?[º°o]?\s*\d+\s*(?:[·\-–—•|]\s*)" + _WEEKDAY_PAT + r"\b.*|"
     r"n[º°o]\.?\s*\d+\s+(?:p\.\s*\d+$|de\s+\d{1,2}/\d{2}/\d{4}.*|[-•]\s*" + _WEEKDAY_PAT + r"\b.*)|"
     r"n[úu]m(?:ero)?\.?\s*(?:20[12]\d/\d+$|\|\s*zenbakia\b.*)|"
     r"n[º°o]\.?\s*i\.?-\d+$|"
-    r"npe:\s*a-\d+-\d+.*|"
+    r"npe:\s*[a-z]-\d+-\d+.*|"
     r"anuncio\s+n[úu]mero\s+\d+$|"
-    r"(?:\d{1,5}\s*/\s*20[12]\d|20[12]\d-\d{5}|r-20[12]\d{5,7}|iii\.\d{3,5}|\d{15})$|"
+    r"(?:\d{1,5}\s*/\s*20[12]\d|20[12]\d-\d{5}|r-20[12]\d{5,7}|[ivx]{1,4}\.\d{3,5}|\d{15})$|"
     r"(?:[0-9a-f]{16,24}|(?:[0-9a-f]{4}\s+){4}[0-9a-f]{4})$|"
     r"\d{1,2}[-/]\d{1,2}[-/]20[12]\d(?:\s+\d{2}:\d{2}:\d{2})?$|"
     rf"[a-záéíóúüñ]+,\s+{_WEEKDAY_PAT}\b.*|"
@@ -172,7 +166,7 @@ def is_bulletin_noise_line(
             compact_lower = unicodedata.normalize("NFKD", compact.lower())
             compact_lower = "".join(c for c in compact_lower if not unicodedata.combining(c))
             if (
-                compact_lower in {"bop", "bob", "boc", "boa", "bor", "bon", "boe", "dog", "doe", "consell"}
+                re.fullmatch(r"(?:bo[a-z]{1,4}|do[a-z]{1,3}|consell)", compact_lower)
                 or "sedeelectronica" in compact_lower
                 or "boletinoficial" in compact_lower
                 or "diariooficial" in compact_lower

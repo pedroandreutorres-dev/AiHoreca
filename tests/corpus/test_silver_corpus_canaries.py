@@ -93,6 +93,7 @@ def _chunk_to_retrieved_doc(chunk: LegalChunk, score: float) -> RetrievedDocumen
         subsector=chunk.subsector,
         norma_titulo=chunk.norma_titulo,
         tipo_contenido=chunk.tipo_contenido,
+        table_kind=chunk.table_kind,
         articulo=chunk.articulo,
         titulo_o_capitulo=chunk.titulo_o_capitulo,
     )

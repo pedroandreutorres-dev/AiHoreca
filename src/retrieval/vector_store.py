@@ -126,6 +126,7 @@ class AiHorecaVectorStore:
             "capa_normativa",
             "provincias_aplicables",
             "tipo_contenido",
+            "table_kind",
             "source_file",
             "territorio",
             "subsector",
@@ -461,6 +462,7 @@ class AiHorecaVectorStore:
         provincia: Optional[str] = None,
         tipo_contenido: Optional[str] = None,
         subsector: Optional[str] = None,
+        table_kind: Optional[str | list[str]] = None,
     ) -> Optional[models.Filter]:
         """Construye el filtro determinista de metadatos (payload) para Qdrant."""
         must_conditions: list[models.Condition] = []
@@ -512,6 +514,20 @@ class AiHorecaVectorStore:
                     match=models.MatchValue(value=subsector),
                 )
             )
+        if isinstance(table_kind, list) and table_kind:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="table_kind",
+                    match=models.MatchAny(any=table_kind),
+                )
+            )
+        elif isinstance(table_kind, str) and table_kind:
+            must_conditions.append(
+                models.FieldCondition(
+                    key="table_kind",
+                    match=models.MatchValue(value=table_kind),
+                )
+            )
         return models.Filter(must=must_conditions) if must_conditions else None
 
     def hybrid_search(
@@ -521,6 +537,7 @@ class AiHorecaVectorStore:
         provincia: Optional[str] = None,
         tipo_contenido: Optional[str] = None,
         subsector: Optional[str] = None,
+        table_kind: Optional[str | list[str]] = None,
         top_k: int = 6,
         dense_query_vec: Optional[list[float]] = None,
         sparse_query_vec: Optional[models.SparseVector] = None,
@@ -544,6 +561,7 @@ class AiHorecaVectorStore:
             provincia=provincia,
             tipo_contenido=tipo_contenido,
             subsector=subsector,
+            table_kind=table_kind,
         )
 
         q_dense = np.asarray(d_vec, dtype=np.float32) if include_vectors else None
@@ -610,6 +628,7 @@ class AiHorecaVectorStore:
             titulo_o_capitulo=payload.get("titulo_o_capitulo", ""),
             articulo=payload.get("articulo", ""),
             tipo_contenido=payload.get("tipo_contenido", "articulo"),
+            table_kind=payload.get("table_kind"),
             source_file=payload.get("source_file", ""),
             text=payload.get("text", ""),
         )
@@ -814,18 +833,10 @@ class AiHorecaVectorStore:
         norm_p: str,
         agreement_subsector: Optional[str],
         aspectos_a_resolver: Optional[list[str]],
-        is_remuneration_query: bool,
-        fetch_tables: bool,
-        include_seniority_tables: bool,
     ) -> list[RetrievedDocument]:
-        """Recupera artículos por aspecto del router y tablas de clasificación mediante búsqueda BM25."""
+        """Recupera artículos y anexos por aspecto del router mediante búsqueda BM25."""
         matched_bm25_topics = self._extract_dynamic_aspect_bm25_queries(aspectos_a_resolver)[:8]
-        cls_bm25_terms = (
-            "clasificacion categorias niveles grupos establecimientos"
-            if (is_remuneration_query and fetch_tables)
-            else None
-        )
-        if not (matched_bm25_topics or cls_bm25_terms) or getattr(self, "qdrant", None) is None:
+        if not matched_bm25_topics or getattr(self, "qdrant", None) is None:
             return []
 
         bm25_calls = [
@@ -839,28 +850,12 @@ class AiHorecaVectorStore:
             )
             for t_terms in matched_bm25_topics
         ]
-        if cls_bm25_terms:
-            bm25_calls.append(
-                lambda: self.sparse_topic_search(
-                    cls_bm25_terms,
-                    capa_normativa="convenio_provincial",
-                    provincia=norm_p,
-                    tipo_contenido=None,
-                    subsector=agreement_subsector,
-                    top_k=4,
-                )
-            )
         bm25_results = self._run_calls(bm25_calls)
         topic_art_docs: list[RetrievedDocument] = []
-        topic_batches = bm25_results[:-1] if cls_bm25_terms else bm25_results
-        for batch in topic_batches:
+        for batch in bm25_results:
             topic_art_docs.extend(
                 d for d in batch if d.tipo_contenido in ("articulo", "anexo_o_disposicion")
             )
-        if cls_bm25_terms:
-            for cls_doc in bm25_results[-1]:
-                if tc.is_classification_level_table(cls_doc, include_seniority_tables):
-                    topic_art_docs.append(cls_doc)
         return topic_art_docs
 
     def _rank_and_balance_territory_tables(
@@ -993,11 +988,12 @@ class AiHorecaVectorStore:
 
         def _spec(
             name: str,
-            tipo: str,
+            tipo: Optional[str],
             top_k: int,
             *,
             q: str = search_query,
             sp_vec: Any = s_vec,
+            table_kind: Optional[str | list[str]] = None,
         ) -> tuple[str, dict]:
             return (
                 name,
@@ -1007,6 +1003,7 @@ class AiHorecaVectorStore:
                     "provincia": norm_p,
                     "tipo_contenido": tipo,
                     "subsector": agreement_subsector,
+                    "table_kind": table_kind,
                     "top_k": top_k,
                     "dense_query_vec": d_vec,
                     "sparse_query_vec": sp_vec,
@@ -1018,10 +1015,12 @@ class AiHorecaVectorStore:
         if fetch_tables:
             query_specs.append(_spec("prov_tables", "tabla_salarial", max(top_k_per_layer * 6, 36)))
             if is_remuneration_query:
-                cls_sparse_vec = self._get_query_sparse_vec(
-                    f"anexo clasificacion categorias niveles grupos establecimientos {query}"
+                cls_kinds: str | list[str] = (
+                    ["classification", "seniority_classification"]
+                    if include_seniority_tables
+                    else "classification"
                 )
-                query_specs.append(_spec("prov_cls_tables", "tabla_salarial", 3, sp_vec=cls_sparse_vec))
+                query_specs.append(_spec("prov_cls_tables", None, 6, table_kind=cls_kinds))
         query_specs.append(_spec("prov_anexo", "anexo_o_disposicion", 4 if is_remuneration_query else 2, q=query))
 
         layer_results = self._run_query_specs(query_specs)
@@ -1029,9 +1028,6 @@ class AiHorecaVectorStore:
             norm_p=norm_p,
             agreement_subsector=agreement_subsector,
             aspectos_a_resolver=aspectos_a_resolver,
-            is_remuneration_query=is_remuneration_query,
-            fetch_tables=fetch_tables,
-            include_seniority_tables=include_seniority_tables,
         )
         raw_tables = self._deduplicate_docs(
             layer_results.get("prov_tables", []) + layer_results.get("prov_cls_tables", [])

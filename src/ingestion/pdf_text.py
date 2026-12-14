@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter
+import math
 import re
 from typing import Optional
+import unicodedata
 
 import pymupdf
 
@@ -42,7 +44,7 @@ _NON_SPANISH_COOFFICIAL_TOKENS: frozenset[str] = frozenset(
         "mantenua", "hirurtekoa", "hirurtekotan", "hirurtekoaren",
         "okupazioak", "lanpostuak", "taldea", "taldeak",
         "kategoria", "kategoriak", "korrelatiboa", "ostalaritzaren", "ostalaritzako",
-        "gipuzkoako", "ostatuen", "jatetxe", "sukalde", "sukaldaria", "laguntzailea",
+        "ostatuen", "jatetxe", "sukalde", "sukaldaria", "laguntzailea",
         "eltzezaina", "garbitzailea", "solairu", "egun", "eremu", "funtzionala",
         "antzinatasuna", "antzinatasunik", "gabeko", "gaueko", "lanaren",
         "guztira", "hil", "osoa", "partziala", "kontzeptua", "heriotza",
@@ -165,6 +167,77 @@ def _apply_text_markers(
             line_start = result.rfind("\n", 0, match_end.start())
             result = result[: line_start if line_start != -1 else 0]
     return result
+
+
+_MARGIN_STRUCTURAL_PROTECT_RE = re.compile(
+    r"(?i)^(?:#{1,4}\s*)?(?:art[íi]culo|artigo|article|art\.|cap[íi]tulo|cap[íi]tol|t[íi]tulo|anexo|annex|disposici[óo]n|tabla|t[áa]boa|taula|secci[óo]n)\b"
+)
+
+
+def normalize_pdf_margin_signature(line: str) -> str:
+    """Normaliza una línea candidata a cabecera/pie de página colapsando números y acentos."""
+    stripped = re.sub(r"\s+", " ", (line or "").strip())
+    if not stripped or (stripped.startswith("|") and stripped.endswith("|")):
+        return ""
+    if _MARGIN_STRUCTURAL_PROTECT_RE.match(stripped):
+        return ""
+    nfkd = unicodedata.normalize("NFKD", stripped.lower())
+    plain = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return re.sub(r"\d+", "#", plain).strip()
+
+
+def detect_repeated_pdf_margin_signatures(
+    pages_texts: list[str],
+    *,
+    margin_depth: int = 3,
+    min_pages: int = 4,
+    min_page_ratio: float = 0.30,
+) -> set[str]:
+    """Detecta estadísticamente cabeceras/pies repetidos en >= `min_page_ratio` páginas del PDF."""
+    if len(pages_texts) < min_pages:
+        return set()
+    doc_freq: Counter[str] = Counter()
+    for page_text in pages_texts:
+        non_empty = [ln.strip() for ln in (page_text or "").splitlines() if ln.strip()]
+        if not non_empty:
+            continue
+        candidates = non_empty[:margin_depth] + (
+            non_empty[-margin_depth:] if len(non_empty) > margin_depth else []
+        )
+        page_sigs = {
+            sig
+            for cand in candidates
+            if len(sig := normalize_pdf_margin_signature(cand)) >= 6
+        }
+        doc_freq.update(page_sigs)
+    threshold = max(2, math.ceil(len(pages_texts) * min_page_ratio))
+    return {sig for sig, cnt in doc_freq.items() if cnt >= threshold}
+
+
+def strip_repeated_pdf_margins(
+    page_text: str,
+    repeated_signatures: set[str],
+    *,
+    margin_depth: int = 3,
+) -> str:
+    """Elimina de márgenes superior/inferior de página las firmas estadísticas repetidas en el PDF."""
+    if not page_text or not repeated_signatures:
+        return page_text
+    lines = page_text.splitlines()
+    non_empty_indices = [idx for idx, ln in enumerate(lines) if ln.strip()]
+    if not non_empty_indices:
+        return page_text
+    margin_indices = set(non_empty_indices[:margin_depth]) | set(non_empty_indices[-margin_depth:])
+    kept = [
+        ln
+        for idx, ln in enumerate(lines)
+        if not (
+            idx in margin_indices
+            and (sig := normalize_pdf_margin_signature(ln)) in repeated_signatures
+            and sig
+        )
+    ]
+    return "\n".join(kept)
 
 
 def _format_plain_page_to_markdown(page_text: str) -> str:

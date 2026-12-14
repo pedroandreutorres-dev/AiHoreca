@@ -2833,6 +2833,178 @@ class TestAuditRemediation(unittest.TestCase):
             span = (matched[0].end_lineno or matched[0].lineno) - matched[0].lineno + 1
             self.assertLess(span, 150, msg=f"{file_rel}:{fn_name} sigue teniendo {span} líneas")
 
+    def test_ola4_structural_table_kind_classification(self) -> None:
+        """Verifica Ola 4: clasificación estructural `table_kind` sin catálogos cerrados de pluses u oficios."""
+        from src.retrieval import table_classifier as tc
+        from src.retrieval.schemas import RetrievedDocument
+
+        salary_doc = RetrievedDocument(
+            chunk_id="ola4-sal",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="demo",
+            titulo_o_capitulo="ANEXO II — 2026",
+            articulo="Grupo I - Salario base mensual",
+            tipo_contenido="tabla_salarial",
+            text=(
+                "| Categoría | Salario base mes | Anual |\n|---|---|---|\n"
+                "| Grupo I | 1.650,20 € | 23.102,80 € |\n"
+                "| Grupo II | 1.490,10 € | 20.861,40 € |"
+            ),
+            score=0.9,
+        )
+        aux_doc = RetrievedDocument(
+            chunk_id="ola4-aux",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="demo",
+            titulo_o_capitulo="ANEXO III — Tablas 2026",
+            articulo="Anexo de dietas y desplazamiento",
+            tipo_contenido="tabla_salarial",
+            text=(
+                "| Concepto | Importe |\n|---|---|\n"
+                "| Media dieta | 18,45 € |\n"
+                "| Locomoción por km | 0,26 € |\n"
+                "| Desgaste de equipo | 24,10 € |"
+            ),
+            score=0.8,
+        )
+        cls_doc = RetrievedDocument(
+            chunk_id="ola4-cls",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="demo",
+            titulo_o_capitulo="ANEXO I — Clasificación",
+            articulo="Niveles retributivos de hoteles",
+            tipo_contenido="tabla_salarial",
+            text="| Puesto | Nivel |\n|---|---|\n| Nivel I | 1 |\n| Nivel II | 2 |",
+            score=0.8,
+        )
+        sen_doc = RetrievedDocument(
+            chunk_id="ola4-sen",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="demo",
+            titulo_o_capitulo="ANEXO IV — Antigüedad",
+            articulo="Escala de antigüedad consolidada",
+            tipo_contenido="tabla_salarial",
+            text="| Tramo | Años |\n|---|---|\n| 1 | 3 |",
+            score=0.7,
+        )
+
+        self.assertEqual(tc.classify_table_kind(salary_doc), "salary_matrix")
+        self.assertEqual(tc.classify_table_kind(aux_doc), "auxiliary_concepts")
+        self.assertEqual(tc.classify_table_kind(cls_doc), "classification")
+        self.assertEqual(tc.classify_table_kind(sen_doc), "seniority_classification")
+        self.assertTrue(tc.is_auxiliary_concepts_table(aux_doc))
+        self.assertFalse(tc.is_auxiliary_concepts_table(salary_doc))
+        self.assertTrue(tc.is_classification_level_table(cls_doc, include_seniority_tables=False))
+        self.assertFalse(tc.is_classification_level_table(sen_doc, include_seniority_tables=False))
+        self.assertTrue(tc.is_classification_level_table(sen_doc, include_seniority_tables=True))
+
+    def test_ola4_phonological_iberian_cognate_matcher_without_static_catalog(self) -> None:
+        """Verifica Ola 4: eliminación de `COOFFICIAL_STEM_EQUIVALENTS` y emparejamiento fonológico ES/CA/GL."""
+        from src.retrieval import table_classifier as tc
+
+        self.assertFalse(hasattr(tc, "COOFFICIAL_STEM_EQUIVALENTS"))
+        self.assertFalse(hasattr(tc, "stem_variants"))
+
+        positives = (
+            ("Cociñeiro/a de primeira", ["cociner"]),
+            ("Cuiner/a cap de partida", ["cociner"]),
+            ("Camareiro/a de piso", ["camarer", "pis"]),
+            ("Cambrers/es i dependents/es", ["camarer"]),
+            ("Axudante de cociña", ["ayudant", "cocin"]),
+            ("Ajudant de cambrer/a", ["ayudant", "camarer"]),
+            ("Conserxe nocturno", ["conserj"]),
+            ("Conserge de nit", ["conserj"]),
+            ("Xefe de sala", ["jef", "sal"]),
+            ("Oficial de mantemento", ["mantenimient"]),
+            ("Encarregat de neteja", ["encargad"]),
+            ("Governanta de pisos", ["gobernant"]),
+            ("Auxiliar administratiu", ["administrativ"]),
+        )
+        for surface, stems in positives:
+            self.assertTrue(
+                tc.line_matches_all_stems(surface, stems),
+                msg=f"Fallo cognado positivo: {surface!r} vs {stems}",
+            )
+
+        negatives = (
+            ("Camareiro de barra", ["cociner"]),
+            ("Conserxe de recepción", ["cociner"]),
+            ("Cajero de comedor", ["camarer"]),
+            ("Conductor de reparto", ["cociner"]),
+            ("Jefe Cocina", ["cociner"]),
+        )
+        for surface, stems in negatives:
+            self.assertFalse(
+                tc.line_matches_all_stems(surface, stems),
+                msg=f"Falso positivo cognado: {surface!r} vs {stems}",
+            )
+
+    def test_ola4_statistical_pdf_margin_cleaner(self) -> None:
+        """Verifica Ola 4: detección estadística de márgenes repetidos (>=30%) sin dañar artículos ni tablas."""
+        from src.ingestion.pdf_text import (
+            detect_repeated_pdf_margin_signatures,
+            strip_repeated_pdf_margins,
+        )
+
+        pages = [
+            "DIARIO OFICIAL IMAGINARIO · NÚM. 14\nArtículo 1. Objeto.\nContenido del artículo uno.\nPágina 1 de 5",
+            "DIARIO OFICIAL IMAGINARIO · NÚM. 14\nCapítulo II. Jornada.\nContenido de jornada anual.\nPágina 2 de 5",
+            "DIARIO OFICIAL IMAGINARIO · NÚM. 14\n| Categoría | Salario |\nContenido salarial.\nPágina 3 de 5",
+            "DIARIO OFICIAL IMAGINARIO · NÚM. 14\nArtículo 4. Vacaciones.\nTreinta días naturales.\nPágina 4 de 5",
+            "DIARIO OFICIAL IMAGINARIO · NÚM. 14\nDisposición Final Primera.\nVigencia.\nPágina 5 de 5",
+        ]
+        sigs = detect_repeated_pdf_margin_signatures(pages)
+        self.assertTrue(sigs)
+        cleaned_p1 = strip_repeated_pdf_margins(pages[0], sigs)
+        cleaned_p3 = strip_repeated_pdf_margins(pages[2], sigs)
+        self.assertNotIn("DIARIO OFICIAL IMAGINARIO", cleaned_p1)
+        self.assertNotIn("Página 1 de 5", cleaned_p1)
+        self.assertIn("Artículo 1. Objeto.", cleaned_p1)
+        self.assertIn("| Categoría | Salario |", cleaned_p3)
+
+    def test_ola4_ingestion_hygiene_and_modular_lengths(self) -> None:
+        """Verifica Ola 4: sin PowerShell en ingesta, sin siglas en `text_cleaning` y funciones modularizadas < 150 L."""
+        import ast
+
+        ingestion_text = "\n".join(
+            p.read_text(encoding="utf-8") for p in Path("src/ingestion").rglob("*.py")
+        )
+        self.assertNotIn("powershell", ingestion_text.lower())
+        self.assertNotIn("windows.media.ocr", ingestion_text.lower())
+
+        tc_clean_text = Path("src/domain/text_cleaning.py").read_text(encoding="utf-8").lower()
+        for forbidden in ("boc.cantabria", "bocm", "bopz", "boppo", "bops", "bopv", "bopso", "bome", "bocce", "tcpdf", "rapidocr"):
+            self.assertNotIn(forbidden, tc_clean_text, msg=f"Patrón específico residual en text_cleaning: {forbidden}")
+
+        chunker_text = Path("src/retrieval/chunker.py").read_text(encoding="utf-8")
+        self.assertNotIn("base_2023", chunker_text)
+
+        vs_text = Path("src/retrieval/vector_store.py").read_text(encoding="utf-8")
+        self.assertNotIn("cls_bm25_terms", vs_text)
+
+        modular_targets = [
+            Path("src/retrieval/chunker.py"),
+            Path("src/ingestion/pdf_ocr.py"),
+            Path("src/ingestion/pdf_table_normalizer.py"),
+            Path("src/ingestion/pdf_table_grid.py"),
+            Path("src/ingestion/pdf_table_stream.py"),
+        ]
+        for py_path in modular_targets:
+            self.assertTrue(py_path.exists(), msg=str(py_path))
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef):
+                    span = (node.end_lineno or node.lineno) - node.lineno + 1
+                    self.assertLess(span, 150, msg=f"{py_path}:{node.name} tiene {span} líneas")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from difflib import SequenceMatcher
 import re
+from statistics import median
 from typing import Optional
+import unicodedata
 
-from src.retrieval.schemas import RetrievedDocument
+from src.retrieval.schemas import LegalChunk, RetrievedDocument, TableKind
 
 SPANISH_MONTHS: dict[str, int] = {
     "ene": 1, "enero": 1, "xaneiro": 1,
@@ -22,31 +25,6 @@ SPANISH_MONTHS: dict[str, int] = {
     "oct": 10, "octubre": 10, "outubro": 10,
     "nov": 11, "noviembre": 11, "novembro": 11,
     "dic": 12, "diciembre": 12, "decembro": 12,
-}
-
-COOFFICIAL_STEM_EQUIVALENTS: dict[str, tuple[str, ...]] = {
-    "cociner": ("cociner", "cociñeir", "cuiner"),
-    "cociñeir": ("cociñeir", "cociner", "cuiner"),
-    "cuiner": ("cuiner", "cociner", "cociñeir"),
-    "cocin": ("cocin", "cociñ", "cuin"),
-    "cociñ": ("cociñ", "cocin", "cuin"),
-    "camarer": ("camarer", "camareir", "cambrer"),
-    "camareir": ("camareir", "camarer", "cambrer"),
-    "cambrer": ("cambrer", "camarer", "camareir"),
-    "ayudant": ("ayudant", "axudant", "ajudant"),
-    "axudant": ("axudant", "ayudant", "ajudant"),
-    "ajudant": ("ajudant", "ayudant", "axudant"),
-    "jef": ("jef", "xef"),
-    "xef": ("xef", "jef"),
-    "conserj": ("conserj", "conserx", "conserg"),
-    "conserx": ("conserx", "conserj", "conserg"),
-    "reposter": ("reposter", "reposteir"),
-    "reposteir": ("reposteir", "reposter"),
-    "limpiez": ("limpiez", "limpez", "netej"),
-    "limpez": ("limpez", "limpiez", "netej"),
-    "mantenimient": ("mantenimient", "mantement", "manteniment"),
-    "mantement": ("mantement", "mantenimient", "manteniment"),
-    "encargad": ("encargad", "encarregat"),
 }
 
 _SUBORDINATE_ROLE_RE = re.compile(
@@ -287,114 +265,169 @@ def extract_chunk_date_span(doc: RetrievedDocument) -> Optional[tuple[date, date
     return None
 
 
-def is_monetary_table(doc: RetrievedDocument) -> bool:
-    """Determina si un fragmento contiene importes salariales/económicos (con '€'/'euros' o >=4 importes decimales XX,XX)."""
-    if "€" in doc.text or "euros" in doc.text.lower():
-        return True
+_DECIMAL_AMOUNT_RE = re.compile(r"\b(?:\d{1,3}(?:\.\s?\d{3})+|\d+),\d{2}\b")
+
+
+def _parse_table_floats(text: str) -> list[float]:
+    """Extrae importes decimales españoles descartando duraciones horarias (`XX,XX h`)."""
     text_no_hours = re.sub(
         r"\b\d{1,2},\d{2}\s*h(?:oras?|rs?)?(?=\b|\.)",
         "",
-        doc.text,
+        text,
         flags=re.IGNORECASE,
     )
-    return len(re.findall(r"\b(?:\d{1,3}(?:\.\s?\d{3})+|\d+),\d{2}\b", text_no_hours)) >= 4
+    values: list[float] = []
+    for raw in _DECIMAL_AMOUNT_RE.findall(text_no_hours):
+        try:
+            values.append(float(raw.replace(" ", "").replace(".", "").replace(",", ".")))
+        except ValueError:
+            continue
+    return values
 
 
-def is_auxiliary_concepts_table(doc: RetrievedDocument) -> bool:
-    """Identifica sub-tablas secundarias de pluses/conceptos retributivos o horas extras (sin escala de salario base)."""
-    if doc.tipo_contenido != "tabla_salarial":
-        return False
-    body_text = doc.text.split("\n\n", 1)[-1]
-    body_head = body_text[:260]
-    table_head_lines = "\n".join(
-        ln for ln in body_text.splitlines() if ln.strip().startswith("|")
-    )[:600]
-    if re.search(
-        r"(?i)\b(?:salarios?|sueldos?)\s+base\b|\|\s*(?:total\s+mensual|total\s+anual|salarios?\s+mensuales?)\s*\|",
-        f"{doc.articulo} {table_head_lines}",
-    ) or re.search(
-        r"(?i)(?:^|\n)\s*(?:#{1,4}\s*)?(?:[A-Z]\.\d+\s+)?(?:tabla\s+de\s+salarios?|taules?\s+salarials?)\b",
-        body_text,
-    ):
-        return False
-    surface = f"{doc.titulo_o_capitulo} {doc.articulo} {body_head}"
-    if re.search(
-        r"(?i)\b(?:otros\s+conceptos|otros\s+complementos|outros\s+conceptos|conceptos?\s+econ[óo]micos?(?:\s+(?:no\s+incluidos|adicionales))?|conceptos\s+no\s+salariales|complementos\s+salariales\s+y\s+extrasalariales|pluses\s+salariales\s+y\s+extrasalariales|plus\s+(?:de\s+)?(?:distancia(?:\s+y\s+transporte)?|transporte|desplazamiento|quebranto|peligrosidad|toxicidad|penosidad|turnicidad|asistencia|puntualidad)|plus\s+(?:nocturnitat|festes\s+no\s+recuperables|transport)|serveis\s+extraordinaris|roba\s+de\s+treball|allotjament|tabla\s+de\s+pluses|complemento\s+personal|antiguo\s+nivel|ajuste\s+de\s+niveles|pluses\s+y\s+complementos|horas?\s+extras?\b|tabla\s+(?:de\s+)?nocturnidad|valor\s+del?\s+trienio|valor\s+d[íi]a\s+festivo|servi[cz]i?os?\s+extras?(?:ordinarios)?|d[íi]as?\s+24\s+y\s+31\s+de\s+diciembre|ropa\s+de\s+trabajo|[úu]tiles\s+y\s+herramientas|bolsa\s+de\s+vacaciones|vestuario|manutenci[óo]n?|seguro\s+colectivo|matrimonio|natalidad|nacimiento|nupcialidad|defunci[óo]n|jubilaci[óo]n|invalidez|indemnizaci[óo]n(?:es)?|ayuda\s+(?:escolar|familiar|social)|dietas?|kilometraje|quebranto\s+de\s+moneda|premio\s+de\s+vinculaci[óo]n)\b",
-        surface,
-    ):
-        return True
-    if re.match(r"(?i)^(?:art[íi]culo|article)\s+\d+", doc.articulo.strip()):
-        has_base_scale = bool(
-            re.search(
-                r"(?i)\b(?:(?:salarios?|sueldos?)\s+base|grupo\s+(?:[ivx]+|[1-6])|nivell?(?:es|s)?\b|categor[íi]as?\s+profesionales?|cociner[oa]?s?|cuiner[oa]?s?|camarer[oa]?s?|cambrer[oa]?s?|recepcionist[as]?)\b",
-                f"{doc.articulo} {body_text}",
-            )
-        )
-        if not has_base_scale:
-            return True
-    return False
-
-
-def is_classification_level_table(
-    doc: RetrievedDocument,
-    include_seniority_tables: bool = False,
-) -> bool:
-    """Identifica tablas o anexos de encuadramiento/niveles y categorías sin importes monetarios."""
-    if doc.capa_normativa != "convenio_provincial":
-        return False
-    if is_monetary_table(doc):
-        return False
+def _classify_classification_kind(doc: RetrievedDocument | LegalChunk) -> Optional[TableKind]:
+    """Clasifica fragmentos provinciales no monetarios de niveles, categorías o tablas de antigüedad."""
+    if doc.capa_normativa != "convenio_provincial" or is_monetary_table(doc):
+        return None
     surface = f"{doc.titulo_o_capitulo} {doc.articulo}"
-    if not include_seniority_tables and any(
-        k in surface.lower() for k in ("antigüedad", "antiguedad", "antiguitat")
-    ):
-        return False
     if re.search(r"(?i)\b(?:per[íi]odos?\s+de\s+prueba|per[íi]odes?\s+de\s+prova)\b", surface):
-        return False
+        return None
+    body_text = doc.text.split("\n\n", 1)[-1]
+    body_head = body_text[:350]
+    is_cls = False
     if doc.tipo_contenido == "tabla_salarial":
-        return bool(
+        is_cls = bool(
             re.search(
                 r"(?i)\b(?:anexo|annex|nivell?s?|categor[íi]a|categories|clasificaci[óo]n|classificaci[óo]|grupos?\s+profesionales|grups?\s+professionals|personal\s+de|establecimientos|establiments)\b",
                 surface,
             )
         )
-    if doc.tipo_contenido == "articulo":
-        return bool(
+    elif doc.tipo_contenido == "articulo":
+        is_cls = bool(
             re.search(
                 r"(?i)\b(?:(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo])\s+(?:d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|del\s+personal)|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?))\b",
                 doc.articulo,
             )
         ) and bool(
             re.search(
-                r"(?i)\b(?:estrellas?|estrelles|tenedores?|forquilles|categor[íi]a\s+[a-d]|clase\s+[a-d]|tipo\s+[a-d]|grupo\s+[a-d]|nivell?\s+(?:[1-6]|[ivx]+)|camarer|cambrer|cociner|cuiner|secci[óo]n\s+(?:primera|segunda|[1-4][ªº]?)|hoteles?\s+de\s+[1-5])\b",
+                r"(?i)\b(?:estrellas?|estrelles|tenedores?|forquilles|categor[íi]a\s+[a-d]|clase\s+[a-d]|tipo\s+[a-d]|grupo\s+[a-d]|nivell?\s+(?:[1-6]|[ivx]+)|secci[óo]n\s+(?:primera|segunda|[1-4][ªº]?)|hoteles?\s+de\s+[1-5]|[1-5]\s*\*)\b",
                 doc.text,
             )
         )
-    if doc.tipo_contenido == "anexo_o_disposicion":
-        body_text = doc.text.split("\n\n", 1)[-1]
-        body_head = body_text[:350]
+    elif doc.tipo_contenido == "anexo_o_disposicion":
         has_cls_items = "|" in body_text or bool(
             re.search(
-                r"(?i)\b(?:cociner|cuiner|camarer|cambrer|recepcionist|ayudante|ajudant|gobernant|estrellas?|estrelles|tenedores?|forquilles|llaves?|claus|campings?|c[àa]mpings?|hostales?|hostals?|pensiones?|pensions?|casas\s+rurales|cases\s+rurals|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivell?\s+(?:[ivx]+|[1-6])|calificaci[óo]n\s+(?:primera|segunda|tercera|cuarta|quinta|especial))\b",
+                r"(?i)\b(?:estrellas?|estrelles|tenedores?|forquilles|llaves?|claus|campings?|c[àa]mpings?|hostales?|hostals?|pensiones?|pensions?|casas\s+rurales|cases\s+rurals|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivell?\s+(?:[ivx]+|[1-6])|calificaci[óo]n\s+(?:primera|segunda|tercera|cuarta|quinta|especial)|[áa]rea\s+funcional\s+(?:[1-6]|primera|segunda|tercera|cuarta|quinta|sexta))\b",
                 body_text,
             )
         )
-        if not has_cls_items:
-            return False
-        return bool(
-            re.search(
-                r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo]|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|de\s+(?:las\s+)?empresas)|clasificaci[óo]n\s+del\s+personal\s+por\s+escalas|tablas?\s+de\s+clasificaci[óo]n\s+del\s+personal(?:\s+a\s+efectos\s+retributivos)?|relaci[óo]n\s+de\s+categor[íi]as|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
-                f"{surface} {body_head}",
-            )
-            or (
-                ("anexo" in doc.titulo_o_capitulo.lower() or "annex" in doc.titulo_o_capitulo.lower())
-                and re.search(
-                    r"(?i)\b(?:GRUPO\s+(?:[IVX]+|PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|S[ÉE]PTIMO|OCTAVO|[A-C]\b)|NIVELL?\s+(?:[IVX]+|[1-6]\.?[º°]?)|CATEGOR[ÍI]A\s+[A-D]\b|CLASIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA)|CALIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA|ESPECIAL))\b",
-                    body_head,
+        if has_cls_items:
+            is_cls = bool(
+                re.search(
+                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo]|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|de\s+(?:las\s+)?empresas)|clasificaci[óo]n\s+del\s+personal\s+por\s+escalas|tablas?\s+de\s+clasificaci[óo]n\s+del\s+personal|relaci[óo]n\s+de\s+categor[íi]as|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
+                    f"{surface} {body_head}",
+                )
+                or (
+                    ("anexo" in doc.titulo_o_capitulo.lower() or "annex" in doc.titulo_o_capitulo.lower())
+                    and re.search(
+                        r"(?i)\b(?:GRUPO\s+(?:[IVX]+|PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|S[ÉE]PTIMO|OCTAVO|[A-C]\b)|NIVELL?\s+(?:[IVX]+|[1-6]\.?[º°]?)|CATEGOR[ÍI]A\s+[A-D]\b|CLASIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA)|CALIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA|ESPECIAL))\b",
+                        body_head,
+                    )
                 )
             )
+    if not is_cls:
+        return None
+    is_sen = any(k in surface.lower() for k in ("antigüedad", "antiguedad", "antiguitat"))
+    return "seniority_classification" if is_sen else "classification"
+
+
+def _classify_monetary_table_kind(doc: RetrievedDocument | LegalChunk) -> TableKind:
+    """Distingue estructuralmente entre matriz salarial base y tabla de conceptos accesorios."""
+    body_text = doc.text.split("\n\n", 1)[-1]
+    surface = f"{doc.titulo_o_capitulo} {doc.articulo}"
+    pipe_lines = [ln.strip() for ln in body_text.splitlines() if ln.strip().startswith("|")]
+    table_head_lines = "\n".join(pipe_lines[:3])[:600]
+    subheadings = "\n".join(ln.strip() for ln in body_text.splitlines() if ln.strip().startswith("#"))
+
+    if re.search(
+        r"(?i)\b(?:salarios?|sueldos?|sou)\s+(?:base|mensuales?|anuales?|hora|diarios?)\b|\|\s*(?:total\s+mensual|total\s+anual|salarios?\s+mensuales?)\s*\|",
+        f"{doc.articulo}\n{subheadings}\n{table_head_lines}",
+    ) or re.search(
+        r"(?i)(?:^|\n)\s*(?:#{1,4}\s*)?(?:[A-Z]\.\d+\s+)?(?:tablas?\s+de\s+salarios?|taules?\s+salarials?|t[áa]boas?\s+salaria(?:is|les)|salarios?\s+(?:mes|hora))\b",
+        f"{doc.articulo}\n{body_text}",
+    ):
+        if not re.search(
+            r"(?i)\b(?:tabla\s+de\s+pluses|cuant[íi]a\s+de\s+los\s+pluses|horas?\s+extras?(?:ordinarias)?|nocturnidad(?:e)?|nocturnitat|otros\s+(?:conceptos|complementos)|complementos\s+salariales\s+y\s+extrasalariales)\b",
+            doc.articulo,
+        ):
+            return "salary_matrix"
+
+    if re.search(
+        r"(?i)\b(?:otros\s+(?:conceptos|complementos)|outros\s+conceptos|conceptos?\s+(?:econ[óo]micos?|no\s+salariales|retributivos|extrasalariales)|complementos?(?:\s+(?:salariales|extrasalariales|personales?))?|pluses?\b|plus\b|horas?\s+extras?(?:ordinarias)?|servi[cz]i?os?\s+extra(?:s|ordinarios)?|serveis\s+extraordinaris|antiguo\s+nivel|ajuste\s+de\s+niveles|trienios?|antig[üu]edad|antiguitat|nocturnidad(?:e)?|nocturnitat|indemnizaci[óo]n(?:es)?)\b",
+        doc.articulo,
+    ):
+        return "auxiliary_concepts"
+
+    has_occupational_scale = bool(
+        re.search(
+            r"(?i)\b(?:(?:salarios?|sueldos?)\s+base|grupo\s+(?:profesional\s+)?(?:[ivx]+|[1-6])|nivell?(?:es|s)?\s*(?:[ivx]+|[1-9]|salarial|retributiv)|categor[íi]as?\s+profesionales?)\b",
+            f"{doc.articulo}\n{table_head_lines}",
         )
-    return False
+    )
+    if re.match(r"(?i)^(?:art[íi]culo|artigo|article|art\.)\s*\d+", doc.articulo.strip()) and not has_occupational_scale:
+        return "auxiliary_concepts"
+
+    pipe_floats = [v for v in _parse_table_floats("\n".join(pipe_lines)) if v > 0]
+    if pipe_floats:
+        med_val = median(pipe_floats)
+        in_base_band = sum(1 for v in pipe_floats if (340.0 <= v <= 6500.0) or (9000.0 <= v <= 85000.0))
+        if med_val < 330.0 and (in_base_band / len(pipe_floats)) < 0.30:
+            if not re.search(
+                r"(?i)\b(?:salarios?\s+diarios?|euros?\s*/\s*d[íi]a|\|\s*d[íi]a\s*\|)\b",
+                f"{surface}\n{table_head_lines}",
+            ):
+                return "auxiliary_concepts"
+        data_rows = [ln for ln in pipe_lines[2:] if not re.match(r"^\|[\s:\-|]+\|$", ln)]
+        if len(data_rows) <= 4 and all(v >= 6500.0 or v < 330.0 for v in pipe_floats):
+            return "auxiliary_concepts"
+
+    return "salary_matrix"
+
+
+def classify_table_kind(doc: RetrievedDocument | LegalChunk) -> Optional[TableKind]:
+    """Determina el `table_kind` estructural de un chunk o documento recuperado."""
+    cls_kind = _classify_classification_kind(doc)
+    if cls_kind is not None:
+        return cls_kind
+    if doc.tipo_contenido != "tabla_salarial":
+        return None
+    if not is_monetary_table(doc):
+        return "other_table"
+    return _classify_monetary_table_kind(doc)
+
+
+def is_monetary_table(doc: RetrievedDocument | LegalChunk) -> bool:
+    """Determina si un fragmento contiene importes salariales/económicos (con '€'/'euros' o >=4 importes decimales XX,XX)."""
+    if "€" in doc.text or "euros" in doc.text.lower():
+        return True
+    return len(_parse_table_floats(doc.text)) >= 4
+
+
+def is_auxiliary_concepts_table(doc: RetrievedDocument | LegalChunk) -> bool:
+    """Identifica sub-tablas secundarias de pluses/conceptos retributivos o horas extras (sin escala de salario base)."""
+    tk = getattr(doc, "table_kind", None) or classify_table_kind(doc)
+    return tk == "auxiliary_concepts"
+
+
+def is_classification_level_table(
+    doc: RetrievedDocument | LegalChunk,
+    include_seniority_tables: bool = False,
+) -> bool:
+    """Identifica tablas o anexos de encuadramiento/niveles y categorías sin importes monetarios."""
+    tk = getattr(doc, "table_kind", None) or classify_table_kind(doc)
+    if include_seniority_tables:
+        return tk in ("classification", "seniority_classification")
+    return tk == "classification"
 
 
 def select_preferred_monetary_tables(
@@ -522,7 +555,19 @@ def select_preferred_monetary_tables(
     base_docs = [d for d in docs if not is_auxiliary_concepts_table(d)]
     aux_docs = [d for d in docs if is_auxiliary_concepts_table(d)]
     if base_docs and aux_docs:
-        return _select_group(base_docs) | _select_group(aux_docs)
+        base_sel = _select_group(base_docs)
+        if not explicit_years and base_sel:
+            max_base_yr = max(
+                (extract_chunk_year(d) for d in base_docs if d.chunk_id in base_sel),
+                default=today.year,
+            )
+            max_allowed_aux_yr = max(today.year, max_base_yr)
+            aux_docs = [
+                d
+                for d in aux_docs
+                if extract_chunk_year(d) == 0 or extract_chunk_year(d) <= max_allowed_aux_yr
+            ]
+        return base_sel | (_select_group(aux_docs) if aux_docs else set())
     return _select_group(docs)
 
 
@@ -613,12 +658,54 @@ def needs_table_retrieval(
     )
 
 
-def stem_variants(stem: str) -> tuple[str, ...]:
-    """Devuelve variantes morfológicas equivalentes en lenguas cooficiales para una raíz léxica."""
-    for pref, variants in COOFFICIAL_STEM_EQUIVALENTS.items():
-        if stem.startswith(pref):
-            return variants
-    return (stem,)
+def _fold_iberian(word: str) -> str:
+    """Normaliza fonología ibero-romance (ES/CA/GL) antes de eliminar desinencias vocálicas."""
+    s = word.lower().replace("ç", "z").replace("ñ", "n")
+    s = unicodedata.normalize("NFKD", s)
+    w = "".join(c for c in s if not unicodedata.combining(c))
+    w = re.sub(r"n[yh]", "n", w)
+    w = w.replace("v", "b")
+    w = re.sub(r"^(?:x|j)", "j", w)
+    w = re.sub(r"(?<=[aeiou])(?:y|x|j|g(?=[ei]))", "j", w)
+    w = re.sub(r"(?<=[rn])(?:j|x|g(?=[ei]))", "j", w)
+    if len(w) >= 5:
+        w = re.sub(r"(?:es|os|as|o|a|e|s)$", "", w)
+    w = w.replace("mbr", "mar").replace("rr", "r").replace("ll", "l")
+    w = re.sub(r"ie|ei", "e", w)
+    w = re.sub(r"iu$", "ib", w)
+    w = re.sub(r"t$", "d", w)
+    return w
+
+
+def _consonant_skeleton(folded: str) -> str:
+    """Extrae el esqueleto consonántico de una raíz fonéticamente plegada."""
+    return re.sub(r"[aeiou]+", "", folded)
+
+
+def token_matches_iberian_stem(surface_token: str, stem: str) -> bool:
+    """Determina coincidencia cognada ES/CA/GL entre un token de texto y una raíz sin diccionarios."""
+    low_tok = surface_token.lower()
+    low_stem = stem.lower()
+    if low_tok.startswith(low_stem):
+        return True
+    ft, fs = _fold_iberian(low_tok), _fold_iberian(low_stem)
+    if not ft or not fs:
+        return False
+    if ft.startswith(fs) and (len(ft) - len(fs)) <= 3:
+        return True
+    kt, ks = _consonant_skeleton(ft), _consonant_skeleton(fs)
+    if len(ks) >= 3 and kt == ks and abs(len(ft) - len(fs)) <= 3:
+        return True
+    return (
+        len(ft) >= 5
+        and len(fs) >= 5
+        and ft[0] == fs[0]
+        and len(kt) >= 2
+        and len(ks) >= 2
+        and kt[-2:] == ks[-2:]
+        and abs(len(kt) - len(ks)) <= 1
+        and SequenceMatcher(None, ft, fs).ratio() >= 0.74
+    )
 
 
 def build_role_stems(role_context: Optional[str]) -> list[str]:
@@ -633,9 +720,11 @@ def build_role_stems(role_context: Optional[str]) -> list[str]:
 
 
 def line_matches_all_stems(surface: str, role_stems: list[str]) -> bool:
-    """Comprueba si cada raíz léxica (o su equivalente cooficial) aparece en la cadena."""
+    """Comprueba si cada raíz léxica aparece literal o como cognado ibero-romance en la cadena."""
+    low_surface = surface.lower()
+    tokens = re.findall(r"[a-záéíóúàèìòùüñç]{3,}", low_surface)
     return all(
-        any(var in surface for var in stem_variants(stem))
+        (stem in low_surface) or any(token_matches_iberian_stem(tok, stem) for tok in tokens)
         for stem in role_stems
     )
 

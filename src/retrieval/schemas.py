@@ -18,6 +18,14 @@ ContentType = Literal[
     "anexo_o_disposicion",
 ]
 
+TableKind = Literal[
+    "salary_matrix",
+    "auxiliary_concepts",
+    "classification",
+    "seniority_classification",
+    "other_table",
+]
+
 
 class LegalChunk(BaseModel):
     """Representa un fragmento jurídico autocontenido listo para indexación híbrida en Qdrant."""
@@ -53,6 +61,10 @@ class LegalChunk(BaseModel):
     tipo_contenido: ContentType = Field(
         description="Clasificación estructural del contenido ('articulo', 'tabla_salarial', 'anexo_o_disposicion')."
     )
+    table_kind: Optional[TableKind] = Field(
+        default=None,
+        description="Clasificación estructural de tabla o anexo de encuadramiento.",
+    )
     chunk_index: int = Field(
         description="Índice correlativo del fragmento dentro del documento."
     )
@@ -77,6 +89,10 @@ class RetrievedDocument(BaseModel):
     titulo_o_capitulo: str
     articulo: str
     tipo_contenido: ContentType
+    table_kind: Optional[TableKind] = Field(
+        default=None,
+        description="Clasificación estructural de tabla o anexo de encuadramiento.",
+    )
     source_file: str
     text: str
     matched_territorio: Optional[str] = Field(
