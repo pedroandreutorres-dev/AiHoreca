@@ -170,17 +170,36 @@ def _format_session_label(summary: Optional[SessionSummary], session_id: str) ->
     return f"Consulta laboral ({turns_lbl})"
 
 
+def _extract_plan_fields(update: dict[str, Any]) -> tuple[str, str, Optional[str], list[str]]:
+    """Extrae `(route_decision, intent, territorio_label, territorios)` desde `update['plan']`."""
+    plan = update.get("plan")
+    if plan is None:
+        return "", "OUT_OF_SCOPE", None, []
+    if isinstance(plan, dict):
+        return (
+            str(plan.get("route_decision") or ""),
+            str(plan.get("intent") or "OUT_OF_SCOPE"),
+            plan.get("territorio_label"),
+            list(plan.get("territorios") or []),
+        )
+    return (
+        str(getattr(plan, "route_decision", "") or ""),
+        str(getattr(plan, "intent", "OUT_OF_SCOPE") or "OUT_OF_SCOPE"),
+        getattr(plan, "territorio_label", None),
+        list(getattr(plan, "territorios", None) or []),
+    )
+
+
 def _format_stream_node_event(
     node_name: str,
     update: dict[str, Any],
     technical_mode: bool = False,
 ) -> tuple[str, str]:
-    """Traduce una actualización del motor a una descripción legible (natural por defecto, técnica si se activa auditoría)."""
+    """Traduce una actualización del motor de 5 nodos a una descripción legible para Streamlit."""
     if not technical_mode:
-        if node_name == "analyze_and_route":
-            route = update.get("route_decision", "")
-            terrs = update.get("territorios_normalizados") or []
-            terr_lbl = _short_territory_display(update.get("territorio_normalizado"), terrs)
+        if node_name == "route_turn":
+            route, _, terr_label, terrs = _extract_plan_fields(update)
+            terr_lbl = _short_territory_display(terr_label, terrs)
             if route == "block_out_of_scope":
                 return "Consulta fuera de ámbito laboral de hostelería", "- Verificando alcance de la consulta."
             if route == "ask_clarification":
@@ -189,32 +208,10 @@ def _format_stream_node_event(
                 f"Identificado ámbito aplicable ({terr_lbl}); consultando normativa...",
                 f"- Ámbito detectado: **{terr_lbl}**",
             )
-        if node_name == "retrieve_state_layers":
+        if node_name == "retrieve_context":
             return (
-                "Consultando VI ALEH y Estatuto de los Trabajadores...",
-                "- Revisando acuerdo estatal de hostelería y normativa laboral general.",
-            )
-        if node_name == "retrieve_territory":
-            timings = update.get("branch_timings") or []
-            terr_name = timings[-1][0].split(":", 1)[-1] if timings else "provincial"
-            return (
-                f"Consultando el convenio de {terr_name}...",
-                f"- Revisando artículos y tablas del convenio de **{terr_name}**.",
-            )
-        if node_name == "verify_retrieval":
-            if update.get("needs_retrieval_expansion"):
-                return (
-                    "Ampliando remisiones entre artículos y anexos...",
-                    "- Contrastando referencias cruzadas del convenio.",
-                )
-            return (
-                "Contrastando artículos y tablas salariales...",
-                "- Comprobando vigencia y jerarquía entre normas.",
-            )
-        if node_name == "expand_retrieval":
-            return (
-                "Completando artículos complementarios...",
-                "- Incorporando anexos y tablas relacionadas.",
+                "Normativa estatal y territorial contrastada...",
+                "- Revisando acuerdo estatal (VI ALEH), Estatuto y convenios aplicables.",
             )
         if node_name == "synthesize_response":
             return (
@@ -222,7 +219,9 @@ def _format_stream_node_event(
                 "- Estructurando explicación y fuentes citadas.",
             )
         if node_name == "audit_output":
-            if update.get("audit_needs_retry"):
+            audit = update.get("audit")
+            retry = bool(audit.get("retry_scheduled") if isinstance(audit, dict) else getattr(audit, "retry_scheduled", False))
+            if retry:
                 return (
                     "Verificando cifras y citas normativas...",
                     "- Recalculando importes y referencias para asegurar exactitud.",
@@ -231,56 +230,32 @@ def _format_stream_node_event(
                 "Revisión documental completada",
                 "- Citas y cifras contrastadas con los textos oficiales.",
             )
-        if node_name in ("block_out_of_scope", "ask_clarification"):
+        if node_name == "respond_direct":
             return (
                 "Preparando respuesta orientativa...",
                 "- Respuesta directa generada.",
             )
         return ("Procesando consulta...", "- Avanzando en el análisis normativo.")
 
-    if node_name == "analyze_and_route":
-        route = update.get("route_decision", "")
-        terrs = update.get("territorios_normalizados") or []
-        terr_lbl = _short_territory_display(update.get("territorio_normalizado"), terrs)
+    if node_name == "route_turn":
+        route, intent, terr_label, terrs = _extract_plan_fields(update)
+        terr_lbl = _short_territory_display(terr_label, terrs)
         if route == "block_out_of_scope":
-            return "Guardrail de entrada completado", f"- **Enrutamiento:** Bloqueo determinista (`{update.get('intent', 'OUT_OF_SCOPE')}`)"
+            return "Guardrail de entrada completado", f"- **Enrutamiento:** Bloqueo determinista (`{intent}`)"
         if route == "ask_clarification":
             return "Clarificación contextual requerida", "- **Gatekeeper HITL:** Faltan datos mínimos antes de recuperar tablas"
         return (
             "Enrutamiento completado; recuperando normativa en paralelo...",
-            f"- **Análisis y ruta (`analyze_and_route`):** `{update.get('intent', 'HOSPITALITY_CORE')}` | Territorios: `{terr_lbl}`",
+            f"- **Análisis y ruta (`route_turn`):** `{intent}` | Territorios: `{terr_lbl}`",
         )
-    if node_name == "retrieve_state_layers":
-        docs = update.get("branch_docs") or []
+    if node_name == "retrieve_context":
+        docs = update.get("docs") or []
+        tel = update.get("telemetry")
+        hop = int(tel.get("retrieval_hop", 0) if isinstance(tel, dict) else getattr(tel, "retrieval_hop", 0)) if tel else 0
+        hop_note = f" (con 2.º salto `hop={hop}`)" if hop > 0 else ""
         return (
-            "Capas estatales (ET + ALEH) recuperadas",
-            f"- **Rama estatal (`retrieve_state_layers`):** `{len(docs)}` candidatos (Estatuto + VI ALEH)",
-        )
-    if node_name == "retrieve_territory":
-        docs = update.get("branch_docs") or []
-        timings = update.get("branch_timings") or []
-        terr_name = timings[-1][0].split(":", 1)[-1] if timings else "provincial"
-        return (
-            f"Convenio de {terr_name} recuperado",
-            f"- **Rama territorial (`retrieve_territory:{terr_name}`):** `{len(docs)}` candidatos híbridos",
-        )
-    if node_name == "verify_retrieval":
-        docs = update.get("retrieved_docs") or []
-        if bool(update.get("needs_retrieval_expansion")):
-            refs = [f"{r.get('territorio')}:{r.get('ref_label')}" for r in (update.get("missing_cross_refs") or [])]
-            return (
-                "Remisiones internas detectadas; ejecutando 2.º salto...",
-                f"- **Verificación (`verify_retrieval`):** `{len(docs)}` fragmentos reranqueados; remisiones ausentes: `{', '.join(refs)}`",
-            )
-        return (
-            "Contexto verificado; redactando dictamen jurídico...",
-            f"- **Verificación (`verify_retrieval`):** `{len(docs)}` fragmentos reranqueados y validados",
-        )
-    if node_name == "expand_retrieval":
-        docs = update.get("retrieved_docs") or []
-        return (
-            "2.º salto completado; redactando dictamen jurídico...",
-            f"- **Expansión (`expand_retrieval`):** Contexto ampliado a `{len(docs)}` fragmentos (hop 1)",
+            "Contexto normativo recuperado y reranqueado",
+            f"- **Recuperación (`retrieve_context`):** `{len(docs)}` fragmentos finales reranqueados{hop_note}",
         )
     if node_name == "synthesize_response":
         return (
@@ -288,21 +263,23 @@ def _format_stream_node_event(
             "- **Síntesis jurídica (`synthesize_response`):** Redacción estructurada y citas generadas",
         )
     if node_name == "audit_output":
-        if update.get("audit_needs_retry"):
+        audit = update.get("audit")
+        retry = bool(audit.get("retry_scheduled") if isinstance(audit, dict) else getattr(audit, "retry_scheduled", False))
+        if retry:
             return (
                 "Auditoría solicitó corrección; reintentando síntesis...",
                 "- **Auditoría (`audit_output`):** Detectada cifra/cita revisable; autocorrección (reintento 1/1)",
             )
-        audit = update.get("audit_report") or {}
-        state_lbl = "PASSED" if audit.get("passed", True) else "CON AVISO"
+        passed = bool(audit.get("passed", True) if isinstance(audit, dict) else getattr(audit, "passed", True)) if audit else True
+        state_lbl = "PASSED" if passed else "CON AVISO"
         return (
             "Auditoría determinista completada",
             f"- **Auditoría (`audit_output`):** Resultado `{state_lbl}`",
         )
-    if node_name in ("block_out_of_scope", "ask_clarification"):
+    if node_name == "respond_direct":
         return (
             "Respuesta directa generada (0 tokens extra)",
-            f"- **Cortocircuito (`{node_name}`):** Respuesta determinista preparada",
+            "- **Cortocircuito (`respond_direct`):** Respuesta determinista preparada",
         )
     return (f"Ejecutado nodo `{node_name}`", f"- Nodo `{node_name}` completado")
 
@@ -381,8 +358,6 @@ def _render_turn_xray_panel(telemetry: TurnExecutionPayload) -> None:
 
             st.markdown(f"**Consulta Original del Turno:** `{telemetry.user_query}`")
             st.markdown(f"**Consulta Autocontenida Resuelta (`effective_query`):** `{telemetry.effective_query}`")
-            if telemetry.query_busqueda_hibrida:
-                st.markdown(f"**Query Enriquecida para Qdrant:** `{telemetry.query_busqueda_hibrida}`")
             st.markdown(
                 f"**Encuadramiento VI ALEH:** Oficio=`{telemetry.oficio_coloquial_detectado or 'N/A'}` | "
                 f"Categoría=`{telemetry.categoria_profesional_aleh or 'N/A'}` | "
@@ -394,11 +369,9 @@ def _render_turn_xray_panel(telemetry: TurnExecutionPayload) -> None:
                     telemetry.territorios_normalizados,
                 )
                 st.caption(
-                    f"Territorios paralelos (`Send`): `{par_lbl}` ({len(telemetry.territorios_normalizados)}) | "
+                    f"Territorios paralelos: `{par_lbl}` ({len(telemetry.territorios_normalizados)}) | "
                     f"Saltos de expansión (`retrieval_hop`): `{telemetry.retrieval_hop}`"
                 )
-            if telemetry.motivo_clasificacion:
-                st.caption(f"Motivo del clasificador: {telemetry.motivo_clasificacion}")
 
         with tab_audit:
             a1, a2, a3, a4 = st.columns(4)
@@ -877,12 +850,13 @@ def main() -> None:
                 terr_progress: dict[str, Any] = {"total": 0, "done": 0, "slot": None}
 
                 def _on_node_update(node_name: str, update: dict[str, Any]) -> None:
-                    if node_name == "analyze_and_route":
-                        terr_progress["total"] = len(update.get("territorios_normalizados") or [])
-                    if node_name == "retrieve_territory" and terr_progress["total"] > MASSIVE_COMPARISON_BATCH_THRESHOLD:
-                        terr_progress["done"] += 1
-                        done = terr_progress["done"]
-                        total = terr_progress["total"]
+                    if node_name == "route_turn":
+                        _, _, _, terrs = _extract_plan_fields(update)
+                        terr_progress["total"] = len(terrs)
+                    if node_name == "retrieve_progress":
+                        done = int(update.get("done") or 0)
+                        total = int(update.get("total") or terr_progress["total"] or 0)
+                        terr_progress["done"] = done
                         status.update(
                             label=f"Recuperando convenios ({done}/{total})...",
                             state="running",

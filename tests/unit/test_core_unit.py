@@ -31,7 +31,16 @@ from src.graph.nodes import (
     _format_supported_territories_display,
     _pretty_territory_label,
 )
-from src.graph.state import LegalCitation, LegalSynthesisSchema, QueryAnalysisSchema
+from src.graph.state import (
+    AuditReport,
+    LegalCitation,
+    LegalSynthesisSchema,
+    QueryAnalysisSchema,
+    RoutePlan,
+    SessionContext,
+    SessionContextSlots,
+    TurnTelemetry,
+)
 from src.ingestion.pdf_ingestor import (
     _apply_text_markers,
     _clean_gemini_markdown_output,
@@ -814,9 +823,7 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
         )
 
         synth_ok = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio Las Palmas sobre mínimos ET.",
             citas_normativas=[cite],
-            cifras_y_datos_criticos=["1.518,51 €", "4,00%"],
             respuesta_final_markdown=(
                 "Según la Tabla Salarial 2025 el salario base es 1.518,51 € mensuales; "
                 "aplicando la subida obligatoria del 4,00 % prevista en el Acuerdo Cuarto para 2026, "
@@ -833,9 +840,7 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
         self.assertEqual(rep_ok.unverified_numbers, [])
 
         synth_bad = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio Las Palmas.",
             citas_normativas=[cite],
-            cifras_y_datos_criticos=["1.518,51 €"],
             respuesta_final_markdown=(
                 "Según la Tabla Salarial 2025 corresponde 1.518,51 € y en 2026 pasaría a 1.999,99 €."
             ),
@@ -868,9 +873,7 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
 
         fake_analysis = QueryAnalysisSchema(
             intent="UNSUPPORTED_PROVINCE",
-            motivo_clasificacion="La Palma no aparece literal",
             provincias_detectadas_en_turno_actual=["la palma"],
-            cambio_de_puesto_en_turno_actual=True,
             requiere_consulta_normativa_bbdd=False,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=True,
@@ -878,26 +881,25 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
             categoria_profesional_aleh="Cocinero/a (Área Funcional 2ª Cocina y Economato, Grupo Profesional II)",
             area_funcional_aleh="Área Funcional 2ª",
             consulta_autocontenida_resuelta="Salario base de cocinero en hotel de 4 estrellas en La Palma",
-            query_busqueda_hibrida="salario base cocinero hotel 4 estrellas Santa Cruz de Tenerife tablas salariales",
         )
 
         with patch(
             "src.graph.nodes._call_structured_llm",
             return_value=(fake_analysis, "mock-lite"),
         ):
-            out = nodes.analyze_and_route_node(
+            out = nodes.route_turn_node(
                 {
                     "query": "Soy cocinero en un hotel de 4 estrellas en La Palma, ¿cuál es mi salario base?",
-                    "conversation_history": [],
-                    "session_slots": {},
+                    "session": SessionContext(),
                 }
             )
 
-        self.assertEqual(out["intent"], "HOSPITALITY_CORE")
-        self.assertEqual(out["territorio_normalizado"], "santa_cruz_tenerife")
-        self.assertTrue(out["requiere_consulta_normativa_bbdd"])
-        self.assertTrue(out["datos_completos"])
-        self.assertEqual(out["route_decision"], "parallel_retrieve")
+        plan = out["plan"]
+        self.assertEqual(plan.intent, "HOSPITALITY_CORE")
+        self.assertEqual(plan.territorio_label, "santa_cruz_tenerife")
+        self.assertTrue(plan.requiere_bbdd)
+        self.assertEqual(plan.route, "retrieve_context")
+        self.assertEqual(plan.route_decision, "parallel_retrieve")
 
     def test_multi_topic_title_first_and_area_stem_table_priority(self) -> None:
         store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
@@ -1276,12 +1278,15 @@ class TestEvaluationCheckpointLogic(unittest.TestCase):
                 if session_id == "ses-t3":
                     raise RuntimeError("503 UNAVAILABLE")
                 return {
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "ask_clarification",
-                    "territorio_normalizado": None,
-                    "retrieved_docs": [],
-                    "audit_report": {"unverified_numbers": [], "verified_numbers": []},
-                    "node_timings_ms": {"analyze_and_route": 12.0},
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="respond_direct",
+                        route_decision="ask_clarification",
+                        effective_query=query,
+                    ),
+                    "docs": [],
+                    "audit": AuditReport(passed=True, has_explicit_citations=False),
+                    "telemetry": TurnTelemetry(node_timings_ms={"route_turn": 12.0}),
                     "final_response": f"Resp {session_id}",
                 }
 
@@ -1308,12 +1313,15 @@ class TestEvaluationCheckpointLogic(unittest.TestCase):
             def _run2_side_effect(*, query: str, session_id: str, **_: object) -> dict[str, object]:
                 calls_run2.append(session_id)
                 return {
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "ask_clarification",
-                    "territorio_normalizado": None,
-                    "retrieved_docs": [],
-                    "audit_report": {"unverified_numbers": [], "verified_numbers": []},
-                    "node_timings_ms": {"analyze_and_route": 15.0},
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="respond_direct",
+                        route_decision="ask_clarification",
+                        effective_query=query,
+                    ),
+                    "docs": [],
+                    "audit": AuditReport(passed=True, has_explicit_citations=False),
+                    "telemetry": TurnTelemetry(node_timings_ms={"route_turn": 15.0}),
                     "final_response": f"Resp {session_id}",
                 }
 
@@ -1370,12 +1378,15 @@ class TestEvaluationCheckpointLogic(unittest.TestCase):
                 patch(
                     "src.evaluation.evaluator.run_legal_query",
                     return_value={
-                        "intent": "HOSPITALITY_CORE",
-                        "route_decision": "ask_clarification",
-                        "territorio_normalizado": None,
-                        "retrieved_docs": [],
-                        "audit_report": {"unverified_numbers": [], "verified_numbers": []},
-                        "node_timings_ms": {"analyze_and_route": 20.0},
+                        "plan": RoutePlan(
+                            intent="HOSPITALITY_CORE",
+                            route="respond_direct",
+                            route_decision="ask_clarification",
+                            effective_query=t2.query,
+                        ),
+                        "docs": [],
+                        "audit": AuditReport(passed=True, has_explicit_citations=False),
+                        "telemetry": TurnTelemetry(node_timings_ms={"route_turn": 20.0}),
                         "final_response": "Updated T2",
                     },
                 ),

@@ -28,9 +28,13 @@ from pathlib import Path
 
 from src.config import CONVERSATIONS_TXT_PATH, LOGS_DIR, SESSIONS_DB_PATH, TURNS_CSV_PATH
 from src.graph.state import (
+    AuditReport,
     LegalGraphState,
+    LegalSynthesisSchema,
+    RoutePlan,
     SessionContextSlots,
     SessionTurnRecord,
+    TurnTelemetry,
     build_turn_usage_summary,
 )
 
@@ -315,14 +319,39 @@ class SessionMemoryStore:
         sid = self.ensure_session(session_id)
         current_slots = self.get_slots(sid)
 
-        intent = state.get("intent", "OUT_OF_SCOPE")
-        route = state.get("route_decision", "block_out_of_scope")
+        plan_raw = state.get("plan")
+        plan = (
+            plan_raw
+            if isinstance(plan_raw, RoutePlan)
+            else (RoutePlan.model_validate(plan_raw) if isinstance(plan_raw, dict) else RoutePlan())
+        )
+        tel_raw = state.get("telemetry")
+        telemetry = (
+            tel_raw
+            if isinstance(tel_raw, TurnTelemetry)
+            else (TurnTelemetry.model_validate(tel_raw) if isinstance(tel_raw, dict) else TurnTelemetry())
+        )
+        synth_raw = state.get("synthesis")
+        synthesis = (
+            synth_raw
+            if isinstance(synth_raw, LegalSynthesisSchema)
+            else (LegalSynthesisSchema.model_validate(synth_raw) if isinstance(synth_raw, dict) else None)
+        )
+        audit_raw = state.get("audit")
+        audit = (
+            audit_raw
+            if isinstance(audit_raw, AuditReport)
+            else (AuditReport.model_validate(audit_raw) if isinstance(audit_raw, dict) else None)
+        )
+
+        intent = plan.intent
+        route = plan.route_decision
         user_query = state.get("query", "")
-        effective_query = state.get("effective_query") or user_query
-        terr = state.get("territorio_normalizado")
-        oficio = state.get("oficio_coloquial_detectado")
-        cat_aleh = state.get("categoria_profesional_aleh")
-        area_aleh = state.get("area_funcional_aleh")
+        effective_query = plan.effective_query or user_query
+        terr = plan.territorio_label
+        oficio = plan.oficio
+        cat_aleh = plan.categoria_aleh
+        area_aleh = plan.area_aleh
         final_response = state.get("final_response", "")
 
         new_territorio = current_slots.active_territorio
@@ -332,10 +361,9 @@ class SessionMemoryStore:
         new_pending = current_slots.pending_clarification_query
         new_condiciones = dict(current_slots.active_condiciones or {})
 
-        requiere_bbdd = bool(state.get("requiere_consulta_normativa_bbdd", True))
-        incoming_cond = state.get("condiciones_activas")
+        requiere_bbdd = bool(plan.requiere_bbdd)
+        incoming_cond = plan.condiciones_activas
         if route == "ask_clarification":
-            # Solo guardamos consulta pendiente si había una pregunta laboral real bloqueada por falta de provincia/puesto
             if requiere_bbdd:
                 new_pending = effective_query
             if terr:
@@ -353,7 +381,6 @@ class SessionMemoryStore:
                     if str(k).strip() and str(v).strip()
                 }
         elif route == "parallel_retrieve" and intent == "HOSPITALITY_CORE":
-            # Consulta completada con éxito: actualizamos territorio y puesto activos y limpiamos aclaración pendiente
             new_pending = None
             if terr:
                 new_territorio = terr
@@ -369,15 +396,10 @@ class SessionMemoryStore:
                     for k, v in incoming_cond.items()
                     if str(k).strip() and str(v).strip()
                 }
-        # Nota crítica: si route == "block_out_of_scope" (ej. pregunta puntual sobre otro sector o ámbito extranjero),
-        # NO sobreescribimos new_territorio, new_cat_aleh ni new_condiciones para no envenenar el estado válido de la sesión.
 
-        # Construir resumen semántico compacto de la respuesta del asistente para memoria episódica
-        citas = state.get("citas_normativas") or []
-        citas_str = ", ".join(
-            f"{c.get('norma', '')} ({c.get('articulo_o_tabla', '')})" for c in citas[:3]
-        )
-        cifras = state.get("cifras_y_datos_criticos") or []
+        citas = synthesis.citas_normativas if synthesis else []
+        citas_str = ", ".join(f"{c.norma} ({c.articulo_o_tabla})" for c in citas[:3])
+        cifras = audit.verified_numbers if audit else []
         cifras_str = ", ".join(cifras[:4])
 
         # Extraer síntesis textual limpia de final_response (sin tablas Markdown pesadas) para que el Router
@@ -411,7 +433,7 @@ class SessionMemoryStore:
             )
         elif route == "block_out_of_scope":
             assistant_summary = (
-                f"[BLOQUEO_{intent}] Rechazó consulta fuera de cobertura ({state.get('provincia_detectada') or 'no hostelería'})."
+                f"[BLOQUEO_{intent}] Rechazó consulta fuera de cobertura ({plan.raw_provincia_detectada or 'no hostelería'})."
             )
         else:
             assistant_summary = (
@@ -459,13 +481,13 @@ class SessionMemoryStore:
                 ),
             )
 
-            usage_summary = build_turn_usage_summary(state)
+            usage_summary = build_turn_usage_summary(telemetry)
             usage_payload = {
                 **usage_summary.model_dump(),
-                "retrieval_hop": int(state.get("retrieval_hop") or 0),
-                "audit_retry_count": int(state.get("audit_retry_count") or 0),
-                "territorios_normalizados": list(state.get("territorios_normalizados") or []),
-                "provincia_detectada": state.get("provincia_detectada"),
+                "retrieval_hop": int(telemetry.retrieval_hop or 0),
+                "audit_retry_count": int(telemetry.audit_retries or 0),
+                "territorios_normalizados": list(plan.territorios),
+                "provincia_detectada": plan.raw_provincia_detectada,
             }
             conn.execute(
                 """
@@ -491,9 +513,9 @@ class SessionMemoryStore:
                     new_area_aleh,
                     assistant_summary,
                     final_response,
-                    json.dumps(state.get("audit_report") or {}, ensure_ascii=False),
-                    json.dumps(state.get("node_timings_ms") or {}, ensure_ascii=False),
-                    json.dumps(state.get("models_used") or {}, ensure_ascii=False),
+                    json.dumps(audit.model_dump() if audit else {}, ensure_ascii=False),
+                    json.dumps(telemetry.node_timings_ms or {}, ensure_ascii=False),
+                    json.dumps(telemetry.models_used or {}, ensure_ascii=False),
                     json.dumps(usage_payload, ensure_ascii=False),
                 ),
             )
@@ -682,7 +704,7 @@ class SessionMemoryStore:
                         verified_cnt,
                         unverified_cnt,
                         total_ms,
-                        models_dict.get("analyze_and_route", ""),
+                        models_dict.get("route_turn") or models_dict.get("analyze_and_route", ""),
                         models_dict.get("synthesize_response") or models_dict.get("legal_synthesis_and_audit", ""),
                         int(usage_dict.get("input_tokens") or 0),
                         int(usage_dict.get("output_tokens") or 0),

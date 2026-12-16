@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from src.config import EVALUATION_RESULTS_PATH, GEMINI_LITE_MODEL
 from src.evaluation.golden_dataset import GoldenTestCase, get_golden_dataset
 from src.graph.memory import SessionMemoryStore
+from src.graph.state import AuditReport, RoutePlan, TurnTelemetry
 from src.graph.workflow import build_aihoreca_graph, run_legal_query
 from src.llm.client import call_structured_llm as _call_structured_llm
 from src.retrieval.chunker import chunk_all_processed_documents
@@ -298,17 +299,35 @@ def _evaluate_single_golden_case(
         compiled_graph=app,
     )
 
-    pred_intent = state_out.get("intent", "OUT_OF_SCOPE")
-    pred_route = state_out.get("route_decision", "block_out_of_scope")
+    raw_plan = state_out.get("plan")
+    plan = (
+        raw_plan
+        if isinstance(raw_plan, RoutePlan)
+        else (RoutePlan.model_validate(raw_plan) if isinstance(raw_plan, dict) else RoutePlan())
+    )
+    raw_tel = state_out.get("telemetry")
+    telemetry = (
+        raw_tel
+        if isinstance(raw_tel, TurnTelemetry)
+        else (TurnTelemetry.model_validate(raw_tel) if isinstance(raw_tel, dict) else TurnTelemetry())
+    )
+    raw_audit = state_out.get("audit")
+    audit = (
+        raw_audit.model_dump()
+        if isinstance(raw_audit, AuditReport)
+        else (raw_audit if isinstance(raw_audit, dict) else {})
+    )
+
+    pred_intent = plan.intent
+    pred_route = plan.route_decision
     if pred_intent == "OUT_OF_SCOPE":
-        pred_terr = state_out.get("territorio_normalizado")
+        pred_terr = plan.territorio_label
     else:
-        pred_terr = state_out.get("territorio_normalizado") or state_out.get("provincia_detectada")
-    eff_query = state_out.get("effective_query") or tc.query
-    cat_aleh = state_out.get("categoria_profesional_aleh")
-    docs = state_out.get("retrieved_docs") or []
-    audit = state_out.get("audit_report") or {}
-    timings = state_out.get("node_timings_ms") or {}
+        pred_terr = plan.territorio_label or plan.raw_provincia_detectada
+    eff_query = plan.effective_query or tc.query
+    cat_aleh = plan.categoria_aleh
+    docs = state_out.get("docs") or []
+    timings = dict(telemetry.node_timings_ms or {})
     final_resp = state_out.get("final_response", "")
 
     intent_match = pred_intent == tc.expected_intent
@@ -508,8 +527,8 @@ def _build_summary_report(cases: list[EvaluationCaseResult]) -> EvaluationSummar
     n_gen = len(gen_cases) or 1
     short_cases = [c for c in cases if c.expected_route != "parallel_retrieve"]
 
-    routing_lats = [c.node_timings_ms.get("analyze_and_route", 0.0) for c in cases]
-    retr_lats = [c.node_timings_ms.get("parallel_retrieval", 0.0) for c in gen_cases]
+    routing_lats = [c.node_timings_ms.get("route_turn", c.node_timings_ms.get("analyze_and_route", 0.0)) for c in cases]
+    retr_lats = [c.node_timings_ms.get("retrieve_context", c.node_timings_ms.get("parallel_retrieval", 0.0)) for c in gen_cases]
     synth_lats = [
         c.node_timings_ms.get("synthesize_response", c.node_timings_ms.get("legal_synthesis_and_audit", 0.0))
         for c in gen_cases

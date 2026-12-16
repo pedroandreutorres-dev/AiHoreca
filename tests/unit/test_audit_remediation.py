@@ -28,12 +28,16 @@ from src.graph.nodes import (
     _collapse_multiprovincial_territories,
 )
 from src.graph.state import (
+    AuditReport,
     BatchComparisonExtractionSchema,
     LegalGraphState,
     MassiveComparisonSummarySchema,
     QueryAnalysisSchema,
+    RoutePlan,
+    SessionContext,
     SessionContextSlots,
     TerritoryComparisonRow,
+    TurnTelemetry,
 )
 from src.retrieval.schemas import RetrievedDocument
 
@@ -59,21 +63,21 @@ class TestAuditRemediation(unittest.TestCase):
         greetings = ["hola", "¡Hola!", "buenos días", "Buenas tardes", "adiós", "muchas gracias", "gracias"]
         for g in greetings:
             state: LegalGraphState = {
-                "session_id": "ses-test-greeting",
                 "query": g,
-                "session_slots": SessionContextSlots().model_dump(),
-                "conversation_history": [],
+                "session": SessionContext(session_id="ses-test-greeting"),
             }
-            res = self.nodes.analyze_and_route_node(state)
-            self.assertEqual(res["intent"], "HOSPITALITY_CORE")
-            self.assertFalse(res["requiere_consulta_normativa_bbdd"])
-            self.assertEqual(res["route_decision"], "ask_clarification")
-            self.assertEqual(res["models_used"].get("analyze_and_route"), "cpu_deterministic_shortcut")
-            self.assertFalse(res.get("usage_events"))  # 0 llamadas API, 0 tokens
+            res = self.nodes.route_turn_node(state)
+            plan = res["plan"]
+            tel = res["telemetry"]
+            self.assertEqual(plan.intent, "HOSPITALITY_CORE")
+            self.assertFalse(plan.requiere_bbdd)
+            self.assertEqual(plan.route, "respond_direct")
+            self.assertEqual(plan.route_decision, "ask_clarification")
+            self.assertEqual(tel.models_used.get("route_turn"), "cpu_deterministic_shortcut")
+            self.assertFalse(tel.usage_events)  # 0 llamadas API, 0 tokens
 
-            # Verificar que ask_clarification_node devuelve el mensaje de bienvenida y no una petición de provincia
-            state_clarif: LegalGraphState = {**state, **res}
-            clarif_res = self.nodes.ask_clarification_node(state_clarif)
+            # Verificar que respond_direct_node devuelve el mensaje de bienvenida y no una petición de provincia
+            clarif_res = self.nodes.respond_direct_node({**state, **res})
             body = clarif_res["final_response"]
             self.assertIn("¡Hola! Soy AiHoreca", body)
             self.assertNotIn("necesito saber en qué provincia trabajas", body.lower())
@@ -81,28 +85,25 @@ class TestAuditRemediation(unittest.TestCase):
     def test_greeting_with_pending_clarification_does_not_shortcut(self) -> None:
         """Verifica que si había una consulta bloqueada pendiente, el saludo NO activa el atajo determinista."""
         state: LegalGraphState = {
-            "session_id": "ses-test-pending",
             "query": "hola",
-            "session_slots": SessionContextSlots(
-                pending_clarification_query="¿Cuántos días de vacaciones me corresponden?"
-            ).model_dump(),
-            "conversation_history": [],
+            "session": SessionContext(
+                session_id="ses-test-pending",
+                slots=SessionContextSlots(
+                    pending_clarification_query="¿Cuántos días de vacaciones me corresponden?"
+                ),
+            ),
         }
-        # Mock de _call_structured_llm para no consumir API en test unitario
         mock_analysis = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Aclaración pendiente",
             provincias_detectadas_en_turno_actual=[],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
             consulta_autocontenida_resuelta="¿Cuántos días de vacaciones me corresponden?",
-            query_busqueda_hibrida="vacaciones",
         )
         with patch("src.graph.nodes._call_structured_llm", return_value=(mock_analysis, "mock_model")):
-            res = self.nodes.analyze_and_route_node(state)
-            self.assertNotEqual(res["models_used"].get("analyze_and_route"), "cpu_deterministic_shortcut")
+            res = self.nodes.route_turn_node(state)
+            self.assertNotEqual(res["telemetry"].models_used.get("route_turn"), "cpu_deterministic_shortcut")
 
     # -------------------------------------------------------------------------
     # Punto 1: Comparativas globales e indiferencia provincial
@@ -114,7 +115,7 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertIn("catalunya", canonical_all)
         self.assertNotIn("barcelona", canonical_all)
 
-        # 1) Comparativa global SIN necesidad de puesto (ej. vacaciones): entra directo a parallel_retrieve sin tope
+        # 1) Comparativa global SIN necesidad de puesto (ej. vacaciones): entra directo a retrieve_context sin tope
         for q in (
             "Hazme una tabla comparativa con los dias de vacaciones de cada provincia",
             "Da igual en que provincia trabaje. Te he pedido una tabla comparativa",
@@ -122,56 +123,48 @@ class TestAuditRemediation(unittest.TestCase):
         ):
             mock_no_role = QueryAnalysisSchema(
                 intent="HOSPITALITY_CORE",
-                motivo_clasificacion="Comparativa global sin puesto requerido",
-                provincias_detectadas_en_turno_actual=[],
-                cambio_de_puesto_en_turno_actual=False,
+                provincias_detectadas_en_turno_actual=[ALL_TERRITORIES_SENTINEL],
                 requiere_consulta_normativa_bbdd=True,
                 requiere_convenio_provincial=True,
                 requiere_puesto_o_categoria=False,
-                es_comparativa_global=True,
                 consulta_autocontenida_resuelta=q,
-                query_busqueda_hibrida="vacaciones comparativa convenio",
             )
             state: LegalGraphState = {
-                "session_id": "ses-test-global-comp-no-role",
                 "query": q,
-                "session_slots": SessionContextSlots().model_dump(),
-                "conversation_history": [],
+                "session": SessionContext(session_id="ses-test-global-comp-no-role"),
             }
             with patch("src.graph.nodes._call_structured_llm", return_value=(mock_no_role, "mock_model")):
-                res = self.nodes.analyze_and_route_node(state)
-            self.assertEqual(res["route_decision"], "parallel_retrieve")
-            self.assertEqual(res["territorio_normalizado"], ALL_TERRITORIES_SENTINEL)
-            self.assertEqual(res["territorios_normalizados"], canonical_all)
-            self.assertTrue(res["es_comparativa_global"])
+                res = self.nodes.route_turn_node(state)
+            plan = res["plan"]
+            self.assertEqual(plan.route, "retrieve_context")
+            self.assertEqual(plan.route_decision, "parallel_retrieve")
+            self.assertEqual(plan.territorio_label, ALL_TERRITORIES_SENTINEL)
+            self.assertEqual(plan.territorios, canonical_all)
+            self.assertEqual(plan.scope, "all_territories")
 
         # 2) Comparativa global CON puesto requerido (Turno 1 auditoría): resuelve territorios y pide SOLO el puesto
         q_role = "Hazme una comparativa de a cuanto se paga cada hora extra normal, y nocturna, en cada provincia"
         mock_with_role = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Comparativa global que requiere puesto",
-            provincias_detectadas_en_turno_actual=[],
-            cambio_de_puesto_en_turno_actual=False,
+            provincias_detectadas_en_turno_actual=[ALL_TERRITORIES_SENTINEL],
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=True,
-            es_comparativa_global=True,
             consulta_autocontenida_resuelta=q_role,
-            query_busqueda_hibrida="hora extra normal nocturna tabla salarial",
         )
         state_role: LegalGraphState = {
-            "session_id": "ses-test-global-comp-with-role",
             "query": q_role,
-            "session_slots": SessionContextSlots().model_dump(),
-            "conversation_history": [],
+            "session": SessionContext(session_id="ses-test-global-comp-with-role"),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(mock_with_role, "mock_model")):
-            res_role = self.nodes.analyze_and_route_node(state_role)
-        self.assertEqual(res_role["route_decision"], "ask_clarification")
-        self.assertEqual(res_role["territorio_normalizado"], ALL_TERRITORIES_SENTINEL)
-        self.assertEqual(res_role["territorios_normalizados"], canonical_all)
+            res_role = self.nodes.route_turn_node(state_role)
+        plan_role = res_role["plan"]
+        self.assertEqual(plan_role.route, "respond_direct")
+        self.assertEqual(plan_role.route_decision, "ask_clarification")
+        self.assertEqual(plan_role.territorio_label, ALL_TERRITORIES_SENTINEL)
+        self.assertEqual(plan_role.territorios, canonical_all)
 
-        clarif_res = self.nodes.ask_clarification_node({**state_role, **res_role})
+        clarif_res = self.nodes.respond_direct_node({**state_role, **res_role})
         body = clarif_res["final_response"]
         self.assertIn("Puesto de Trabajo Requerido", body)
         self.assertIn("sin tope de provincias", body)
@@ -192,14 +185,11 @@ class TestAuditRemediation(unittest.TestCase):
         mock_response_good = MagicMock()
         mock_response_good.parsed = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="OK",
             provincias_detectadas_en_turno_actual=["madrid"],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
             consulta_autocontenida_resuelta="consulta",
-            query_busqueda_hibrida="consulta",
         )
         mock_response_good.usage_metadata = None
 
@@ -375,9 +365,7 @@ class TestAuditRemediation(unittest.TestCase):
         """Objeción meta con requiere_consulta_normativa_bbdd=False responde contextualmente sin saludo enlatado."""
         mock_analysis = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Objeción conversacional sobre suposición previa sin consulta normativa nueva.",
             provincias_detectadas_en_turno_actual=[],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=False,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
@@ -386,24 +374,24 @@ class TestAuditRemediation(unittest.TestCase):
                 "si te refieres a otra provincia, indícamela y reviso su convenio."
             ),
             consulta_autocontenida_resuelta="Aclaración sobre territorio inferido en el turno anterior.",
-            query_busqueda_hibrida="aclaracion territorio",
         )
         state: LegalGraphState = {
-            "session_id": "ses-test-objection",
             "query": "¿Por qué asumes esa localidad y no otra con el mismo nombre?",
-            "session_slots": SessionContextSlots(active_territorio="leon").model_dump(),
-            "conversation_history": [
-                {"user_query": "Ponferrada", "assistant_summary": "Convenio de León aplicado."}
-            ],
+            "session": SessionContext(
+                session_id="ses-test-objection",
+                slots=SessionContextSlots(active_territorio="leon"),
+                history=[{"user_query": "Ponferrada", "assistant_summary": "Convenio de León aplicado."}],
+            ),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(mock_analysis, "mock_model")):
-            res = self.nodes.analyze_and_route_node(state)
+            res = self.nodes.route_turn_node(state)
 
-        self.assertEqual(res["route_decision"], "ask_clarification")
-        self.assertFalse(res["requiere_consulta_normativa_bbdd"])
-        self.assertTrue(res["respuesta_conversacional_directa"])
+        plan = res["plan"]
+        self.assertEqual(plan.route_decision, "ask_clarification")
+        self.assertFalse(plan.requiere_bbdd)
+        self.assertTrue(plan.direct_reply)
 
-        clarif_res = self.nodes.ask_clarification_node({**state, **res})
+        clarif_res = self.nodes.respond_direct_node({**state, **res})
         body = clarif_res["final_response"]
         self.assertIn("continuidad con la comarca", body)
         self.assertNotIn("¡Hola! Soy AiHoreca", body)
@@ -411,11 +399,7 @@ class TestAuditRemediation(unittest.TestCase):
         # Garantizar que NO ensucia pending_clarification_query ni pierde active_territorio
         self.mem.save_turn_and_update_slots(
             session_id="ses-test-objection",
-            state={
-                **state,
-                **res,
-                **clarif_res,
-            },
+            state={**state, **res, **clarif_res},
         )
         saved_slots = self.mem.get_slots("ses-test-objection")
         self.assertIsNone(saved_slots.pending_clarification_query)
@@ -426,37 +410,33 @@ class TestAuditRemediation(unittest.TestCase):
         from src.graph.state import LegalCitation, LegalSynthesisSchema
         from src.retrieval.schemas import RetrievedDocument
 
-        # Subcaso B.1: hay territorio activo compatible -> mantiene provincia y añade aviso determinista
         aviso_compat = (
             "Asumo la localidad homónima dentro de la provincia activa por el contexto previo; "
             "si te refieres a otra provincia, indícamela para revisar su convenio."
         )
         analysis_compat = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Topónimo homónimo compatible con el territorio activo en sesión.",
             provincias_detectadas_en_turno_actual=["leon"],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
             aviso_ambiguedad_geografica=aviso_compat,
             consulta_autocontenida_resuelta="Descanso mínimo en jornada partida en localidad compatible.",
-            query_busqueda_hibrida="jornada partida descanso leon",
         )
         state_b1: LegalGraphState = {
-            "session_id": "ses-test-ambig-b1",
             "query": "¿Y en esa localidad homónima?",
-            "session_slots": SessionContextSlots(active_territorio="leon").model_dump(),
-            "conversation_history": [],
+            "session": SessionContext(
+                session_id="ses-test-ambig-b1",
+                slots=SessionContextSlots(active_territorio="leon"),
+            ),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(analysis_compat, "mock_model")):
-            route_b1 = self.nodes.analyze_and_route_node(state_b1)
-        self.assertEqual(route_b1["route_decision"], "parallel_retrieve")
-        self.assertEqual(route_b1["territorio_normalizado"], "leon")
-        self.assertEqual(route_b1["aviso_ambiguedad_geografica"], aviso_compat)
+            route_b1 = self.nodes.route_turn_node(state_b1)
+        self.assertEqual(route_b1["plan"].route_decision, "parallel_retrieve")
+        self.assertEqual(route_b1["plan"].territorio_label, "leon")
+        self.assertEqual(route_b1["plan"].aviso_geo, aviso_compat)
 
         mock_synth = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="ET + ALEH + Convenio Provincial",
             citas_normativas=[
                 LegalCitation(
                     norma="Convenio Colectivo de León",
@@ -465,7 +445,6 @@ class TestAuditRemediation(unittest.TestCase):
                     extracto_clave="Al menos 2 horas de descanso.",
                 )
             ],
-            cifras_y_datos_criticos=["2 horas"],
             calculos_derivados=[],
             respuesta_final_markdown="El descanso mínimo en jornada partida es de **2 horas** (Art. 19).",
         )
@@ -485,7 +464,7 @@ class TestAuditRemediation(unittest.TestCase):
             synth_b1 = self.nodes.synthesize_response_node({
                 **state_b1,
                 **route_b1,
-                "retrieved_docs": [fake_doc],
+                "docs": [fake_doc],
             })
         self.assertTrue(synth_b1["final_response"].startswith("> **Nota de desambiguación territorial:**"))
         self.assertIn("2 horas", synth_b1["final_response"])
@@ -497,27 +476,25 @@ class TestAuditRemediation(unittest.TestCase):
         )
         analysis_incompat = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Topónimo homónimo sin encaje en la provincia activa.",
             provincias_detectadas_en_turno_actual=[],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
             aviso_ambiguedad_geografica=aviso_incompat,
             consulta_autocontenida_resuelta="Descanso mínimo en localidad homónima sin provincia.",
-            query_busqueda_hibrida="jornada partida descanso",
         )
         state_b2: LegalGraphState = {
-            "session_id": "ses-test-ambig-b2",
             "query": "¿Y en esa otra localidad?",
-            "session_slots": SessionContextSlots(active_territorio="madrid").model_dump(),
-            "conversation_history": [],
+            "session": SessionContext(
+                session_id="ses-test-ambig-b2",
+                slots=SessionContextSlots(active_territorio="madrid"),
+            ),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(analysis_incompat, "mock_model")):
-            route_b2 = self.nodes.analyze_and_route_node(state_b2)
-        self.assertEqual(route_b2["route_decision"], "ask_clarification")
-        self.assertIsNone(route_b2["territorio_normalizado"])
-        clarif_b2 = self.nodes.ask_clarification_node({**state_b2, **route_b2})
+            route_b2 = self.nodes.route_turn_node(state_b2)
+        self.assertEqual(route_b2["plan"].route_decision, "ask_clarification")
+        self.assertIsNone(route_b2["plan"].territorio_label)
+        clarif_b2 = self.nodes.respond_direct_node({**state_b2, **route_b2})
         self.assertIn("Desambiguación Territorial Requerida", clarif_b2["final_response"])
         self.assertIn("distintas provincias", clarif_b2["final_response"])
 
@@ -556,26 +533,32 @@ class TestAuditRemediation(unittest.TestCase):
             mem.save_turn_and_update_slots(
                 session_id="ses-lite01",
                 state={
-                    "session_id": "ses-lite01",
                     "query": "Consulta privada con DNI 12345678A",
-                    "effective_query": "Consulta efectiva",
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
-                    "territorio_normalizado": "madrid",
-                    "oficio_coloquial_detectado": "camarero",
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="retrieve_context",
+                        route_decision="parallel_retrieve",
+                        scope="territorial",
+                        territorios=["madrid"],
+                        territorio_label="madrid",
+                        effective_query="Consulta efectiva",
+                        oficio="camarero",
+                    ),
                     "final_response": "Texto confidencial de respuesta.",
-                    "audit_report": AuditReport(passed=True, has_explicit_citations=True).model_dump(),
-                    "node_timings_ms": {"analyze_and_route": 500.0},
-                    "usage_events": [
-                        StepUsageRecord(
-                            step="analyze_and_route",
-                            provider="gemini_llm",
-                            model="gemini-3.1-flash-lite",
-                            input_tokens=4000,
-                            output_tokens=500,
-                            api_calls=1,
-                        ).model_dump()
-                    ],
+                    "audit": AuditReport(passed=True, has_explicit_citations=True),
+                    "telemetry": TurnTelemetry(
+                        node_timings_ms={"route_turn": 500.0},
+                        usage_events=[
+                            StepUsageRecord(
+                                step="route_turn",
+                                provider="gemini_llm",
+                                model="gemini-3.1-flash-lite",
+                                input_tokens=4000,
+                                output_tokens=500,
+                                api_calls=1,
+                            ).model_dump()
+                        ],
+                    ),
                 },
             )
 
@@ -757,7 +740,6 @@ class TestAuditRemediation(unittest.TestCase):
 
         # #7 Desglose inválido de pagas (13 mensualidades + 2 extras)
         bad_pay = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio León.",
             citas_normativas=cite,
             respuesta_final_markdown="Según el Anexo I se perciben 15 pagas (13 mensualidades + 2 pagas extraordinarias).",
         )
@@ -773,7 +755,6 @@ class TestAuditRemediation(unittest.TestCase):
             "| Camarero | 1.630,95 € | 1.630,95 € |\n"
         )
         bad_collapsed = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio León.",
             citas_normativas=cite,
             respuesta_final_markdown=collapsed_md,
         )
@@ -789,7 +770,6 @@ class TestAuditRemediation(unittest.TestCase):
             "| Camarero | 1.304,76 € | 1.304,76 € | 19.571,40 € | 19.571,40 € |\n"
         )
         ok_years = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio León.",
             citas_normativas=cite,
             respuesta_final_markdown=valid_years_md,
         )
@@ -799,11 +779,10 @@ class TestAuditRemediation(unittest.TestCase):
     def test_bloque_c_selective_a1_model_escalation(self) -> None:
         """Verifica #8: A1 escala a GEMINI_AUDIT_RETRY_MODEL solo cuando el reintento proviene de fallo numérico."""
         from src.config import GEMINI_AUDIT_RETRY_MODEL, GEMINI_REASONING_MODEL
-        from src.graph.state import AuditReport, LegalCitation, LegalSynthesisSchema
+        from src.graph.state import LegalCitation, LegalSynthesisSchema
         from src.retrieval.schemas import RetrievedDocument
 
         mock_synth = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio León.",
             citas_normativas=[
                 LegalCitation(
                     norma="Convenio León",
@@ -827,14 +806,20 @@ class TestAuditRemediation(unittest.TestCase):
             score=0.9,
         )
         base_state: LegalGraphState = {
-            "session_id": "ses-a1",
             "query": "¿Cuánto cobro?",
-            "effective_query": "¿Cuánto cobra un camarero en León?",
-            "territorio_normalizado": "leon",
-            "retrieved_docs": [doc],
+            "plan": RoutePlan(
+                intent="HOSPITALITY_CORE",
+                route="retrieve_context",
+                route_decision="parallel_retrieve",
+                scope="territorial",
+                territorios=["leon"],
+                territorio_label="leon",
+                effective_query="¿Cuánto cobra un camarero en León?",
+            ),
+            "docs": [doc],
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(mock_synth, "mock")) as m_call:
-            self.nodes.synthesize_response_node({**base_state, "audit_retry_count": 0})
+            self.nodes.synthesize_response_node({**base_state, "telemetry": TurnTelemetry(audit_retries=0)})
             self.assertEqual(m_call.call_args.kwargs["preferred_model"], GEMINI_REASONING_MODEL)
 
             failed_audit = AuditReport(
@@ -842,9 +827,9 @@ class TestAuditRemediation(unittest.TestCase):
                 has_explicit_citations=True,
                 unverified_numbers=["23.486,03"],
                 warnings=["Error aritmético en cálculo declarado: da 23.485,83"],
-            ).model_dump()
+            )
             self.nodes.synthesize_response_node(
-                {**base_state, "audit_retry_count": 1, "audit_report": failed_audit}
+                {**base_state, "telemetry": TurnTelemetry(audit_retries=1), "audit": failed_audit}
             )
             self.assertEqual(m_call.call_args.kwargs["preferred_model"], GEMINI_AUDIT_RETRY_MODEL)
 
@@ -886,13 +871,18 @@ class TestAuditRemediation(unittest.TestCase):
                 session_id="ses-cond",
                 state={
                     "query": "Trabajo en un bingo en Ponferrada horario nocturno 40h",
-                    "effective_query": "Salario camarero bingo Ponferrada nocturno 40h",
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
-                    "territorio_normalizado": "leon",
-                    "condiciones_activas": {"establecimiento": "bingo", "horario": "nocturno", "jornada": "40h"},
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="retrieve_context",
+                        route_decision="parallel_retrieve",
+                        scope="territorial",
+                        territorios=["leon"],
+                        territorio_label="leon",
+                        effective_query="Salario camarero bingo Ponferrada nocturno 40h",
+                        condiciones_activas={"establecimiento": "bingo", "horario": "nocturno", "jornada": "40h"},
+                    ),
                     "final_response": "Respuesta OK.",
-                    "audit_report": AuditReport(passed=True, has_explicit_citations=True).model_dump(),
+                    "audit": AuditReport(passed=True, has_explicit_citations=True),
                 },
             )
             self.assertEqual(
@@ -905,12 +895,15 @@ class TestAuditRemediation(unittest.TestCase):
                 session_id="ses-cond",
                 state={
                     "query": "¿Y en Valencia en un hotel?",
-                    "effective_query": "¿Y en Valencia?",
-                    "intent": "UNSUPPORTED_PROVINCE",
-                    "route_decision": "block_out_of_scope",
-                    "condiciones_activas": {"establecimiento": "hotel_5"},
+                    "plan": RoutePlan(
+                        intent="UNSUPPORTED_PROVINCE",
+                        route="respond_direct",
+                        route_decision="block_out_of_scope",
+                        effective_query="¿Y en Valencia?",
+                        condiciones_activas={"establecimiento": "hotel_5"},
+                    ),
                     "final_response": "Bloqueado.",
-                    "audit_report": AuditReport(passed=True, has_explicit_citations=False).model_dump(),
+                    "audit": AuditReport(passed=True, has_explicit_citations=False),
                 },
             )
             self.assertEqual(
@@ -946,7 +939,6 @@ class TestAuditRemediation(unittest.TestCase):
         # E1: Si el LLM repite el texto del aviso al principio, synthesize_response_node no debe duplicarlo
         aviso_txt = "Se asume Ponferrada (León) por el contexto activo de la sesión; si te refieres a otra provincia indícamelo."
         dup_synth = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio León.",
             citas_normativas=[
                 LegalCitation(
                     norma="Convenio León",
@@ -972,12 +964,18 @@ class TestAuditRemediation(unittest.TestCase):
         with patch("src.graph.nodes._call_structured_llm", return_value=(dup_synth, "mock")):
             out = self.nodes.synthesize_response_node(
                 {
-                    "session_id": "ses-e1",
                     "query": "¿Y allí?",
-                    "effective_query": "¿Salario en Ponferrada?",
-                    "territorio_normalizado": "leon",
-                    "aviso_ambiguedad_geografica": aviso_txt,
-                    "retrieved_docs": [doc],
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="retrieve_context",
+                        route_decision="parallel_retrieve",
+                        scope="territorial",
+                        territorios=["leon"],
+                        territorio_label="leon",
+                        effective_query="¿Salario en Ponferrada?",
+                        aviso_geo=aviso_txt,
+                    ),
+                    "docs": [doc],
                 }
             )
         self.assertEqual(out["final_response"].lower().count("se asume ponferrada"), 1)
@@ -985,9 +983,7 @@ class TestAuditRemediation(unittest.TestCase):
         # E2: Petición de resumen en PDF en sesión activa -> respuesta conversacional sin OUT_OF_SCOPE
         pdf_analysis = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Solicitud de formato/exportación sobre la sesión activa.",
             provincias_detectadas_en_turno_actual=[],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=False,
             requiere_convenio_provincial=False,
             requiere_puesto_o_categoria=False,
@@ -995,19 +991,20 @@ class TestAuditRemediation(unittest.TestCase):
                 "No puedo generar archivos PDF descargables directamente, pero puedo redactarte aquí un resumen estructurado listo para copiar o imprimir como PDF."
             ),
             consulta_autocontenida_resuelta="Exportación a PDF de la respuesta anterior.",
-            query_busqueda_hibrida="resumen pdf",
         )
         st_pdf: LegalGraphState = {
-            "session_id": "ses-e2",
             "query": "¿Me haces un resumen en pdf?",
-            "session_slots": SessionContextSlots(active_territorio="madrid").model_dump(),
-            "conversation_history": [{"role": "user", "content": "Consulta previa de faltas"}],
+            "session": SessionContext(
+                session_id="ses-e2",
+                slots=SessionContextSlots(active_territorio="madrid"),
+                history=[{"role": "user", "content": "Consulta previa de faltas"}],
+            ),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(pdf_analysis, "mock")):
-            route_pdf = self.nodes.analyze_and_route_node(st_pdf)
-        self.assertEqual(route_pdf["intent"], "HOSPITALITY_CORE")
-        self.assertEqual(route_pdf["route_decision"], "ask_clarification")
-        clarif_pdf = self.nodes.ask_clarification_node({**st_pdf, **route_pdf})
+            route_pdf = self.nodes.route_turn_node(st_pdf)
+        self.assertEqual(route_pdf["plan"].intent, "HOSPITALITY_CORE")
+        self.assertEqual(route_pdf["plan"].route_decision, "ask_clarification")
+        clarif_pdf = self.nodes.respond_direct_node({**st_pdf, **route_pdf})
         self.assertIn("PDF", clarif_pdf["final_response"])
         self.assertNotIn("Fuera del Dominio", clarif_pdf["final_response"])
 
@@ -1130,13 +1127,17 @@ class TestAuditRemediation(unittest.TestCase):
         }
         nodes_many.vector_store = None
         state: LegalGraphState = {
-            "session_id": "ses-compact-test",
             "query": "¿Cuál es mi sueldo de camarero?",
-            "requiere_consulta_normativa_bbdd": True,
-            "requiere_convenio_provincial": True,
-            "requiere_puesto_o_categoria": False,
+            "plan": RoutePlan(
+                intent="HOSPITALITY_CORE",
+                route="respond_direct",
+                route_decision="ask_clarification",
+                requiere_bbdd=True,
+                requiere_convenio_provincial=True,
+                requiere_puesto=False,
+            ),
         }
-        res = nodes_many.ask_clarification_node(state)
+        res = nodes_many.respond_direct_node(state)
         body = res["final_response"]
         self.assertIn("Almería", body)
         self.assertIn(" · ", body)
@@ -1146,9 +1147,7 @@ class TestAuditRemediation(unittest.TestCase):
         """Si el router filtra artículos o plazos legales en respuesta directa, la guarda CPU fuerza RAG."""
         leaky_analysis = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Aclaración directa.",
             provincias_detectadas_en_turno_actual=["leon"],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=False,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
@@ -1156,20 +1155,22 @@ class TestAuditRemediation(unittest.TestCase):
                 "Según el Art. 29.1 del Estatuto de los Trabajadores, el límite es el 31 de diciembre."
             ),
             consulta_autocontenida_resuelta="Plazo legal máximo del salario de noviembre en León.",
-            query_busqueda_hibrida="plazo pago salario leon estatuto articulo 29",
         )
         state: LegalGraphState = {
-            "session_id": "ses-guard-leak",
             "query": "¿En qué quedamos con el 31 de diciembre?",
-            "session_slots": SessionContextSlots(active_territorio="leon").model_dump(),
-            "conversation_history": [],
+            "session": SessionContext(
+                session_id="ses-guard-leak",
+                slots=SessionContextSlots(active_territorio="leon"),
+            ),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(leaky_analysis, "mock_model")):
-            res = self.nodes.analyze_and_route_node(state)
+            res = self.nodes.route_turn_node(state)
 
-        self.assertTrue(res["requiere_consulta_normativa_bbdd"])
-        self.assertEqual(res["route_decision"], "parallel_retrieve")
-        self.assertIsNone(res["respuesta_conversacional_directa"])
+        plan = res["plan"]
+        self.assertTrue(plan.requiere_bbdd)
+        self.assertEqual(plan.route, "retrieve_context")
+        self.assertEqual(plan.route_decision, "parallel_retrieve")
+        self.assertIsNone(plan.direct_reply)
 
     def test_state_only_rerank_threshold_filters_low_score_noise(self) -> None:
         """En consultas sin territorio, el relleno estatal exige rerank_score >= 0.15 tras los mínimos."""
@@ -1265,14 +1266,11 @@ class TestAuditRemediation(unittest.TestCase):
         tried: list[str] = []
         ok_obj = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="OK",
             provincias_detectadas_en_turno_actual=["leon"],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
             consulta_autocontenida_resuelta="Test",
-            query_busqueda_hibrida="test",
         )
 
         def _fake_generate(model, contents, config):
@@ -1304,39 +1302,36 @@ class TestAuditRemediation(unittest.TestCase):
             canonical_all = _canonical_indexed_territories(self.nodes.indexed_territories)
             mock_t2 = QueryAnalysisSchema(
                 intent="HOSPITALITY_CORE",
-                motivo_clasificacion="Desbloqueo ámbito global",
                 provincias_detectadas_en_turno_actual=["catalunya", "barcelona", "girona", "madrid"],
-                cambio_de_puesto_en_turno_actual=False,
                 requiere_consulta_normativa_bbdd=True,
                 requiere_convenio_provincial=True,
                 requiere_puesto_o_categoria=True,
-                es_comparativa_global=True,
                 consulta_autocontenida_resuelta="Comparativa de horas extra en todas las provincias",
-                query_busqueda_hibrida="hora extra tabla salarial",
             )
             state_t2: LegalGraphState = {
-                "session_id": sid,
                 "query": "Todas las provincias",
-                "session_slots": SessionContextSlots(
-                    active_territorio=ALL_TERRITORIES_SENTINEL,
-                    pending_clarification_query="Comparativa de horas extra en cada provincia",
-                ).model_dump(),
-                "conversation_history": [],
+                "session": SessionContext(
+                    session_id=sid,
+                    slots=SessionContextSlots(
+                        active_territorio=ALL_TERRITORIES_SENTINEL,
+                        pending_clarification_query="Comparativa de horas extra en cada provincia",
+                    ),
+                ),
             }
             with patch("src.graph.nodes._call_structured_llm", return_value=(mock_t2, "mock_model")):
-                res_t2 = self.nodes.analyze_and_route_node(state_t2)
+                res_t2 = self.nodes.route_turn_node(state_t2)
             # Debe colapsar catalunya+barcelona+girona a ['catalunya', 'madrid'] sin duplicados
-            self.assertEqual(res_t2["territorios_normalizados"], ["catalunya", "madrid"])
-            self.assertEqual(res_t2["route_decision"], "ask_clarification")
+            self.assertEqual(res_t2["plan"].territorios, ["catalunya", "madrid"])
+            self.assertEqual(res_t2["plan"].route_decision, "ask_clarification")
 
-            # Si el LLM devuelve [] ante "Todas las provincias", Python expande al universo completo canónico
-            mock_t2_empty = mock_t2.model_copy(update={"provincias_detectadas_en_turno_actual": []})
+            # Si el LLM devuelve ['todas_las_provincias'] ante "Todas las provincias", Python expande al universo completo canónico
+            mock_t2_empty = mock_t2.model_copy(update={"provincias_detectadas_en_turno_actual": [ALL_TERRITORIES_SENTINEL]})
             with patch("src.graph.nodes._call_structured_llm", return_value=(mock_t2_empty, "mock_model")):
-                res_t2_all = self.nodes.analyze_and_route_node(state_t2)
-            self.assertEqual(res_t2_all["territorio_normalizado"], ALL_TERRITORIES_SENTINEL)
-            self.assertEqual(res_t2_all["territorios_normalizados"], canonical_all)
+                res_t2_all = self.nodes.route_turn_node(state_t2)
+            self.assertEqual(res_t2_all["plan"].territorio_label, ALL_TERRITORIES_SENTINEL)
+            self.assertEqual(res_t2_all["plan"].territorios, canonical_all)
 
-            clarif_t2 = self.nodes.ask_clarification_node({**state_t2, **res_t2_all})
+            clarif_t2 = self.nodes.respond_direct_node({**state_t2, **res_t2_all})
             self.assertIn("Puesto de Trabajo Requerido", clarif_t2["final_response"])
             self.assertNotIn("qué provincias o territorios deseas comparar", clarif_t2["final_response"].lower())
 
@@ -1356,35 +1351,29 @@ class TestAuditRemediation(unittest.TestCase):
             self.nodes.indexed_territories,
         )
         self.assertEqual(collapsed, ["madrid", "catalunya", "lleida", "leon"])
-        # Una subprovincia aislada sigue conservando su clave si el usuario solo pidió Barcelona
         single = _collapse_multiprovincial_territories(["barcelona", "madrid"], self.nodes.indexed_territories)
         self.assertEqual(single, ["barcelona", "madrid"])
 
-        # Turno acotado explícito tras historial global: effective_query menciona 'todas las provincias',
-        # pero el turno actual seleccionó solo ['madrid', 'leon'] -> no debe expandirse ni contagiarse is_global_comp
         mock_subset = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Subconjunto explícito",
             provincias_detectadas_en_turno_actual=["Madrid · Cataluña (Barcelona, Girona, Tarragona)"],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=True,
             requiere_puesto_o_categoria=False,
-            es_comparativa_global=False,
             consulta_autocontenida_resuelta="Comparar vacaciones en todas las provincias seleccionadas: Madrid y Cataluña",
-            query_busqueda_hibrida="vacaciones madrid catalunya",
         )
         state_sub: LegalGraphState = {
-            "session_id": "ses-test-no-contagion",
             "query": "Solo Madrid y Cataluña (Barcelona, Girona, Tarragona)",
-            "session_slots": SessionContextSlots(active_territorio=ALL_TERRITORIES_SENTINEL).model_dump(),
-            "conversation_history": [],
+            "session": SessionContext(
+                session_id="ses-test-no-contagion",
+                slots=SessionContextSlots(active_territorio=ALL_TERRITORIES_SENTINEL),
+            ),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(mock_subset, "mock_model")):
-            res_sub = self.nodes.analyze_and_route_node(state_sub)
-        self.assertEqual(res_sub["territorios_normalizados"], ["madrid", "catalunya"])
-        self.assertFalse(res_sub["es_comparativa_global"])
-        self.assertEqual(res_sub["route_decision"], "parallel_retrieve")
+            res_sub = self.nodes.route_turn_node(state_sub)
+        self.assertEqual(res_sub["plan"].territorios, ["madrid", "catalunya"])
+        self.assertNotEqual(res_sub["plan"].scope, "all_territories")
+        self.assertEqual(res_sub["plan"].route_decision, "parallel_retrieve")
 
     def test_rerank_and_select_by_territory_no_cap_beyond_20_chunks(self) -> None:
         """Verifica que comparativas amplias (>6 territorios) conservan TODOS los territorios sin tope de 20 chunks."""
@@ -1497,14 +1486,18 @@ class TestAuditRemediation(unittest.TestCase):
 
         state: LegalGraphState = {
             "query": "Compara el recargo de horas extra en 10 provincias",
-            "effective_query": "Comparar recargo de horas extra",
-            "territorio_normalizado": ",_".join(terrs),
-            "territorios_normalizados": terrs,
-            "retrieved_docs": docs,
-            "conversation_history": [],
-            "condiciones_activas": {},
-            "aspectos_a_resolver": ["recargo horas extra"],
-            "audit_retry_count": 0,
+            "plan": RoutePlan(
+                intent="HOSPITALITY_CORE",
+                route="retrieve_context",
+                route_decision="parallel_retrieve",
+                scope="all_territories",
+                territorios=terrs,
+                territorio_label=",_".join(terrs),
+                effective_query="Comparar recargo de horas extra",
+                aspectos=["recargo horas extra"],
+            ),
+            "docs": docs,
+            "telemetry": TurnTelemetry(audit_retries=0),
         }
         with patch("src.graph.nodes._call_structured_llm", side_effect=_fake_map_llm):
             synth_res = self.nodes.synthesize_response_node(state)
@@ -1512,13 +1505,13 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertEqual(len(batch_calls), 2)
         self.assertEqual(len(reduce_calls), 1)
         self.assertTrue(synth_res["final_response"].startswith("### Conclusión comparativa"))
-        self.assertTrue(synth_res["models_used"]["synthesize_response"].startswith("map_reduce(2x):"))
+        self.assertTrue(synth_res["telemetry"].models_used["synthesize_response"].startswith("map_reduce(2x):"))
         for tk in terrs:
             self.assertIn(tk.replace("_", " ").title(), synth_res["final_response"])
 
         audit_res = self.nodes.audit_output_node({**state, **synth_res})
-        self.assertTrue(audit_res["audit_report"]["passed"], audit_res["audit_report"]["warnings"])
-        self.assertEqual(audit_res["audit_report"]["unverified_numbers"], [])
+        self.assertTrue(audit_res["audit"].passed, audit_res["audit"].warnings)
+        self.assertEqual(audit_res["audit"].unverified_numbers, [])
 
     def test_auxiliary_mini_tables_do_not_eclipse_base_salary_tables(self) -> None:
         """Verifica que mini-tablas auxiliares (p. ej. Arts. 21/23 de Murcia) no descartan tablas salariales base."""
@@ -1626,7 +1619,6 @@ class TestAuditRemediation(unittest.TestCase):
             return (
                 LegalSynthesisSchema(
                     respuesta_final_markdown="El salario base es 1.528,13 € (Art. 35 Convenio de Lleida).",
-                    jerarquia_normativa_aplicada="Convenio Provincial de Lleida > VI ALEH > ET",
                     citas_normativas=[
                         {
                             "norma": "Convenio de Lleida",
@@ -1635,29 +1627,32 @@ class TestAuditRemediation(unittest.TestCase):
                             "extracto_clave": "Nivell III: 1.528,13 €",
                         }
                     ],
-                    cifras_y_datos_criticos=["1.528,13 €"],
                 ),
                 "mock-synth",
             )
 
         base_state: LegalGraphState = {
             "query": "¿Cuál es el salario base?",
-            "effective_query": "Salario base",
-            "territorio_normalizado": "lleida",
-            "territorios_normalizados": ["lleida"],
-            "retrieved_docs": [],
-            "conversation_history": [],
-            "condiciones_activas": {},
-            "aspectos_a_resolver": ["salario base"],
-            "audit_retry_count": 0,
+            "plan": RoutePlan(
+                intent="HOSPITALITY_CORE",
+                route="retrieve_context",
+                route_decision="parallel_retrieve",
+                scope="territorial",
+                territorios=["lleida"],
+                territorio_label="lleida",
+                effective_query="Salario base",
+                aspectos=["salario base"],
+            ),
+            "docs": [],
+            "telemetry": TurnTelemetry(audit_retries=0),
         }
         with patch("src.graph.nodes._call_structured_llm", side_effect=_fake_synth):
             self.nodes.synthesize_response_node(base_state)
             self.nodes.synthesize_response_node(
                 {
                     **base_state,
-                    "audit_retry_count": 1,
-                    "audit_report": {"passed": False, "unverified_numbers": ["9.999 €"], "warnings": ["Error aritmético"]},
+                    "telemetry": TurnTelemetry(audit_retries=1),
+                    "audit": AuditReport(passed=False, has_explicit_citations=True, unverified_numbers=["9.999 €"], warnings=["Error aritmético"]),
                 }
             )
 
@@ -1765,9 +1760,7 @@ class TestAuditRemediation(unittest.TestCase):
             rows_md.append(f"| {t_key} | Convenio {t_key} (Anexo I) | {sal_str} € |")
 
         synth = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Comparativa sobre 52 convenios.",
             citas_normativas=citas,
-            cifras_y_datos_criticos=[],
             respuesta_final_markdown="\n".join(rows_md),
         )
 
@@ -1801,13 +1794,16 @@ class TestAuditRemediation(unittest.TestCase):
             yield (
                 "final_state",
                 {
-                    "effective_query": kwargs["query"],
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
+                    "query": kwargs["query"],
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="retrieve_context",
+                        route_decision="parallel_retrieve",
+                        effective_query=kwargs["query"],
+                    ),
                     "final_response": "OK",
-                    "node_timings_ms": {"analyze_and_route": 1.0},
-                    "models_used": {},
-                    "session_slots": SessionContextSlots().model_dump(),
+                    "telemetry": TurnTelemetry(node_timings_ms={"route_turn": 1.0}),
+                    "session": SessionContext(session_id="ses-thread", slots=SessionContextSlots()),
                 },
             )
 
@@ -1952,18 +1948,21 @@ class TestAuditRemediation(unittest.TestCase):
         svc.compiled_graph = MagicMock()
         svc._last_retention_check = time.monotonic()
 
-        def _fake_stream(query, session_id=None, memory_store=None, compiled_graph=None, db_lock=None):
+        def _fake_stream(query, session_id=None, memory_store=None, compiled_graph=None, db_lock=None, on_progress=None):
             self.assertIs(db_lock, svc._db_lock)
             yield (
                 "final_state",
                 {
-                    "effective_query": query,
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
+                    "query": query,
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="retrieve_context",
+                        route_decision="parallel_retrieve",
+                        effective_query=query,
+                    ),
                     "final_response": "OK",
-                    "node_timings_ms": {},
-                    "models_used": {},
-                    "session_slots": SessionContextSlots().model_dump(),
+                    "telemetry": TurnTelemetry(),
+                    "session": SessionContext(session_id="ses-db-lock", slots=SessionContextSlots()),
                 },
             )
 
@@ -2022,29 +2021,36 @@ class TestAuditRemediation(unittest.TestCase):
             yield (
                 "final_state",
                 {
-                    "effective_query": kwargs["query"],
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
+                    "query": kwargs["query"],
+                    "plan": RoutePlan(
+                        intent="HOSPITALITY_CORE",
+                        route="retrieve_context",
+                        route_decision="parallel_retrieve",
+                        effective_query=kwargs["query"],
+                    ),
                     "final_response": "Art. 40 VI ALEH.",
-                    "retrieved_docs": [ForeignDoc()],
-                    "citas_normativas": [
-                        {
-                            "norma": "VI ALEH",
-                            "capa_normativa": "aleh_estatal",
-                            "articulo_o_tabla": "Art. 40",
-                            "extracto_clave": "Falta muy grave.",
-                        }
-                    ],
-                    "audit_report": {
+                    "docs": [ForeignDoc()],
+                    "synthesis": {
+                        "citas_normativas": [
+                            {
+                                "norma": "VI ALEH",
+                                "capa_normativa": "aleh_estatal",
+                                "articulo_o_tabla": "Art. 40",
+                                "extracto_clave": "Falta muy grave.",
+                            }
+                        ],
+                        "calculos_derivados": [],
+                        "respuesta_final_markdown": "Art. 40 VI ALEH.",
+                    },
+                    "audit": {
                         "passed": True,
                         "has_explicit_citations": True,
                         "verified_numbers": [],
                         "unverified_numbers": [],
                         "warnings": [],
                     },
-                    "node_timings_ms": {"audit_output": 1.0},
-                    "models_used": {},
-                    "session_slots": SessionContextSlots().model_dump(),
+                    "telemetry": TurnTelemetry(node_timings_ms={"audit_output": 1.0}),
+                    "session": SessionContext(session_id="ses-reload", slots=SessionContextSlots()),
                 },
             )
 
@@ -2274,35 +2280,33 @@ class TestAuditRemediation(unittest.TestCase):
         """Verifica M3 (sin contagio de todas_las_provincias ni herencia en consultas estatales) y M2 (aislamiento role_context)."""
         mock_state_only = QueryAnalysisSchema(
             intent="HOSPITALITY_CORE",
-            motivo_clasificacion="Régimen disciplinario estatal VI ALEH.",
             provincias_detectadas_en_turno_actual=[],
-            cambio_de_puesto_en_turno_actual=False,
             requiere_consulta_normativa_bbdd=True,
             requiere_convenio_provincial=False,
             requiere_puesto_o_categoria=False,
-            es_comparativa_global=False,
             consulta_autocontenida_resuelta="Qué consecuencias disciplinarias tiene el robo en el bar según el VI ALEH",
-            query_busqueda_hibrida="robo hurto faltas muy graves despido disciplinario VI ALEH",
         )
         state_req: LegalGraphState = {
-            "session_id": "ses-m3",
             "query": "Si me pillan robando en el bar donde trabajo, qué me puede pasar?",
-            "session_slots": SessionContextSlots(
-                active_territorio=ALL_TERRITORIES_SENTINEL,
-                active_oficio_coloquial="camarero",
-                active_categoria_aleh="Camarero/a - Grupo II",
-            ).model_dump(),
-            "conversation_history": [],
+            "session": SessionContext(
+                session_id="ses-m3",
+                slots=SessionContextSlots(
+                    active_territorio=ALL_TERRITORIES_SENTINEL,
+                    active_oficio_coloquial="camarero",
+                    active_categoria_aleh="Camarero/a - Grupo II",
+                ),
+            ),
         }
         with patch("src.graph.nodes._call_structured_llm", return_value=(mock_state_only, "mock")):
-            routed = self.nodes.analyze_and_route_node(state_req)
+            routed = self.nodes.route_turn_node(state_req)
 
-        self.assertEqual(routed["route_decision"], "parallel_retrieve")
-        self.assertEqual(routed["territorios_normalizados"], [])
-        self.assertIsNone(routed["territorio_normalizado"])
-        self.assertFalse(routed["es_comparativa_global"])
+        plan_routed = routed["plan"]
+        self.assertEqual(plan_routed.route_decision, "parallel_retrieve")
+        self.assertEqual(plan_routed.territorios, [])
+        self.assertIsNone(plan_routed.territorio_label)
+        self.assertEqual(plan_routed.scope, "state_only")
 
-        _, rerank_q, role_ctx = self.nodes._build_retrieval_queries({**state_req, **routed})
+        _, rerank_q, role_ctx = self.nodes._build_retrieval_queries(plan_routed)
         self.assertIsNone(role_ctx)
         self.assertNotIn("Camarero", rerank_q)
 
@@ -2311,9 +2315,9 @@ class TestAuditRemediation(unittest.TestCase):
             update={"requiere_convenio_provincial": True, "requiere_puesto_o_categoria": False}
         )
         with patch("src.graph.nodes._call_structured_llm", return_value=(mock_prov_no_global, "mock")):
-            routed_prov = self.nodes.analyze_and_route_node(state_req)
-        self.assertEqual(routed_prov["territorios_normalizados"], [])
-        self.assertEqual(routed_prov["route_decision"], "ask_clarification")
+            routed_prov = self.nodes.route_turn_node(state_req)
+        self.assertEqual(routed_prov["plan"].territorios, [])
+        self.assertEqual(routed_prov["plan"].route_decision, "ask_clarification")
 
     def test_m5_auditor_catches_hallucinated_written_and_digit_deadlines(self) -> None:
         """Verifica M5: el auditor detecta plazos temporales alucinados en letra ('noventa días') frente a 'sesenta días'."""
@@ -2340,7 +2344,6 @@ class TestAuditRemediation(unittest.TestCase):
         )
 
         synth_bad = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="ET Art. 60.2.",
             citas_normativas=[cite],
             respuesta_final_markdown="Conforme al Artículo 60.2 ET, las faltas muy graves prescriben a los noventa días y a los seis meses.",
         )
@@ -2349,7 +2352,6 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertIn("noventa días", rep_bad.unverified_numbers)
 
         synth_ok = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="ET Art. 60.2.",
             citas_normativas=[cite],
             respuesta_final_markdown="Conforme al Artículo 60.2 ET, las faltas muy graves prescriben a los sesenta días (60 días) y a los seis meses.",
         )
@@ -2364,7 +2366,6 @@ class TestAuditRemediation(unittest.TestCase):
         from src.llm.client import call_structured_llm
 
         short_synth = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="ET",
             citas_normativas=[],
             respuesta_final_markdown="Respuesta corta válida sin validador.",
         )
@@ -2412,9 +2413,7 @@ class TestAuditRemediation(unittest.TestCase):
                 "ses-a",
                 {
                     "query": "Pregunta A",
-                    "effective_query": "Pregunta A",
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
+                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route="retrieve_context", route_decision="parallel_retrieve", effective_query="Pregunta A"),
                     "final_response": "Respuesta A",
                 },
             )
@@ -2423,9 +2422,7 @@ class TestAuditRemediation(unittest.TestCase):
                 "ses-b",
                 {
                     "query": "Pregunta B",
-                    "effective_query": "Pregunta B",
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
+                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route="retrieve_context", route_decision="parallel_retrieve", effective_query="Pregunta B"),
                     "final_response": "Respuesta B",
                 },
             )
@@ -2434,9 +2431,7 @@ class TestAuditRemediation(unittest.TestCase):
                 "ses-a",
                 {
                     "query": "Pregunta A",
-                    "effective_query": "Pregunta A",
-                    "intent": "HOSPITALITY_CORE",
-                    "route_decision": "parallel_retrieve",
+                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route="retrieve_context", route_decision="parallel_retrieve", effective_query="Pregunta A"),
                     "final_response": "Respuesta A",
                 },
             )
@@ -2606,7 +2601,6 @@ class TestAuditRemediation(unittest.TestCase):
 
         # 1. Alucinación fabricada usando solo constantes estándar (30 * 1 = 30 €): DEBE fallar
         synth_fake_const = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio Test Art. 15.",
             citas_normativas=[cite],
             calculos_derivados=[
                 DerivedCalculation(
@@ -2624,7 +2618,6 @@ class TestAuditRemediation(unittest.TestCase):
 
         # 2. Derivación real con 16 pagas (1.200 * 16 = 19.200,00 €) y duraciones algebraicas multilingües: DEBE pasar
         synth_valid = LegalSynthesisSchema(
-            jerarquia_normativa_aplicada="Convenio Test Art. 15.",
             citas_normativas=[cite],
             respuesta_final_markdown=(
                 "Conforme al Art. 15 del Convenio Test, el salario es 1.200,00 € en 16 pagas (19.200,00 € anuales). "
@@ -2816,7 +2809,9 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertEqual(len(tc.LABOR_TOPIC_SPECS[0]), 4)
 
         targets = {
-            ("src/graph/nodes.py", "analyze_and_route_node"),
+            ("src/graph/nodes.py", "route_turn_node"),
+            ("src/graph/nodes.py", "respond_direct_node"),
+            ("src/graph/nodes.py", "retrieve_context_node"),
             ("src/graph/nodes.py", "_synthesize_massive_comparison_map_reduce"),
             ("src/graph/auditor.py", "audit_numerical_and_citation_fidelity"),
             ("src/retrieval/vector_store.py", "retrieve_territory_candidates"),
@@ -3004,6 +2999,137 @@ class TestAuditRemediation(unittest.TestCase):
                 if isinstance(node, ast.FunctionDef):
                     span = (node.end_lineno or node.lineno) - node.lineno + 1
                     self.assertLess(span, 150, msg=f"{py_path}:{node.name} tiene {span} líneas")
+
+    def test_ola1_c0_five_node_graph_eight_key_state_and_pruned_schemas(self) -> None:
+        """Verifica C0 (Ola 1 v3): 5 nodos en LangGraph, 8 claves en LegalGraphState, esquemas podados y 0 Send()."""
+        import json as _json
+        from src.graph.state import LegalCitation, LegalSynthesisSchema
+        from src.graph.workflow import build_aihoreca_graph, stream_legal_query
+
+        self.assertEqual(
+            set(LegalGraphState.__annotations__.keys()),
+            {"query", "session", "plan", "docs", "synthesis", "audit", "final_response", "telemetry"},
+        )
+        self.assertEqual(
+            set(LegalSynthesisSchema.model_fields.keys()),
+            {"citas_normativas", "calculos_derivados", "respuesta_final_markdown"},
+        )
+        for removed in (
+            "query_busqueda_hibrida",
+            "motivo_clasificacion",
+            "cambio_de_puesto_en_turno_actual",
+            "es_comparativa_global",
+        ):
+            self.assertNotIn(removed, QueryAnalysisSchema.model_fields)
+
+        self.assertNotIn("additionalProperties", _json.dumps(QueryAnalysisSchema.model_json_schema()))
+        self.assertNotIn("additionalProperties", _json.dumps(LegalSynthesisSchema.model_json_schema()))
+
+        wf_text = Path("src/graph/workflow.py").read_text(encoding="utf-8")
+        self.assertNotIn("Send", wf_text)
+
+        mock_vs = MagicMock()
+        mock_vs.get_split_subsector_territories.return_value = set()
+        graph = build_aihoreca_graph(vector_store=mock_vs)
+        user_nodes = {k for k in graph.nodes.keys() if k != "__start__"}
+        self.assertEqual(
+            user_nodes,
+            {"route_turn", "respond_direct", "retrieve_context", "synthesize_response", "audit_output"},
+        )
+
+        # Caso 1: cortocircuito directo -> route_turn -> respond_direct -> END
+        visited_short: list[str] = []
+        final_short = None
+        for ev_type, payload in stream_legal_query(
+            query="¡Hola!",
+            session_id="ses-c0-short",
+            memory_store=self.mem,
+            compiled_graph=graph,
+        ):
+            if ev_type == "node_update":
+                visited_short.append(payload["node"])
+            elif ev_type == "final_state":
+                final_short = payload
+        self.assertEqual(visited_short, ["route_turn", "respond_direct"])
+        self.assertIn("¡Hola! Soy AiHoreca", final_short["final_response"])
+
+        # Caso 2: flujo completo con 1-hop y exactamente 1 reintento E5a -> N4 -> N5 -> END
+        doc_main = RetrievedDocument(
+            chunk_id="doc-main",
+            source_file="convenio_leon_texto.md",
+            norma_titulo="Convenio León",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Salarios",
+            articulo="Art. 15",
+            tipo_contenido="articulo",
+            text="Conforme al artículo 22, el salario base es 1.304,76 € mensuales.",
+            score=0.9,
+            rerank_score=0.9,
+            matched_territorio="leon",
+        )
+        doc_hop = RetrievedDocument(
+            chunk_id="doc-hop",
+            source_file="convenio_leon_texto.md",
+            norma_titulo="Convenio León",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Pagas",
+            articulo="Art. 22",
+            tipo_contenido="articulo",
+            text="Se perciben 15 pagas anuales.",
+            score=0.85,
+            rerank_score=0.85,
+            matched_territorio="leon",
+        )
+        mock_vs.retrieve_state_layer_candidates.return_value = []
+        mock_vs.retrieve_territory_candidates.return_value = [doc_main, doc_hop]
+        mock_vs.rerank_and_select_by_territory.return_value = [doc_main]
+        mock_vs.hybrid_search.return_value = [doc_hop]
+
+        route_analysis = QueryAnalysisSchema(
+            intent="HOSPITALITY_CORE",
+            provincias_detectadas_en_turno_actual=["leon"],
+            requiere_consulta_normativa_bbdd=True,
+            requiere_convenio_provincial=True,
+            requiere_puesto_o_categoria=True,
+            oficio_coloquial_detectado="camarero",
+            categoria_profesional_aleh="Camarero/a - Grupo II",
+            area_funcional_aleh="Área Funcional 3ª",
+            consulta_autocontenida_resuelta="Salario base de camarero en León",
+        )
+        bad_synth = LegalSynthesisSchema(
+            citas_normativas=[LegalCitation(norma="Convenio León", capa_normativa="convenio_provincial", articulo_o_tabla="Art. 15", extracto_clave="1.304,76 €")],
+            respuesta_final_markdown="El salario base inventado es **9.999,99 €** conforme al Art. 15.",
+        )
+        good_synth = LegalSynthesisSchema(
+            citas_normativas=[LegalCitation(norma="Convenio León", capa_normativa="convenio_provincial", articulo_o_tabla="Art. 15", extracto_clave="1.304,76 €")],
+            respuesta_final_markdown="El salario base vigente es **1.304,76 €** mensuales en **15 pagas** conforme al Art. 15 y Art. 22.",
+        )
+        llm_calls = iter([(route_analysis, "mock-lite"), (bad_synth, "mock-synth"), (good_synth, "mock-retry")])
+        visited_full: list[str] = []
+        final_full = None
+        with patch("src.graph.nodes._call_structured_llm", side_effect=lambda **_kw: next(llm_calls)):
+            for ev_type, payload in stream_legal_query(
+                query="¿Cuánto cobra un camarero en León?",
+                session_id="ses-c0-full",
+                memory_store=self.mem,
+                compiled_graph=graph,
+            ):
+                if ev_type == "node_update":
+                    visited_full.append(payload["node"])
+                elif ev_type == "final_state":
+                    final_full = payload
+
+        self.assertEqual(
+            visited_full,
+            ["route_turn", "retrieve_context", "synthesize_response", "audit_output", "synthesize_response", "audit_output"],
+        )
+        self.assertEqual(final_full["telemetry"].retrieval_hop, 1)
+        self.assertEqual(final_full["telemetry"].audit_retries, 1)
+        self.assertTrue(final_full["audit"].passed)
+        self.assertFalse(final_full["audit"].retry_scheduled)
+        self.assertIn("doc-hop", {d.chunk_id for d in final_full["docs"]})
 
 
 if __name__ == "__main__":

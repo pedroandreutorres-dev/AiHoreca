@@ -29,7 +29,11 @@ from src.graph.nodes import _format_supported_territories_display, get_indexed_t
 from src.graph.state import (
     AuditReport,
     LegalCitation,
+    LegalSynthesisSchema,
+    RoutePlan,
+    SessionContext,
     SessionContextSlots,
+    TurnTelemetry,
     TurnUsageSummary,
     build_turn_usage_summary,
 )
@@ -65,7 +69,6 @@ class TurnExecutionPayload(BaseModel):
     user_query: str
     effective_query: str
     intent: str
-    motivo_clasificacion: str = ""
     route_decision: str
     provincia_detectada: Optional[str] = None
     territorio_normalizado: Optional[str] = None
@@ -75,10 +78,7 @@ class TurnExecutionPayload(BaseModel):
     oficio_coloquial_detectado: Optional[str] = None
     categoria_profesional_aleh: Optional[str] = None
     area_funcional_aleh: Optional[str] = None
-    query_busqueda_hibrida: str = ""
-    jerarquia_normativa_aplicada: str = ""
     citas_normativas: list[LegalCitation] = Field(default_factory=list)
-    cifras_y_datos_criticos: list[str] = Field(default_factory=list)
     retrieved_docs: list[RetrievedDocument] = Field(default_factory=list)
     audit_report: AuditReport
     updated_slots: SessionContextSlots
@@ -214,6 +214,7 @@ class AiHorecaEngineService:
                     memory_store=self.memory_store,
                     compiled_graph=self.compiled_graph,
                     db_lock=db_lock,
+                    on_progress=on_node_event,
                 ):
                     if event_type == "node_update":
                         on_node_event(payload["node"], payload.get("update") or {})
@@ -235,45 +236,62 @@ class AiHorecaEngineService:
         with db_lock:
             self._apply_retention_policy_if_due()
 
-        timings = state_out.get("node_timings_ms") or {}
+        raw_plan = state_out.get("plan")
+        plan = (
+            raw_plan
+            if isinstance(raw_plan, RoutePlan)
+            else (RoutePlan.model_validate(_to_plain_dict(raw_plan)) if raw_plan else RoutePlan())
+        )
+        raw_tel = state_out.get("telemetry")
+        telemetry = (
+            raw_tel
+            if isinstance(raw_tel, TurnTelemetry)
+            else (TurnTelemetry.model_validate(_to_plain_dict(raw_tel)) if raw_tel else TurnTelemetry())
+        )
+        timings = dict(telemetry.node_timings_ms or {})
         total_ms = round(sum(float(v) for v in timings.values()), 1)
-        raw_audit = state_out.get("audit_report") or {
-            "passed": True,
-            "has_explicit_citations": False,
-            "verified_numbers": [],
-            "unverified_numbers": [],
-            "warnings": [],
-        }
-        raw_citas = state_out.get("citas_normativas") or []
-        raw_docs = state_out.get("retrieved_docs") or []
-        raw_slots = state_out.get("session_slots") or self.memory_store.get_slots(session_id)
+        raw_audit = state_out.get("audit") or AuditReport(passed=True, has_explicit_citations=False)
+        raw_synth = state_out.get("synthesis")
+        if isinstance(raw_synth, LegalSynthesisSchema):
+            raw_citas = raw_synth.citas_normativas
+        elif isinstance(raw_synth, dict):
+            raw_citas = raw_synth.get("citas_normativas") or []
+        else:
+            raw_citas = getattr(raw_synth, "citas_normativas", None) or []
+        raw_docs = state_out.get("docs") or []
+        raw_session = state_out.get("session")
+        raw_slots = (
+            raw_session.slots
+            if isinstance(raw_session, SessionContext)
+            else (
+                raw_session.get("slots")
+                if isinstance(raw_session, dict) and "slots" in raw_session
+                else getattr(raw_session, "slots", None) or self.memory_store.get_slots(session_id)
+            )
+        )
 
         return TurnExecutionPayload(
             session_id=session_id,
             user_query=clean_query,
-            effective_query=state_out.get("effective_query") or clean_query,
-            intent=state_out.get("intent", "OUT_OF_SCOPE"),
-            motivo_clasificacion=state_out.get("motivo_clasificacion", ""),
-            route_decision=state_out.get("route_decision", "block_out_of_scope"),
-            provincia_detectada=state_out.get("provincia_detectada"),
-            territorio_normalizado=state_out.get("territorio_normalizado"),
-            territorios_normalizados=list(state_out.get("territorios_normalizados") or []),
-            retrieval_hop=int(state_out.get("retrieval_hop") or 0),
-            requiere_convenio_provincial=bool(state_out.get("requiere_convenio_provincial", False)),
-            oficio_coloquial_detectado=state_out.get("oficio_coloquial_detectado"),
-            categoria_profesional_aleh=state_out.get("categoria_profesional_aleh"),
-            area_funcional_aleh=state_out.get("area_funcional_aleh"),
-            query_busqueda_hibrida=state_out.get("query_busqueda_hibrida", ""),
-            jerarquia_normativa_aplicada=state_out.get("jerarquia_normativa_aplicada", ""),
+            effective_query=plan.effective_query or clean_query,
+            intent=plan.intent,
+            route_decision=plan.route_decision,
+            provincia_detectada=plan.raw_provincia_detectada,
+            territorio_normalizado=plan.territorio_label,
+            territorios_normalizados=list(plan.territorios),
+            retrieval_hop=int(telemetry.retrieval_hop or 0),
+            requiere_convenio_provincial=bool(plan.requiere_convenio_provincial),
+            oficio_coloquial_detectado=plan.oficio,
+            categoria_profesional_aleh=plan.categoria_aleh,
+            area_funcional_aleh=plan.area_aleh,
             citas_normativas=[LegalCitation.model_validate(_to_plain_dict(c)) for c in raw_citas],
-            cifras_y_datos_criticos=state_out.get("cifras_y_datos_criticos") or [],
             retrieved_docs=[RetrievedDocument.model_validate(_to_plain_dict(d)) for d in raw_docs],
             audit_report=AuditReport.model_validate(_to_plain_dict(raw_audit)),
             updated_slots=SessionContextSlots.model_validate(_to_plain_dict(raw_slots)),
             node_timings_ms=timings,
             total_latency_ms=total_ms,
-            models_used=state_out.get("models_used") or {},
-            token_usage=TurnUsageSummary.model_validate(_to_plain_dict(build_turn_usage_summary(state_out))),
+            models_used=dict(telemetry.models_used or {}),
+            token_usage=TurnUsageSummary.model_validate(_to_plain_dict(build_turn_usage_summary(telemetry))),
             final_response=state_out.get("final_response", ""),
         )
 
