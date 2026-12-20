@@ -190,23 +190,45 @@ def _extract_bilingual_right_es_page_cpu(page: pymupdf.Page) -> str:
 
 
 def _parse_coordinate_scale_headers(line: str) -> Optional[list[str]]:
-    """Detecta cabeceras multi-columna típicas de escalas hosteleras (estrellas, tenedores, tazas, categorías)."""
+    """Detecta cabeceras multi-columna de escalas hosteleras mediante invariantes geométricos y tipográficos."""
     clean = _normalize_unicode_spaces(line).strip()
-    if not clean:
+    if not clean or len(clean) > 160 or clean.endswith("."):
+        return None
+    if _SPANISH_DECIMALS_RE.search(clean):
+        return None
+    if re.match(r"(?i)^(?:art(?:[íi]c(?:ulo|le)|igo|ikulu\w*)|disposici[oó]n?|cap[íi]tul[oo]|cap[íi]tol)\b", clean):
         return None
     if re.fullmatch(r"(?i)SALARIO\s+BASE(?:\s+ANUAL|\s+MENSUAL)?", clean):
         return ["Categoría profesional", "Hora extra (€ / Salario base)"]
-    scale_pat = re.compile(
-        r"(?i)\b\d+\s*\*|\b\d+\s*TAZAS?\b|\b(?:LUXO|PRIMEIRA|SEGUNDA|TERCEIRA|CUARTA|ESPECIAL|PRIMERA|TERCERA)\b"
-    )
-    matches = scale_pat.findall(clean)
-    if len(matches) < 2 or re.sub(r"[\s,|/.-]+", "", scale_pat.sub("", clean)):
+
+    scale_marker_re = re.compile(r"(?:\b\d+\s*\*|\b\d+[ªºa]\b|\b(?:I|II|III|IV|V|VI|VII|VIII)\b)")
+    explicit_split = [p.strip() for p in re.split(r"\s*\|\s*|\s{2,}", clean) if p.strip()]
+    has_explicit_gaps = len(explicit_split) >= 2
+    if has_explicit_gaps:
+        raw_cols = explicit_split
+    else:
+        # Cabeceras compactas separadas por espacio simple: tokens de estrella/ordinal/romano o grupos cortos
+        compact_norm = re.sub(r"(\d+)\s+\*", r"\1*", clean)
+        raw_cols = [tok.strip(" ,;/.-") for tok in compact_norm.split() if tok.strip(" ,;/.-")]
+
+    if not (2 <= len(raw_cols) <= 12):
         return None
+    if any(len(c) > 28 or len(c.split()) > 3 or re.search(r"[,:;!?]", c) for c in raw_cols):
+        return None
+
+    has_scale_marker = any(bool(scale_marker_re.search(c)) for c in raw_cols)
+    all_short_upper = has_explicit_gaps and all(
+        c.isupper() and any(ch.isalpha() for ch in c) for c in raw_cols
+    )
+    if not (has_scale_marker or all_short_upper):
+        return None
+    if not has_explicit_gaps and not all(bool(scale_marker_re.fullmatch(c)) for c in raw_cols):
+        return None
+
     normalized_cols: list[str] = []
-    for tok in matches:
+    for tok in raw_cols:
         t = re.sub(r"^(\d+)\s+\*$", r"\1*", re.sub(r"\s+", " ", tok).strip())
-        t = re.sub(r"^(\d+)(TAZAS?)$", r"\1 \2", t, flags=re.IGNORECASE)
-        if t not in normalized_cols:
+        if t and t not in normalized_cols:
             normalized_cols.append(t)
     return ["Categoría profesional", *normalized_cols] if len(normalized_cols) >= 2 else None
 
@@ -246,12 +268,19 @@ def _collect_stream_ordered_lines(
             joined = re.sub(r"\s{2,}", " ", " ".join(seg for _, seg in sorted(rows_by_y[y_key], key=lambda item: item[0]))).strip()
             if not joined or is_bulletin_noise_line(joined, include_standalone_territory_banners=True):
                 continue
+            j_strip = joined.strip()
+            is_standalone_upper_head = (
+                3 <= len(j_strip) <= 45
+                and j_strip.isupper()
+                and any(ch.isalpha() for ch in j_strip)
+                and not re.search(r"[\d.,;:]", j_strip)
+            )
             if (
                 ordered_lines
                 and re.match(r"(?i)^[ÁA]REA\s+FUNCIONAL\b", ordered_lines[-1])
                 and not _SPANISH_DECIMALS_RE.search(joined)
-                and joined.strip() != "CATERING"
-                and not re.match(r"(?i)^(?:GRUPO\b|SECCI[ÓO]N\b|SALARIO\b|HORAS\b|BARRAS\b|T[ÁA]BOAS\b)", joined)
+                and not is_standalone_upper_head
+                and not re.match(r"(?i)^(?:GRUPO\b|SECCI[ÓO]N\b|SALARIO\b|HORAS\b|TABLAS?\b|TAULAS?\b|T[ÁA]BOAS?\b)", joined)
                 and _parse_coordinate_scale_headers(joined) is None
                 and len(joined) <= 45
             ):
@@ -314,19 +343,27 @@ def _extract_coordinate_table_stream_cpu(
             table_rows.append([label, *dec_matches])
             continue
 
-        if re.fullmatch(r"(?i)t[áa]boas?\s+salaria(?:is|les)\.?", line):
+        ln_strip = line.strip()
+        is_upper_subsection = (
+            3 <= len(ln_strip) <= 45
+            and ln_strip.isupper()
+            and any(ch.isalpha() for ch in ln_strip)
+            and not re.search(r"[\d.,;:]", ln_strip)
+            and not re.match(r"(?i)^(?:GRUPO\b|SALARIO\b|HORAS\b|ART(?:[ÍI]C|IGO)?\b|[ÁA]REA\b)", ln_strip)
+        )
+        if re.match(r"(?i)^(?:TABLAS?|TAULAS?|T[ÁA]BOAS?|TAULAK?)\s+SALARIAL(?:ES|S|IS)?\.?$", ln_strip):
             _flush_open_table()
-            out_blocks.append("## TÁBOAS SALARIAIS")
-        elif re.match(r"(?i)^(?:SALARIO\s+BASE\s+(?:MENSUAL|MANSUAL|ANUAL)|HORAS?\s+EXTRAS?)\s+20[23]\d\b", line):
+            out_blocks.append(f"## {ln_strip.rstrip('.')}")
+        elif re.match(r"(?i)^(?:SALARIO\s+BASE\s+(?:MENSUAL|ANUAL)|HORAS?\s+EXTRAS?)\s+20[23]\d\b", line):
             _flush_open_table()
-            active_banner = re.sub(r"(?i)\bMANSUAL\b", "MENSUAL", line).strip()
+            active_banner = ln_strip
             active_cols = None
-        elif re.match(r"(?i)^SECCI[ÓO]N\s+\d+[ªa]?\b", line) or line.strip() in ("CATERING", "BARRAS AMERICANAS"):
+        elif re.match(r"(?i)^SECCI[ÓO]N\s+\d+[ªa]?\b", line) or is_upper_subsection:
             if active_banner is None:
-                out_blocks.append(f"- {line.strip()}")
+                out_blocks.append(f"- {ln_strip}")
             else:
                 _flush_open_table()
-                active_section, active_cols = line.strip(), None
+                active_section, active_cols = ln_strip, None
         elif (parsed_cols := _parse_coordinate_scale_headers(line)) is not None:
             if table_rows:
                 _flush_open_table()

@@ -372,7 +372,7 @@ def _markdown_table_is_healthy(md_text: str) -> bool:
                     ):
                         return False
                     if re.search(
-                        r"(?i)\b(?:SALARIO\s+BASE\s+(?:MENSUAL|MANSUAL|ANUAL)|HORAS?\s+EXTRAS?)\s+20[23]\d\b",
+                        r"(?i)\b(?:SALARIO\s+BASE\s+(?:MENSUAL|ANUAL)|HORAS?\s+EXTRAS?)\s+20[23]\d\b",
                         row_ln,
                     ):
                         return False

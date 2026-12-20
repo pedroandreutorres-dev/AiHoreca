@@ -3345,6 +3345,42 @@ class TestAuditRemediation(unittest.TestCase):
                     span = (node.end_lineno or node.lineno) - node.lineno + 1
                     self.assertLess(span, 150, msg=f"{mod_rel}:{node.name} tiene {span} líneas")
 
+    def test_ola4_c5_pdf_stream_generalist_no_regional_literals(self) -> None:
+        """Verifica Ola 4: ausencia de literales regionales/boletín en pdf_table_stream y detección geométrica pura."""
+        from pathlib import Path
+        from src.ingestion.pdf_table_stream import _parse_coordinate_scale_headers
+
+        forbidden = (
+            "TAZAS",
+            "LUXO",
+            "PRIMEIRA",
+            "TERCEIRA",
+            "MANSUAL",
+            "BARRAS AMERICANAS",
+            "CATERING",
+            "## TÁBOAS SALARIAIS",
+        )
+        for rel in ("src/ingestion/pdf_table_stream.py", "src/ingestion/pdf_table_normalizer.py"):
+            content = Path(rel).read_text(encoding="utf-8")
+            for lit in forbidden:
+                self.assertNotIn(lit, content, msg=f"Literal regional residual '{lit}' en {rel}")
+
+        # Detección geométrica/tipográfica generalista de cabeceras multi-columna
+        self.assertEqual(
+            _parse_coordinate_scale_headers("5*  4*  3*  2*  1*"),
+            ["Categoría profesional", "5*", "4*", "3*", "2*", "1*"],
+        )
+        self.assertEqual(
+            _parse_coordinate_scale_headers("Grupo I  Grupo II  Grupo III"),
+            ["Categoría profesional", "Grupo I", "Grupo II", "Grupo III"],
+        )
+        self.assertEqual(
+            _parse_coordinate_scale_headers("1ª  2ª  3ª  4ª"),
+            ["Categoría profesional", "1ª", "2ª", "3ª", "4ª"],
+        )
+        self.assertIsNone(_parse_coordinate_scale_headers("Camarero 1.450,20 1.380,10"))
+        self.assertIsNone(_parse_coordinate_scale_headers("Artículo 12. Salario base aplicable."))
+
 
 if __name__ == "__main__":
     unittest.main()
