@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import ast
 import bisect
-import itertools
 import re
 from typing import Any, Optional
 
-from src.config import MASSIVE_COMPARISON_BATCH_THRESHOLD
 from src.domain.territories import (
     ALL_TERRITORIES_SENTINEL,
     AUTONOMOUS_COMMUNITY_EXPANSION,
@@ -476,17 +474,12 @@ def _extract_numbers_and_products(
 
 def _collect_group_auto_derived(
     group_docs: list[RetrievedDocument],
-    query_floats: list[float],
     standard_constants: set[str],
-    is_massive_group: bool,
 ) -> set[float]:
-    """Calcula cifras derivables acotadas por grupo territorial evitando explosiones combinatorias."""
+    """Calcula exclusivamente identidades unitarias directas del propio documento (sin explosión combinatoria)."""
     group_text = "\n".join(d.text for d in group_docs)
-    _, group_floats, group_inline_products, euro_group_floats = _extract_numbers_and_products(
-        group_text
-    )
+    _, group_floats, _, euro_group_floats = _extract_numbers_and_products(group_text)
 
-    surcharge_multipliers: set[float] = {1.0}
     pct_values: list[float] = []
     seen_pct: set[float] = set()
     for pm in re.finditer(
@@ -504,16 +497,14 @@ def _collect_group_auto_derived(
             if len(pct_values) >= 30:
                 break
 
+    revision_multipliers: set[float] = {1.0}
     for p_val in pct_values:
         dec_factor = round(p_val / 100.0, 4)
         mult_factor = round(1.0 + (p_val / 100.0), 4)
         standard_constants.add(f"{dec_factor:g}")
         standard_constants.add(f"{mult_factor:g}")
-        surcharge_multipliers.add(mult_factor)
-        surcharge_multipliers.add(dec_factor)
-
-    revision_multipliers = {1.0} | {m for m in surcharge_multipliers if 1.0 < m <= 1.25}
-    ratios_jornada = [1.0] + [h_val / 40.0 for h_val in query_floats]
+        if 0.0 < p_val <= 25.0:
+            revision_multipliers.add(mult_factor)
 
     annual_hours_matched: list[float] = []
     seen_hours: set[float] = set()
@@ -546,14 +537,6 @@ def _collect_group_auto_derived(
             }
         )[:8]
 
-    monthly_divisors_in_corpus = sorted(
-        {
-            v
-            for v in (set(group_floats) | group_inline_products)
-            if 100.0 <= v <= 250.0 and v not in euro_group_floats
-        }
-    )[:10]
-
     detected_pagas: set[float] = {12.0, 14.0, 15.0}
     for pm in re.finditer(
         r"(?i)\b(1[2-8](?:[.,]5)?)\s*(?:pagas?|mensualidades?|mensualitats?|paga\s+anual)\b",
@@ -577,63 +560,24 @@ def _collect_group_auto_derived(
     for p_cnt in detected_pagas:
         standard_constants.add(f"{p_cnt:g}")
 
-    daily_multipliers: set[float] = {7.0, 11.0, 12.0, 14.0, 20.0, 21.0, 22.0, 24.0, 30.0, 31.0}
-    for d_val, _d_unit, _ in _extract_duration_claims(group_text):
-        if 2 <= d_val <= 31:
-            daily_multipliers.add(float(d_val))
-
     group_derived: set[float] = set()
     for c_val in group_floats:
         if 0.5 <= c_val < 500.0:
             for rev_mult in revision_multipliers:
                 group_derived.add(round(c_val * rev_mult, 2))
-            for mult in daily_multipliers:
-                group_derived.add(round(c_val * mult, 2))
         if c_val >= 500.0:
-            for r_jor in ratios_jornada:
-                scaled_val = c_val * r_jor
-                for rev_mult in revision_multipliers:
-                    rev_val = scaled_val * rev_mult
-                    group_derived.add(round(rev_val, 2))
-                    for pagas in detected_pagas:
-                        group_derived.add(round(rev_val / pagas, 2))
-                        group_derived.add(round(rev_val * pagas, 2))
-                        group_derived.add(round(rev_val * (pagas / 12.0), 2))
+            for rev_mult in revision_multipliers:
+                rev_val = c_val * rev_mult
+                group_derived.add(round(rev_val, 2))
+                for pagas in detected_pagas:
+                    group_derived.add(round(rev_val / pagas, 2))
+                    group_derived.add(round(rev_val * pagas, 2))
+                    group_derived.add(round(rev_val * (pagas / 12.0), 2))
             for div_val in annual_hours_in_corpus:
                 for pagas in detected_pagas:
-                    base_hour = (c_val * pagas) / div_val
-                    group_derived.add(round(base_hour, 2))
-                    for rec in surcharge_multipliers:
-                        group_derived.add(round(base_hour * rec, 2))
+                    group_derived.add(round((c_val * pagas) / div_val, 2))
                 if c_val >= 8000.0:
-                    base_hour_direct = c_val / div_val
-                    group_derived.add(round(base_hour_direct, 2))
-                    for rec in surcharge_multipliers:
-                        group_derived.add(round(base_hour_direct * rec, 2))
-            for m_div in monthly_divisors_in_corpus:
-                base_month_hour = c_val / m_div
-                group_derived.add(round(base_month_hour, 2))
-                for rec in surcharge_multipliers:
-                    group_derived.add(round(base_month_hour * rec, 2))
-
-    monetary_pluses = (
-        {v for v in euro_group_floats if 1.0 <= v <= 500.0}
-        | {v for v in group_floats if 1.0 <= v <= 500.0 and abs(v - round(v)) > 1e-6}
-    )
-    candidate_pluses = sorted(monetary_pluses)[:10]
-    raw_bases = [v for v in dict.fromkeys(group_floats) if 400.0 <= v <= 4500.0]
-    if is_massive_group:
-        candidate_bases = raw_bases[:40]
-        max_k = 3
-    else:
-        derived_bases = [v for v in group_derived if 400.0 <= v <= 4500.0]
-        candidate_bases = list(dict.fromkeys(raw_bases + derived_bases))[:120]
-        max_k = 5
-
-    for base_val in candidate_bases:
-        for k_terms in range(1, min(len(candidate_pluses) + 1, max_k)):
-            for comb in itertools.combinations(candidate_pluses, k_terms):
-                group_derived.add(round(base_val + sum(comb), 2))
+                    group_derived.add(round(c_val / div_val, 2))
 
     return group_derived
 
@@ -891,12 +835,10 @@ def audit_numerical_and_citation_fidelity(
     }
     standard_constants = {"1", "7", "11", "12", "14", "15", "24", "30", "40", "60", "100", "365"}
 
-    query_floats: list[float] = []
     for q_str in norm_query_numbers:
         try:
             q_val = float(q_str)
             if 1.0 <= q_val <= 40.0:
-                query_floats.append(q_val)
                 standard_constants.add(f"{round(q_val / 40.0, 4):g}")
         except ValueError:
             pass
@@ -910,20 +852,12 @@ def audit_numerical_and_citation_fidelity(
         prov_groups.setdefault(t_key, []).append(d)
 
     if len(prov_groups) <= 1:
-        auto_derived_floats = _collect_group_auto_derived(
-            docs, query_floats, standard_constants, is_massive_group=False
-        )
+        auto_derived_floats = _collect_group_auto_derived(docs, standard_constants)
     else:
-        is_massive = len(prov_groups) > MASSIVE_COMPARISON_BATCH_THRESHOLD
         auto_derived_floats = set()
         for t_docs in prov_groups.values():
             auto_derived_floats.update(
-                _collect_group_auto_derived(
-                    t_docs + state_docs,
-                    query_floats,
-                    standard_constants,
-                    is_massive_group=is_massive,
-                )
+                _collect_group_auto_derived(t_docs + state_docs, standard_constants)
             )
 
     verified_derived_norms: set[str] = {f"{v:.2f}" for v in auto_derived_floats}

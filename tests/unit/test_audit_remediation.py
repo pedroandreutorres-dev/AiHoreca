@@ -3262,6 +3262,89 @@ class TestAuditRemediation(unittest.TestCase):
         )
         self.assertGreater(s_pref, s_old)
 
+    def test_ola3_c3_c4_pruned_auditor_multilingual_shortcuts_and_modular_nodes(self) -> None:
+        """Verifica Ola 3: auditor sin fuerza bruta multi-plus, atajos ES/CA/GL/EU y módulos cohesivos."""
+        import ast
+        from pathlib import Path
+        from src.graph.auditor import audit_numerical_and_citation_fidelity
+        from src.graph.nodes import _GLOBAL_COMPARISON_RE, _GREETING_OR_FAREWELL_RE
+        from src.graph.state import DerivedCalculation, LegalCitation, LegalSynthesisSchema
+
+        # 1. C3: una suma multi-plus NO declarada es rechazada; declarada en calculos_derivados pasa
+        doc_multi = RetrievedDocument(
+            chunk_id="mp-1",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="leon",
+            titulo_o_capitulo="Retribuciones",
+            articulo="Anexo I",
+            tipo_contenido="tabla_salarial",
+            text="Salario base mensual 1.400,00 €. Plus transporte 52,30 €. Plus vestuario 31,45 €.",
+            score=0.95,
+        )
+        cite = [
+            LegalCitation(
+                norma="Convenio Demo",
+                capa_normativa="convenio_provincial",
+                articulo_o_tabla="Anexo I",
+                extracto_clave="1.400,00 € + 52,30 € + 31,45 €",
+            )
+        ]
+        # 1400.00 + 52.30 + 31.45 = 1483.75
+        synth_undeclared = LegalSynthesisSchema(
+            citas_normativas=cite,
+            respuesta_final_markdown="Según el Anexo I, el total sumando salario base y ambos pluses es 1.483,75 €.",
+        )
+        rep_undeclared = audit_numerical_and_citation_fidelity(synth_undeclared, [doc_multi], expected_territorio="leon")
+        self.assertFalse(rep_undeclared.passed)
+        self.assertIn("1.483,75", rep_undeclared.unverified_numbers)
+
+        synth_declared = LegalSynthesisSchema(
+            citas_normativas=cite,
+            calculos_derivados=[
+                DerivedCalculation(
+                    concepto="Salario más transporte y vestuario",
+                    formula_aplicada="1400.00 + 52.30 + 31.45",
+                    operandos_base_del_corpus=["1.400,00", "52,30", "31,45"],
+                    resultado_formateado="1.483,75 €",
+                )
+            ],
+            respuesta_final_markdown="Según el Anexo I, el total sumando salario base y ambos pluses es 1.483,75 €.",
+        )
+        rep_declared = audit_numerical_and_citation_fidelity(synth_declared, [doc_multi], expected_territorio="leon")
+        self.assertTrue(rep_declared.passed, msg=rep_declared.warnings)
+        self.assertEqual(rep_declared.unverified_numbers, [])
+
+        # 2. C4: saludos/despedidas y comparativas globales simétricas ES/CA/GL/EU
+        for g in ("Bon dia", "Bona tarda", "Moltes gràcies", "Boas tardes", "Moitas grazas", "Kaixo", "Eskerrik asko"):
+            self.assertIsNotNone(_GREETING_OR_FAREWELL_RE.match(g), msg=f"No reconocido: {g}")
+            res = self.nodes.route_turn_node({"query": g, "session": SessionContext(session_id="ses-ola3-g")})
+            self.assertEqual(res["telemetry"].models_used.get("route_turn"), "cpu_deterministic_shortcut")
+        for gc in ("totes les províncies", "todas as provincias", "probintzia guztiak", "comparativa general"):
+            self.assertIsNotNone(_GLOBAL_COMPARISON_RE.search(gc), msg=f"Global no reconocido: {gc}")
+
+        # 3. C4: partición modular de nodes.py, memory.py y funciones < 150 L
+        nodes_lines = len(Path("src/graph/nodes.py").read_text(encoding="utf-8").splitlines())
+        memory_lines = len(Path("src/graph/memory.py").read_text(encoding="utf-8").splitlines())
+        self.assertLess(nodes_lines, 400, msg=f"nodes.py sigue teniendo {nodes_lines} líneas")
+        self.assertLess(memory_lines, 650, msg=f"memory.py sigue teniendo {memory_lines} líneas")
+
+        for mod_rel in (
+            "src/graph/router.py",
+            "src/graph/cross_refs.py",
+            "src/graph/comparison.py",
+            "src/graph/synthesis.py",
+            "src/app/telemetry_export.py",
+        ):
+            p = Path(mod_rel)
+            self.assertTrue(p.exists(), msg=f"Falta módulo {mod_rel}")
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=mod_rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    span = (node.end_lineno or node.lineno) - node.lineno + 1
+                    self.assertLess(span, 150, msg=f"{mod_rel}:{node.name} tiene {span} líneas")
+
 
 if __name__ == "__main__":
     unittest.main()
