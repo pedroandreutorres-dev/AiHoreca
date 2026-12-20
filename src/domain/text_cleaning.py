@@ -6,6 +6,7 @@ from functools import lru_cache
 import re
 import unicodedata
 
+from src.domain.dates import MULTILINGUAL_MONTH_PATTERN
 from src.domain.territories import (
     AUTONOMOUS_COMMUNITY_EXPANSION,
     CANONICAL_TERRITORY_MAP,
@@ -16,11 +17,7 @@ from src.domain.territories import (
 _WEEKDAY_PAT = (
     r"(?:lunes|luns|martes|mi[ée]rcoles|m[ée]rcores|jueves|xoves|viernes|venres|s[áa]bado|domingo|dilluns|dimarts|dimecres|dijous|divendres|dissabte|diumenge)"
 )
-_MONTH_PAT = (
-    r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|"
-    r"xaneiro|febreiro|maio|xu[ñn]o|xullo|setembro|outubro|novembro|decembro|"
-    r"gener|febrer|mar[çc]|abril|maig|juny|juliol|agost|setembre|octubre|novembre|desembre)"
-)
+_MONTH_PAT = rf"(?:{MULTILINGUAL_MONTH_PATTERN})"
 _SINGLE_CHAR_TOKEN_RE = re.compile(r"^(?:[A-Za-zÁÉÍÓÚÀÈÌÒÙÜÑÇáéíóúàèìòùüñç]|\.)+$")
 
 _SHARED_BULLETIN_NOISE_RE = re.compile(

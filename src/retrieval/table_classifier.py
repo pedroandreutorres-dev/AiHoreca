@@ -10,22 +10,8 @@ from statistics import median
 from typing import Optional
 import unicodedata
 
+from src.domain.dates import extract_date_spans
 from src.retrieval.schemas import LegalChunk, RetrievedDocument, TableKind
-
-SPANISH_MONTHS: dict[str, int] = {
-    "ene": 1, "enero": 1, "xaneiro": 1,
-    "feb": 2, "febrero": 2, "febreiro": 2,
-    "mar": 3, "marzo": 3,
-    "abr": 4, "abril": 4,
-    "may": 5, "mayo": 5, "maio": 5,
-    "jun": 6, "junio": 6, "xuño": 6, "xuno": 6,
-    "jul": 7, "julio": 7, "xullo": 7,
-    "ago": 8, "agosto": 8,
-    "sep": 9, "sept": 9, "septiembre": 9, "setiembre": 9, "setembro": 9,
-    "oct": 10, "octubre": 10, "outubro": 10,
-    "nov": 11, "noviembre": 11, "novembro": 11,
-    "dic": 12, "diciembre": 12, "decembro": 12,
-}
 
 _SUBORDINATE_ROLE_RE = re.compile(
     r"(?i)\b(?:ayudante(?:/a)?|axudante(?:/a)?|ajudant|auxiliar|aprendiz|segundo|segunda|2\.?[ºª]|subgobernante|subgob\.?/a|subdirector|sub)\b"
@@ -119,46 +105,6 @@ def _compile_agreement_patterns(group_name: str) -> tuple[re.Pattern[str], re.Pa
 _AGREEMENT_ALOJAMIENTO_EST_RE, _AGREEMENT_ALOJAMIENTO_ROLE_RE = _compile_agreement_patterns("alojamiento")
 _AGREEMENT_RESTAURACION_EST_RE, _AGREEMENT_RESTAURACION_ROLE_RE = _compile_agreement_patterns("restauracion")
 
-# Catálogo único de pilares laborales estatutarios universales (key, query_pattern, article_pattern, include_in_rerank_articles)
-LABOR_TOPIC_SPECS: tuple[tuple[str, str, str, bool], ...] = (
-    (
-        "pagas_extra",
-        r"(?i)pagas?\s+extra|gratificaci[óo][ns]",
-        r"(?i)gratificaci[óo]n(?:es|s)?\s+extraordinarias?|pagas?\s+extra(?:ordinaria)?s?",
-        False,
-    ),
-    (
-        "horas_extra",
-        r"(?i)horas?\s+extra(?:ordinaria)?s?|divisor\s+anual",
-        r"(?i)horas?\s+extra(?:ordinaria)?s?",
-        True,
-    ),
-    (
-        "nocturnidad",
-        r"(?i)nocturn(?:idad(?:e)?)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?",
-        r"(?i)nocturn(?:idad(?:e)?)?|(?:jornada|xornada)\s+nocturna|horas?\s+nocturnas|(?:traba[jl]{1,2}os?|complemento|plus)\s+nocturn[oa]s?",
-        True,
-    ),
-    (
-        "vacaciones",
-        r"(?i)vacaci[óo]n(?:es|s)",
-        r"(?i)vacaci[óo]n(?:es|s)",
-        True,
-    ),
-    (
-        "jornada",
-        r"(?i)(?:jornada|xornada)\s+(?:ordinaria|de\s+traba(?:jo|llo)|laboral|anual|semanal|m[áa]xima)|horas?\s+(?:anua(?:les|is)|semanales)",
-        r"(?i)^(?!.*(?:distribuci[óo]n|fraccionamiento|reducci[óo]n|adaptaci[óo]n|registro|parcial|irregular)).*\b(?:jornada|xornada)\b",
-        True,
-    ),
-    (
-        "descanso_semanal",
-        r"(?i)descansos?\s+semanal(?:es)?",
-        r"(?i)descansos?\s+semanal(?:es)?",
-        True,
-    ),
-)
-
 
 def extract_chunk_year(doc: RetrievedDocument) -> int:
     """Extrae el año específico de una tabla salarial descartando rangos generales de anexo (ej. '2023-2025') e importes en euros."""
@@ -186,51 +132,10 @@ def extract_chunk_year(doc: RetrievedDocument) -> int:
 
 def extract_chunk_date_span(doc: RetrievedDocument) -> Optional[tuple[date, date]]:
     """Resuelve el rango exacto de fechas de vigencia [inicio, fin] de una tabla o fragmento."""
-    month_alts = "|".join(sorted(SPANISH_MONTHS.keys(), key=len, reverse=True))
-    month_range_re = re.compile(
-        rf"(?i)\b(\d{{1,2}})\s*(?:de\s+)?({month_alts})\b(?:\s*(?:de\s+)?(20[2-9]\d|[2-9]\d))?"
-        rf"\s*(?:[-–—]|\b(?:al?|hasta(?:\s+el)?)\b)\s*"
-        rf"(?:el\s+)?(\d{{1,2}})\s*(?:de\s+)?({month_alts})\b\s+(?:de\s+)?(20[2-9]\d|[2-9]\d)\b"
-    )
-    num_range_re = re.compile(
-        r"(?i)\b(\d{1,2})[/.-](\d{1,2})[/.-](20[2-9]\d|[2-9]\d)\b"
-        r"\s*(?:[-–—]|\b(?:al?|hasta(?:\s+el)?)\b)\s*"
-        r"(?:el\s+)?(\d{1,2})[/.-](\d{1,2})[/.-](20[2-9]\d|[2-9]\d)\b"
-    )
-
-    def _norm_year(raw_y: str) -> int:
-        y = int(raw_y)
-        return y + 2000 if y < 100 else y
-
-    def _collect_ranges(surface: str) -> list[tuple[date, date]]:
-        found: list[tuple[date, date]] = []
-        for m in month_range_re.finditer(surface):
-            d1, m1_s, y1_s, d2, m2_s, y2_s = m.groups()
-            m1 = SPANISH_MONTHS.get(m1_s.lower(), 0)
-            m2 = SPANISH_MONTHS.get(m2_s.lower(), 0)
-            y2 = _norm_year(y2_s)
-            y1 = _norm_year(y1_s) if y1_s else (y2 - 1 if m1 > m2 else y2)
-            try:
-                dt1, dt2 = date(y1, m1, int(d1)), date(y2, m2, int(d2))
-                if dt1 <= dt2:
-                    found.append((dt1, dt2))
-            except ValueError:
-                continue
-        for m in num_range_re.finditer(surface):
-            d1, m1_s, y1_s, d2, m2_s, y2_s = m.groups()
-            try:
-                dt1 = date(_norm_year(y1_s), int(m1_s), int(d1))
-                dt2 = date(_norm_year(y2_s), int(m2_s), int(d2))
-                if dt1 <= dt2:
-                    found.append((dt1, dt2))
-            except ValueError:
-                continue
-        return found
-
     header_surface = f"{doc.titulo_o_capitulo} | {doc.articulo}"
     body = doc.text.split("\n\n", 1)[-1] if "\n\n" in doc.text else doc.text
 
-    ranges = _collect_ranges(header_surface) or _collect_ranges(body)
+    ranges = extract_date_spans(header_surface) or extract_date_spans(body)
     if ranges:
         return min(r[0] for r in ranges), max(r[1] for r in ranges)
 
@@ -285,59 +190,83 @@ def _parse_table_floats(text: str) -> list[float]:
     return values
 
 
+_CLS_TRIAL_EXCLUDE_RE = re.compile(
+    r"(?i)\b(?:per[íi]od[eo]s?\s+de\s+(?:prueba|prova)|per[íi]odo\s+de\s+probas?|proba[- ]aldi\w*)\b"
+)
+_CLS_HEADING_RE = re.compile(
+    r"(?i)\b(?:"
+    r"anexos?|annex(?:os)?|eranskin\w*|"
+    r"nivell?(?:s|es)?|maila\w*|"
+    r"categor[íi][ae]s?|kategoria\w*|"
+    r"clasificaci[óo]n?|classificaci[óo]|sailkapen\w*|"
+    r"grupos?\s+(?:profesional(?:es)?|salarial(?:es)?|de\s+(?:establecimientos|empresas))|"
+    r"grups?\s+(?:professionals?|salarials?|d['’]establiments)|"
+    r"talde\s+(?:profesional\w*|soldata\w*)|"
+    r"adscripci[óo]n|correspondencia|equivalencias?|encuadramiento|"
+    r"(?:puestos?|ocupaciones)\s+de\s+trabajo|llocs?\s+de\s+treball|lanpostu\w*|"
+    r"personal\s+de|langile\w*|establecimientos|establiments|establecementos|estatu\w*"
+    r")\b"
+)
+_CLS_SCALE_CODE_RE = re.compile(
+    r"(?i)(?:\b(?:grupo|grup|talde\w*|nivell?|maila\w*|categor[íi]a|kategoria|clase|tipo|secci[óo]n?|calificaci[óo]n?|clasificaci[óo]n?|classificaci[óo]|escala|[áa]rea\s+funcional)\s+"
+    r"(?:[ivx]{1,4}\b|\d{1,2}\.?[º°ªa]?\b|[a-e]\b|primer[oa]?|segund[oa]?|tercer[oa]?|cuart[oa]?|quint[oa]?|sext[oa]?|s[ée]ptim[oa]?|octav[oa]?|segon\w*|quart\w*|cinqu[èe]|sis[èe]|lehen\w*|bigarren\w*|especial|general)"
+    r"|\bcolumna\s+[«\"']?[a-e][»\"']?\b)"
+)
+_CLS_LIST_ITEM_RE = re.compile(r"^\s*(?:[-—*•]|\d{1,2}[º°.)\-]|[a-zA-Z]\))\s+\S+")
+
+
+def _has_structural_scale_geometry(body_text: str) -> bool:
+    """Detecta geometría tabular/enumerada de clasificación sin listas cerradas de establecimientos."""
+    lines = [ln for ln in body_text.splitlines() if ln.strip()]
+    pipe_rows = sum(1 for ln in lines if ln.strip().startswith("|") and ln.count("|") >= 2)
+    if pipe_rows >= 2 or "|" in body_text:
+        return True
+    scale_matches = {m.group(0).strip().lower() for m in _CLS_SCALE_CODE_RE.finditer(body_text)}
+    if len(scale_matches) >= 2:
+        return True
+    bullet_rows = sum(1 for ln in lines if _CLS_LIST_ITEM_RE.match(ln))
+    return bullet_rows >= 3 and (
+        bool(scale_matches) or bool(re.search(r"(?i)\b(?:establecimientos|establiments|personal|puestos)\b", body_text[:400]))
+    )
+
+
 def _classify_classification_kind(doc: RetrievedDocument | LegalChunk) -> Optional[TableKind]:
-    """Clasifica fragmentos provinciales no monetarios de niveles, categorías o tablas de antigüedad."""
+    """Clasifica fragmentos provinciales no monetarios por geometría estructural y escalas ES/CA/GL/EU."""
     if doc.capa_normativa != "convenio_provincial" or is_monetary_table(doc):
         return None
     surface = f"{doc.titulo_o_capitulo} {doc.articulo}"
-    if re.search(r"(?i)\b(?:per[íi]odos?\s+de\s+prueba|per[íi]odes?\s+de\s+prova)\b", surface):
+    if _CLS_TRIAL_EXCLUDE_RE.search(surface):
         return None
     body_text = doc.text.split("\n\n", 1)[-1]
     body_head = body_text[:350]
     is_cls = False
     if doc.tipo_contenido == "tabla_salarial":
-        is_cls = bool(
-            re.search(
-                r"(?i)\b(?:anexo|annex|nivell?s?|categor[íi]a|categories|clasificaci[óo]n|classificaci[óo]|grupos?\s+profesionales|grups?\s+professionals|personal\s+de|establecimientos|establiments)\b",
-                surface,
-            )
-        )
+        is_cls = bool(_CLS_HEADING_RE.search(surface))
     elif doc.tipo_contenido == "articulo":
         is_cls = bool(
             re.search(
-                r"(?i)\b(?:(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo])\s+(?:d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|del\s+personal)|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?))\b",
+                r"(?i)\b(?:(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo]|sailkapen\w*)\s+(?:d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments|establecementos)|del\s+personal|langileen)|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?)|soldata[- ]maila\w*)\b",
                 doc.articulo,
             )
-        ) and bool(
-            re.search(
-                r"(?i)\b(?:estrellas?|estrelles|tenedores?|forquilles|categor[íi]a\s+[a-d]|clase\s+[a-d]|tipo\s+[a-d]|grupo\s+[a-d]|nivell?\s+(?:[1-6]|[ivx]+)|secci[óo]n\s+(?:primera|segunda|[1-4][ªº]?)|hoteles?\s+de\s+[1-5]|[1-5]\s*\*)\b",
-                doc.text,
-            )
-        )
+        ) and _has_structural_scale_geometry(body_text)
     elif doc.tipo_contenido == "anexo_o_disposicion":
-        has_cls_items = "|" in body_text or bool(
-            re.search(
-                r"(?i)\b(?:estrellas?|estrelles|tenedores?|forquilles|llaves?|claus|campings?|c[àa]mpings?|hostales?|hostals?|pensiones?|pensions?|casas\s+rurales|cases\s+rurals|grupo\s+(?:[ivx]+|primero|segundo|tercero|cuarto|quinto|sexto|[a-d])|nivell?\s+(?:[ivx]+|[1-6])|calificaci[óo]n\s+(?:primera|segunda|tercera|cuarta|quinta|especial)|[áa]rea\s+funcional\s+(?:[1-6]|primera|segunda|tercera|cuarta|quinta|sexta))\b",
-                body_text,
-            )
+        has_head_scale = bool(re.search(r"(?i)\b(?:anexo|annex|eranskin\w*)\b", doc.titulo_o_capitulo)) and bool(
+            _CLS_SCALE_CODE_RE.search(body_head)
         )
-        if has_cls_items:
+        if _has_structural_scale_geometry(body_text) or has_head_scale:
             is_cls = bool(
                 re.search(
-                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos\s+de\s+trabajo|grupos?\s+salarial(?:es)?|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?)|adscripci[óo]n\s+de\s+las\s+categor[íi]as|tablas?\s+de\s+correspondencia|(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo]|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|de\s+(?:las\s+)?empresas)|clasificaci[óo]n\s+del\s+personal\s+por\s+escalas|tablas?\s+de\s+clasificaci[óo]n\s+del\s+personal|relaci[óo]n\s+de\s+categor[íi]as|categor[íi]as?\s+o\s+niveles\s+del\s+personal|equivalencias?\s+de\s+clasificaci)\b",
+                    r"(?i)\b(?:puestos?\s+de\s+trabajo|ocupaciones\s+y\s+puestos|lanpostu\w*|grupos?\s+(?:salarial(?:es)?|de\s+establecimientos)|nivell?s?\s+(?:salarial(?:es|s)?|retributivos?)|adscripci[óo]n|tablas?\s+de\s+(?:correspondencia|clasificaci[óo]n)|equivalencias?\s+de\s+clasificaci|(?:categor[íi]as?|categories|clasificaci[óo]n|classificaci[óo]|sailkapen\w*|descripci[óo]n|grupos?)\s+(?:profesional|del\s+personal|d['’]?(?:e\s+)?(?:los\s+)?(?:establecimientos|establiments)|de\s+(?:las\s+)?empresas|por\s+escalas)|relaci[óo]n\s+de\s+categor[íi]as|categor[íi]as?\s+o\s+niveles\s+del\s+personal)\b",
                     f"{surface} {body_head}",
                 )
-                or (
-                    ("anexo" in doc.titulo_o_capitulo.lower() or "annex" in doc.titulo_o_capitulo.lower())
-                    and re.search(
-                        r"(?i)\b(?:GRUPO\s+(?:[IVX]+|PRIMERO|SEGUNDO|TERCERO|CUARTO|QUINTO|SEXTO|S[ÉE]PTIMO|OCTAVO|[A-C]\b)|NIVELL?\s+(?:[IVX]+|[1-6]\.?[º°]?)|CATEGOR[ÍI]A\s+[A-D]\b|CLASIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA)|CALIFICACI[ÓO]N\s+(?:PRIMERA|SEGUNDA|TERCERA|CUARTA|QUINTA|ESPECIAL))\b",
-                        body_head,
-                    )
-                )
+                or has_head_scale
             )
     if not is_cls:
         return None
-    is_sen = any(k in surface.lower() for k in ("antigüedad", "antiguedad", "antiguitat"))
+    is_sen = any(
+        k in surface.lower()
+        for k in ("antigüedad", "antiguedad", "antiguitat", "antigüidade", "antzinatasun")
+    )
     return "seniority_classification" if is_sen else "classification"
 
 
@@ -620,10 +549,16 @@ def build_search_query(query: str, role_context: Optional[str]) -> str:
 
 
 def is_remuneration_query(query: str) -> bool:
-    """Detecta si la consulta involucra retribución, salarios, tablas, pagas extras, pluses o liquidaciones."""
+    """Respaldo multilingüe (ES/CA/GL/EU) cuando `requiere_tablas_salariales` es None."""
     return bool(
         re.search(
-            r"(?i)\b(?:sueldos?|salarios?|salarial(?:es)?|tablas?|cobrar|cobro|n[óo]minas?|retribuci[óo]n(?:es)?|pagas?|horas?\s+extras?|extraordinarias?|nocturnidad|plus(?:es)?|finiquitos?|liquidaci[óo]n|indemnizaci[óo]n|antig[üu]edad|trienios?|manutenci[óo]n|dietas?)\b",
+            r"(?i)\b(?:sueldos?|salarios?|sous?|salarial(?:s|es)?|soldata\w*|ordainsari\w*|"
+            r"tablas?|taul[ae]s?|t[áa]boas?|taula\w*|cobrar|cobro|n[óo]minas?|"
+            r"retribuci[óo]n?(?:s|es)?|pag[au]e?s?|extra(?:ordin[àa]ri[ae]s?|ordinarias?)?|"
+            r"(?:horas?|hores?)\s+extr\w*|aparteko\s+ordu\w*|nocturn\w*|gau[- ]?lan\w*|"
+            r"plus(?:os|es)?|osagarri\w*|finiquit\w*|liquidaci[óo]\w*|indemnizaci[óo]\w*|"
+            r"antig[üu]edad|antiguitat|antzinatasun\w*|trien\w*|cuatrien\w*|quinquen\w*|bien\w*|"
+            r"manutenci[óo]\w*|diet[ae]s?)\b",
             query,
         )
     )
@@ -646,16 +581,101 @@ def needs_table_retrieval(
     rerank_query: Optional[str] = None,
     role_context: Optional[str] = None,
 ) -> bool:
-    """Determina de forma generalista si la consulta requiere tablas salariales o anexos de encuadramiento/niveles."""
+    """Respaldo estructural multilingüe cuando el router LLM no especifica `requiere_tablas_salariales`."""
     clean_target = clean_intent_query(query, rerank_query, role_context)
     if is_remuneration_query(clean_target):
         return True
     return bool(
         re.search(
-            r"(?i)\b(?:tablas?|nivel(?:es)?\s+(?:salarial|retributivo)|encuadramiento|clasificaci[óo]n\s+en\s+grupos|[áa]reas?\s+funcional(?:es)?|categor[íi]as?\s+del?\s+establecimiento)\b",
+            r"(?i)\b(?:tablas?|taul[ae]s?|t[áa]boas?|taula\w*|nivell?s?\s+(?:salarial|retributiv)|maila\w*|"
+            r"encuadramiento|enquadrament|clasificaci[óo]n?|classificaci[óo]|sailkapen\w*|"
+            r"[áa]reas?\s+funcional(?:s|es)?|categor[íi][ae]s?\s+(?:d['’]?\s*(?:e\s+)?(?:los\s+)?)?(?:establecimientos|establiments)|kategoria\w*)\b",
             clean_target,
         )
     )
+
+
+def score_table_candidate(
+    doc: RetrievedDocument,
+    *,
+    slot_kind: str = "salary_matrix",
+    base_score: Optional[float] = None,
+    preferred_euro_ids: Optional[set[str]] = None,
+    stale_euro_ids: Optional[set[str]] = None,
+    target_subsector: Optional[str] = None,
+    target_tier: Optional[tuple[str, int]] = None,
+    area_pattern: Optional[re.Pattern[str]] = None,
+    role_stems: Optional[list[str]] = None,
+    aux_match_count: int = 0,
+    has_explicit_level_scale: bool = False,
+    is_estab_cls: bool = False,
+    include_seniority_tables: bool = False,
+) -> float:
+    """Puntuación aditiva continua única para alinear tablas/anexos por vigencia, tipo, subsector, área y puesto."""
+    score = float(
+        base_score
+        if base_score is not None
+        else (doc.rerank_score if doc.rerank_score is not None else (doc.score or 0.0))
+    )
+
+    if stale_euro_ids and doc.chunk_id in stale_euro_ids:
+        score -= 120.0
+    if preferred_euro_ids and slot_kind != "classification":
+        score += 40.0 if doc.chunk_id in preferred_euro_ids else -80.0
+
+    is_mon = is_monetary_table(doc)
+    is_aux = is_auxiliary_concepts_table(doc)
+    if slot_kind == "salary_matrix":
+        if doc.tipo_contenido == "tabla_salarial" and is_mon and not is_aux:
+            score += 20.0
+        elif doc.tipo_contenido == "tabla_salarial" and is_mon:
+            score += 2.0
+        else:
+            score -= 50.0
+    elif slot_kind == "classification":
+        if is_classification_level_table(doc, include_seniority_tables):
+            score += 20.0
+        if has_explicit_level_scale:
+            score += 8.0
+        if is_estab_cls:
+            score += 4.0
+    elif slot_kind in ("auxiliary_concepts", "hours_extra", "extra_pay"):
+        if doc.tipo_contenido == "tabla_salarial" and is_mon:
+            score += 18.0 if is_aux else 8.0
+        else:
+            score -= 50.0
+        if slot_kind == "auxiliary_concepts":
+            score += 10.0 * float(aux_match_count)
+
+    if target_subsector:
+        if doc_matches_establishment_subsector(doc, target_subsector):
+            score += 16.0
+        elif any(
+            doc_matches_establishment_subsector(doc, other)
+            for other in DOC_SUBSECTOR_INCLUDE
+            if other != target_subsector
+        ):
+            score -= 8.0
+
+    if target_tier is not None:
+        if doc_matches_establishment_tier(doc, target_tier[0], target_tier[1]):
+            score += 12.0
+        elif doc_declares_conflicting_establishment_tier(doc, target_tier[0], target_tier[1]):
+            score -= 10.0
+
+    if area_pattern is not None:
+        if doc_matches_area(doc, area_pattern):
+            score += 14.0
+        elif area_pattern.search(doc.text or ""):
+            score += 9.0
+
+    if role_stems:
+        if matches_primary_role_stem(doc, role_stems):
+            score += 10.0
+        elif matches_role_stem(doc, role_stems):
+            score += 5.0
+
+    return score
 
 
 def _fold_iberian(word: str) -> str:

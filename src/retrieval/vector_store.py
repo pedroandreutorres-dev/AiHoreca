@@ -871,15 +871,12 @@ class AiHorecaVectorStore:
         top_k_per_layer: int,
         aspectos_a_resolver: Optional[list[str]],
     ) -> list[RetrievedDocument]:
-        """Filtra provincias hermanas y equilibra tablas monetarias vigentes frente a clasificación."""
+        """Filtra provincias hermanas y ordena tablas con el scorer aditivo continuo compartido."""
         other_siblings = get_sibling_provinces(norm_p)
         filtered_tables = [
             t
             for t in raw_tables
-            if not any(
-                sib in f"{t.titulo_o_capitulo} {t.articulo}".lower()
-                for sib in other_siblings
-            )
+            if not any(sib in f"{t.titulo_o_capitulo} {t.articulo}".lower() for sib in other_siblings)
         ]
 
         euro_tables = [t for t in filtered_tables if tc.is_monetary_table(t)]
@@ -888,53 +885,54 @@ class AiHorecaVectorStore:
         preferred_euro_ids = tc.select_preferred_monetary_tables(euro_tables, explicit_years)
         query_subsector = tc.extract_query_establishment_subsector(clean_q)
         asks_hours_extra_q = bool(re.search(r"(?i)horas?\s+extra(?:ordinaria)?s?", clean_q))
-        aux_matchers = extract_auxiliary_query_matchers(
-            clean_q,
-            [norm_p],
-            role_stems,
-            aspectos_a_resolver,
-        )
+        aux_matchers = extract_auxiliary_query_matchers(clean_q, [norm_p], role_stems, aspectos_a_resolver)
+
         if euro_tables:
             euro_tables.sort(
-                key=lambda t: (
-                    bool(preferred_euro_ids) and t.chunk_id not in preferred_euro_ids,
-                    bool(query_subsector) and not tc.doc_matches_establishment_subsector(t, query_subsector),
-                    tc.is_auxiliary_concepts_table(t)
-                    and not (asks_hours_extra_q or doc_matches_query_auxiliary_concepts(t, aux_matchers)),
-                    bool(role_stems) and not tc.matches_primary_role_stem(t, role_stems),
-                    bool(role_stems) and not tc.matches_role_stem(t, role_stems),
-                )
+                key=lambda t: tc.score_table_candidate(
+                    t,
+                    slot_kind=(
+                        "auxiliary_concepts"
+                        if tc.is_auxiliary_concepts_table(t)
+                        and (asks_hours_extra_q or doc_matches_query_auxiliary_concepts(t, aux_matchers))
+                        else "salary_matrix"
+                    ),
+                    base_score=t.score,
+                    preferred_euro_ids=preferred_euro_ids,
+                    target_subsector=query_subsector,
+                    role_stems=role_stems,
+                    aux_match_count=sum(1 for rx in aux_matchers if rx.search(t.text or "")),
+                ),
+                reverse=True,
             )
 
+        cls_pool = [
+            t
+            for t in level_tables + anexo_docs
+            if tc.is_classification_level_table(t, include_seniority_tables)
+        ]
+        cls_pool.sort(
+            key=lambda t: tc.score_table_candidate(
+                t,
+                slot_kind="classification",
+                base_score=t.score,
+                target_subsector=query_subsector,
+                role_stems=role_stems,
+                include_seniority_tables=include_seniority_tables,
+            ),
+            reverse=True,
+        )
         top_level_candidates: list[RetrievedDocument] = []
         seen_level_sections: set[tuple[str, str]] = set()
-        classification_annexes = [
-            a
-            for a in anexo_docs
-            if tc.is_classification_level_table(a, include_seniority_tables)
-        ]
-        cls_levels = sorted(
-            [t for t in level_tables if tc.is_classification_level_table(t, include_seniority_tables)]
-            + classification_annexes,
-            key=lambda t: (
-                bool(query_subsector) and not tc.doc_matches_establishment_subsector(t, query_subsector),
-                not tc.matches_primary_role_stem(t, role_stems),
-                not tc.matches_role_stem(t, role_stems),
-            ),
-        )
-        for item in cls_levels:
+        for item in cls_pool + level_tables:
             base_art = re.sub(r"\s*\(Parte\s+\d+/\d+\)$", "", item.articulo).strip()
             sec_key = (item.titulo_o_capitulo.strip(), base_art)
-            if sec_key not in seen_level_sections:
-                top_level_candidates.append(item)
-                seen_level_sections.add(sec_key)
+            if sec_key not in seen_level_sections or item in level_tables:
+                if item not in top_level_candidates:
+                    top_level_candidates.append(item)
+                    seen_level_sections.add(sec_key)
                 if len(top_level_candidates) >= 4:
                     break
-        for item in cls_levels + level_tables:
-            if len(top_level_candidates) >= 4:
-                break
-            if item not in top_level_candidates:
-                top_level_candidates.append(item)
 
         balanced_tables: list[RetrievedDocument] = []
         for seq in (euro_tables[:8], top_level_candidates, euro_tables[8:]):

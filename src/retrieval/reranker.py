@@ -21,6 +21,7 @@ from src.config import (
     QUOTA_PROVINCIAL_TABLES,
     RETRIEVAL_FINAL_TOP_K,
 )
+from src.domain.dates import MULTILINGUAL_MONTH_PATTERN
 from src.domain.territories import CANONICAL_TERRITORY_MAP, get_parent_community
 from src.retrieval import table_classifier as tc
 from src.retrieval.schemas import RetrievedDocument
@@ -35,19 +36,9 @@ _SPECIAL_REGIME_RE = re.compile(
     r"(?i)\b(?:sin\s+experiencia|plan\s+de\s+etapas|r[ée]gimen\s+transitorio|en\s+formaci[óo]n|menor(?:es)?\s+de\s+18)\b"
 )
 _ESTAB_CLS_RE = re.compile(
-    r"(?i)\b(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+de\s+(?:los\s+)?(?:establecimientos|empresas)\b|\b(?:estrellas|tenedores)\b"
+    r"(?i)\b(?:categor[íi]as?|clasificaci[óo]n|descripci[óo]n|grupos?)\s+de\s+(?:los\s+)?(?:establecimientos|empresas)\b"
 )
 _REVISION_FILE_RE = re.compile(r"(?i)(?:_tablas|_revision|_modificacion|_paritaria)")
-
-_EXTRA_PAY_ARTICLE_PATTERN: str = next(
-    (art_pat for key, _q_pat, art_pat, _inc in tc.LABOR_TOPIC_SPECS if key == "pagas_extra"),
-    r"(?i)gratificaci[óo]n(?:es|s)?\s+extraordinarias?|pagas?\s+extra(?:ordinaria)?s?",
-)
-_SPECIFIC_ARTICLE_PATTERNS: tuple[tuple[str, str], ...] = tuple(
-    (q_pat, art_pat)
-    for _, q_pat, art_pat, include_in_rerank in tc.LABOR_TOPIC_SPECS
-    if include_in_rerank and art_pat
-)
 
 
 @dataclass
@@ -509,7 +500,11 @@ def extract_auxiliary_query_matchers(
     raw_src = " ".join([clean_intent_q or ""] + list(aspectos_a_resolver or []))
     acronyms = set(re.findall(r"\b[A-Z]{3,}\b", raw_src))
     cleaned = _strip_active_territory_aliases(_strip_accents_lower(raw_src), territorios)
-    cleaned = re.sub(r"\b(?:\d{1,2}\s+d[e']\s*)?[a-z]{3,12}\s+de(?:l)?\s+20\d{2}\b", " ", cleaned)
+    cleaned = re.sub(
+        rf"\b(?:\d{{1,2}}\s*(?:de\s+|d['’]\s*)?)?(?:{MULTILINGUAL_MONTH_PATTERN})\s*(?:de(?:l)?\s*)?20\d{{2}}\b",
+        " ",
+        cleaned,
+    )
     excluded: set[str] = set()
     for terr in territorios:
         excluded.update(re.findall(r"[a-z0-9]+", _strip_accents_lower(terr)))
@@ -592,13 +587,172 @@ def doc_matches_query_auxiliary_concepts(
     return count_query_auxiliary_concept_matches(doc, matchers) > 0
 
 
+_GENERIC_WRAPPER_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("salario", "base"), ("salario", "mensual"), ("salario", "anual"),
+        ("base", "mensual"), ("base", "anual"), ("convenio", "colectivo"),
+        ("convenio", "provincial"), ("tabla", "salarial"), ("tablas", "salariales"),
+        ("nivel", "salarial"), ("nivel", "retributivo"), ("nivel", "profesional"),
+        ("grupo", "profesional"), ("categoria", "profesional"), ("area", "funcional"),
+    }
+)
+_SPLIT_PART_SUFFIX_RE = re.compile(r"\s*\(Parte\s+\d+/\d+\)\s*$")
+_ART_HEADING_PREFIX_RE = re.compile(r"^art(?:[ií]culo|igo|icle|\.)?\s*\d+[º°ª.\-\s]*(?:bis|ter)?[.\-\s]*")
+
+
+def _article_companion_pickup(
+    ctx: _SelectionState,
+    terr_cands: list[RetrievedDocument],
+    picked_doc: RetrievedDocument,
+    matched_rx: Optional[re.Pattern[str]],
+) -> None:
+    """Completa un artículo con su parte hermana cuantitativa, revisión reciente o anexo referido."""
+    if _SPLIT_PART_SUFFIX_RE.search(picked_doc.articulo or ""):
+        base_part = _SPLIT_PART_SUFFIX_RE.sub("", picked_doc.articulo or "").strip()
+        picked_has_amounts = bool(_LEXICAL_AMOUNT_RE.search(picked_doc.text or ""))
+        if base_part and (not picked_has_amounts or matched_rx is not None):
+            _pick_documents(
+                ctx,
+                lambda d, bp=base_part, r=matched_rx: _is_normative_text(d)
+                and _SPLIT_PART_SUFFIX_RE.sub("", d.articulo or "").strip() == bp
+                and bool(_LEXICAL_AMOUNT_RE.search(d.text or ""))
+                and (r is None or bool(r.search(_strip_accents_lower(d.text or "")))),
+                1,
+                terr_cands,
+            )
+    if matched_rx is not None and not _REVISION_FILE_RE.search(picked_doc.source_file or ""):
+        _pick_newest_matching(
+            ctx,
+            terr_cands,
+            lambda d, r=matched_rx: _is_normative_text(d)
+            and bool(_REVISION_FILE_RE.search(d.source_file or ""))
+            and not re.match(r"(?i)^pre[áa]mbulo\b", (d.articulo or "").strip())
+            and (
+                bool(re.match(r"(?i)^art", (d.articulo or "").strip()))
+                or bool(re.search(r"(?i)\b\d{1,3}(?:\.\d{3})*,\d{2}\b|\b\d+(?:[.,]\d+)?\s*(?:€|euros?)", d.text))
+            )
+            and bool(r.search(_strip_accents_lower(f"{d.titulo_o_capitulo or ''} {d.articulo or ''} {d.text or ''}"))),
+        )
+    if picked_doc.tipo_contenido == "articulo" and re.search(r"(?i)\banex[oa]s?\b", picked_doc.text or ""):
+        base_pat = matched_rx.pattern if matched_rx is not None else r"."
+        _pick_newest_matching(
+            ctx,
+            terr_cands,
+            lambda d, pat=base_pat: d.tipo_contenido == "anexo_o_disposicion"
+            and not re.match(r"(?i)^art[íi]culo\b", (d.articulo or "").strip())
+            and not tc.is_classification_level_table(d, ctx.include_seniority_tables)
+            and bool(re.search(pat, _strip_accents_lower(f"{d.titulo_o_capitulo or ''} {d.articulo or ''} {d.text or ''}"))),
+        )
+
+
+def _extract_lexical_article_features(
+    ctx: _SelectionState,
+    terr_key: str,
+    corpus_views: list[tuple[RetrievedDocument, str, str]],
+) -> list[tuple[re.Pattern[str], float, int, str]]:
+    """Extrae bigramas y unigramas discriminativos ES/CA/GL/EU con pesos BM25/IDF sobre consulta y aspectos."""
+    excluded_tokens: set[str] = set(re.findall(r"[a-z0-9]+", _strip_accents_lower(terr_key)))
+    for stem in ctx.role_stems:
+        clean_stem = _strip_accents_lower(stem)
+        if len(clean_stem) >= 3:
+            excluded_tokens.add(clean_stem)
+
+    def _is_excluded_tok(tok_norm: str) -> bool:
+        if re.fullmatch(r"20\d{2}", tok_norm) or tok_norm in excluded_tokens:
+            return True
+        return any(len(s) >= 4 and tok_norm.startswith(s) for s in excluded_tokens)
+
+    raw_source = " ".join([ctx.clean_intent_q or ""] + list(ctx.aspectos_a_resolver or []))
+    acronyms = set(re.findall(r"\b[A-Z]{3,}\b", raw_source))
+    cleaned_norm_source = _strip_active_territory_aliases(_strip_accents_lower(raw_source), [terr_key])
+    cleaned_norm_source = re.sub(
+        rf"\b(?:\d{{1,2}}\s*(?:de\s+|d['’]\s*)?)?(?:{MULTILINGUAL_MONTH_PATTERN})\s*(?:de(?:l)?\s*)?20\d{{2}}\b",
+        " ",
+        cleaned_norm_source,
+    )
+    norm_tokens: list[tuple[str, str]] = [
+        (tok.upper() if tok.upper() in acronyms else tok, tok)
+        for tok in re.findall(r"[a-z]{3,}|\d+", cleaned_norm_source)
+    ]
+
+    n_docs = len(corpus_views)
+    features: list[tuple[re.Pattern[str], float, int, str]] = []
+    seen_patterns: set[str] = set()
+
+    def _register_feature(pat_str: str, boost: float, max_df_cap: int, stem_hint: str = "") -> None:
+        if pat_str in seen_patterns:
+            return
+        seen_patterns.add(pat_str)
+        rx = re.compile(pat_str, flags=re.IGNORECASE)
+        tfs = [len(rx.findall(f"{art_n}\n{body_n}")) for _d, art_n, body_n in corpus_views]
+        df = sum(1 for count in tfs if count > 0)
+        if df == 0 or df > max_df_cap:
+            return
+        idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5)) * boost
+        features.append((rx, idf, max(tfs), stem_hint))
+
+    unigram_cap = max(10, int(n_docs * 0.40))
+    phrase_cap = max(6, int(n_docs * 0.25))
+
+    for clause in re.split(r"[,.;:?¿!¡()\n]+", cleaned_norm_source):
+        clause_tokens = [tok for tok in re.findall(r"[a-z]{3,}|\d+", clause)]
+        n_ctok = len(clause_tokens)
+        for idx in range(n_ctok - 1):
+            n1 = clause_tokens[idx]
+            if n1 in _PURE_GRAMMATICAL_WORDS or _is_excluded_tok(n1) or len(n1) < 3:
+                continue
+            next_idx = idx + 1
+            connector_used = False
+            if next_idx < n_ctok - 1 and clause_tokens[next_idx] in _GRAMMATICAL_CONNECTORS:
+                connector_used = True
+                next_idx += 1
+            n2 = clause_tokens[next_idx]
+            if n2 in _PURE_GRAMMATICAL_WORDS or _is_excluded_tok(n2) or len(n2) < 3:
+                continue
+            if (n1, n2) in _GENERIC_WRAPPER_BIGRAMS:
+                continue
+            allow_compound = n2.startswith(("extra", "semanal", "anual"))
+            if n1 in _QUERY_LEXICAL_STOPWORDS and n2 in _QUERY_LEXICAL_STOPWORDS and not connector_used and not allow_compound:
+                continue
+            s1, s2 = _lexical_stem(n1), _lexical_stem(n2)
+            if s1.startswith("pag") and s2.startswith("extra"):
+                _register_feature(
+                    r"\b(?:pag[au](?:s|es)?|gratificaci[o]?n(?:es|s)?)\s+extra\w*",
+                    boost=1.35,
+                    max_df_cap=phrase_cap,
+                )
+                continue
+            if len(s1) >= 3 and len(s2) >= 3 and s1 != s2:
+                _register_feature(
+                    rf"\b{re.escape(s1)}[a-z]*(?:\s+(?:de|del|la|el|los|las|por|en|a|al))?\s+{re.escape(s2)}",
+                    boost=1.20,
+                    max_df_cap=phrase_cap,
+                )
+
+    for raw, tok_n in norm_tokens:
+        is_acronym = raw.isupper() and len(raw) >= 3
+        if (not is_acronym and len(tok_n) < 4) or tok_n in _QUERY_LEXICAL_STOPWORDS or _is_excluded_tok(tok_n):
+            continue
+        stem = tok_n if is_acronym else _lexical_stem(tok_n)
+        if len(stem) >= 3:
+            _register_feature(rf"\b{re.escape(stem)}", boost=1.0, max_df_cap=unigram_cap, stem_hint=stem)
+
+    if ctx.is_remuneration_query and not features:
+        _register_feature(
+            r"\b(?:gratificaci[o]?n(?:es|s)?\s+extraordinari\w*|pag[au](?:s|es)?\s+extra(?:ordinari\w*)?)",
+            boost=0.55,
+            max_df_cap=phrase_cap,
+        )
+    return features
+
+
 def _select_query_lexically_matched_articles(
     ctx: _SelectionState,
     terr_key: str,
     terr_cands: list[RetrievedDocument],
 ) -> None:
-    """Selección greedy MMR-BM25/IDF sobre normativa provincial para cubrir aspectos no cubiertos."""
-    if ctx.is_massive_comp or len(ctx.selected) >= ctx.active_budget:
+    """Selector único continuo MMR-BM25/IDF + cognados ibero-romances sobre consulta y aspectos."""
+    if len(ctx.selected) >= ctx.active_budget:
         return
 
     asks_scope = bool(
@@ -618,25 +772,6 @@ def _select_query_lexically_matched_articles(
     if not norm_cands:
         return
 
-    excluded_tokens: set[str] = set(re.findall(r"[a-z0-9]+", _strip_accents_lower(terr_key)))
-    for stem in ctx.role_stems:
-        clean_stem = _strip_accents_lower(stem)
-        if len(clean_stem) >= 3:
-            excluded_tokens.add(clean_stem)
-
-    def _is_excluded_tok(tok_norm: str) -> bool:
-        if re.fullmatch(r"20\d{2}", tok_norm) or tok_norm in excluded_tokens:
-            return True
-        return any(len(s) >= 4 and tok_norm.startswith(s) for s in excluded_tokens)
-
-    raw_source = " ".join([ctx.clean_intent_q or ""] + list(ctx.aspectos_a_resolver or []))
-    acronyms = set(re.findall(r"\b[A-Z]{3,}\b", raw_source))
-    cleaned_norm_source = _strip_active_territory_aliases(_strip_accents_lower(raw_source), [terr_key])
-    norm_tokens: list[tuple[str, str]] = [
-        (tok.upper() if tok.upper() in acronyms else tok, tok)
-        for tok in re.findall(r"[a-z]{3,}|\d+", cleaned_norm_source)
-    ]
-
     corpus_views: list[tuple[RetrievedDocument, str, str]] = [
         (
             d,
@@ -645,75 +780,64 @@ def _select_query_lexically_matched_articles(
         )
         for d in norm_cands
     ]
-    n_docs = len(corpus_views)
-
-    features: list[tuple[re.Pattern[str], float, int]] = []
-    seen_patterns: set[str] = set()
-
-    def _register_feature(pat_str: str, boost: float, max_df_cap: int) -> None:
-        if pat_str in seen_patterns:
-            return
-        seen_patterns.add(pat_str)
-        rx = re.compile(pat_str, flags=re.IGNORECASE)
-        tfs = [len(rx.findall(f"{art_n}\n{body_n}")) for _d, art_n, body_n in corpus_views]
-        df = sum(1 for count in tfs if count > 0)
-        if df == 0 or df > max_df_cap:
-            return
-        idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5)) * boost
-        features.append((rx, idf, max(tfs)))
-
-    unigram_cap = max(10, int(n_docs * 0.40))
-    phrase_cap = max(6, int(n_docs * 0.15))
-
-    n_tok = len(norm_tokens)
-    for idx in range(n_tok - 1):
-        _raw1, n1 = norm_tokens[idx]
-        if n1 in _PURE_GRAMMATICAL_WORDS or _is_excluded_tok(n1) or len(n1) < 3:
-            continue
-        next_idx = idx + 1
-        connector_used = False
-        if next_idx < n_tok - 1 and norm_tokens[next_idx][1] in _GRAMMATICAL_CONNECTORS:
-            connector_used = True
-            next_idx += 1
-        _raw2, n2 = norm_tokens[next_idx]
-        if n2 in _PURE_GRAMMATICAL_WORDS or _is_excluded_tok(n2) or len(n2) < 3:
-            continue
-        if n1 in _QUERY_LEXICAL_STOPWORDS and n2 in _QUERY_LEXICAL_STOPWORDS and not connector_used:
-            continue
-        s1 = _lexical_stem(n1)
-        s2 = _lexical_stem(n2)
-        if len(s1) >= 3 and len(s2) >= 3 and s1 != s2:
-            _register_feature(
-                rf"\b{re.escape(s1)}[a-z]*(?:\s+(?:de|del|la|el|los|las|por|en|a|al))?\s+{re.escape(s2)}",
-                boost=1.6,
-                max_df_cap=phrase_cap,
-            )
-
-    for raw, tok_n in norm_tokens:
-        is_acronym = raw.isupper() and len(raw) >= 3
-        if (not is_acronym and len(tok_n) < 4) or tok_n in _QUERY_LEXICAL_STOPWORDS or _is_excluded_tok(tok_n):
-            continue
-        stem = tok_n if is_acronym else _lexical_stem(tok_n)
-        if len(stem) >= 3:
-            _register_feature(rf"\b{re.escape(stem)}", boost=1.0, max_df_cap=unigram_cap)
+    features = _extract_lexical_article_features(ctx, terr_key, corpus_views)
 
     if not features:
         return
 
-    def _feature_covered(rx: re.Pattern[str], max_corpus_tf: int) -> bool:
+    def _cognate_hits(stem_hint: str, art_n: str, body_n: str) -> tuple[float, int]:
+        if not stem_hint or len(stem_hint) < 4:
+            return 0.0, 0
+        h_ok = any(tc.token_matches_iberian_stem(t, stem_hint) for t in re.findall(r"[a-z]{4,}", art_n))
+        b_cnt = sum(1 for t in re.findall(r"[a-z]{4,}", body_n) if tc.token_matches_iberian_stem(t, stem_hint))
+        return (1.0 if h_ok else 0.0), b_cnt
+
+    def _is_head_noun_match(rx: re.Pattern[str], title_clean: str) -> bool:
+        m = rx.search(title_clean)
+        return bool(m and m.start() <= 6)
+
+    heading_features = {id(rx) for rx, _idf, _m, _sh in features if any(rx.search(art_n) for _d, art_n, _b in corpus_views)}
+    head_noun_features = {
+        id(rx)
+        for rx, _idf, _m, _sh in features
+        if any(_is_head_noun_match(rx, _ART_HEADING_PREFIX_RE.sub("", art_n).strip()) for _d, art_n, _b in corpus_views)
+    }
+
+    def _covered_by_selected_heading_phrase(stem_hint: str, title_s: str) -> bool:
+        if not stem_hint:
+            return False
+        esc = re.escape(stem_hint)
+        return any(not psh and esc in prx.pattern and bool(prx.search(title_s)) for prx, _pidf, _pm, psh in features)
+
+    def _feature_covered(rx: re.Pattern[str], max_corpus_tf: int, stem_hint: str) -> bool:
         req_body_tf = 2 if max_corpus_tf >= 2 else 1
+        require_head = id(rx) in heading_features
+        require_head_noun = id(rx) in head_noun_features
         for sel_doc in ctx.selected:
             if not (_belongs_to_territory(ctx, sel_doc, terr_key) and _is_normative_text(sel_doc)):
                 continue
-            if rx.search(_strip_accents_lower(sel_doc.articulo or "")):
+            art_s = _strip_accents_lower(sel_doc.articulo or "")
+            title_s = _ART_HEADING_PREFIX_RE.sub("", art_s).strip()
+            if require_head_noun:
+                if _is_head_noun_match(rx, title_s) or _covered_by_selected_heading_phrase(stem_hint, title_s):
+                    return True
+                continue
+            if rx.search(art_s):
                 return True
+            if require_head:
+                continue
             body_s = _strip_accents_lower((sel_doc.text or "").split("\n\n", 1)[-1])
             if len(rx.findall(body_s)) >= req_body_tf:
                 return True
+            if stem_hint:
+                ch, cb = _cognate_hits(stem_hint, art_s, body_s)
+                if ch > 0 or cb >= req_body_tf:
+                    return True
         return False
 
+    companions_queue: list[tuple[RetrievedDocument, Optional[re.Pattern[str]]]] = []
     while len(ctx.selected) < ctx.active_budget:
-        uncovered = [(rx, idf) for rx, idf, m_tf in features if not _feature_covered(rx, m_tf)]
+        uncovered = [(rx, idf, sh) for rx, idf, m_tf, sh in features if not _feature_covered(rx, m_tf, sh)]
         if not uncovered:
             break
         best_doc: Optional[RetrievedDocument] = None
@@ -722,15 +846,21 @@ def _select_query_lexically_matched_articles(
         for rank_idx, (doc, art_n, body_n) in enumerate(corpus_views):
             if doc.chunk_id in ctx.selected_ids:
                 continue
+            title_clean = _ART_HEADING_PREFIX_RE.sub("", art_n).strip()
+            title_words = len(re.findall(r"[a-z]{3,}", title_clean))
+            h_weight = 3.2 / (1.0 + 0.15 * max(0, title_words - 2))
             gain = 0.0
             top_rx_for_doc: Optional[re.Pattern[str]] = None
             top_rx_val = 0.0
-            for rx, idf in uncovered:
-                h_hit = 1.0 if rx.search(art_n) else 0.0
+            for rx, idf, stem_hint in uncovered:
+                m_head = rx.search(title_clean)
+                h_hit = (1.45 if m_head.start() <= 6 else 0.70) if m_head else 0.0
                 b_tf = len(rx.findall(body_n))
+                if h_hit == 0.0 and b_tf == 0 and stem_hint:
+                    h_hit, b_tf = _cognate_hits(stem_hint, art_n, body_n)
                 if h_hit == 0.0 and b_tf == 0:
                     continue
-                term_score = idf * (3.2 * h_hit + (b_tf / (b_tf + 1.2)))
+                term_score = idf * (h_weight * h_hit + (b_tf / (b_tf + 1.2)))
                 gain += term_score
                 if term_score > top_rx_val:
                     top_rx_val = term_score
@@ -738,9 +868,9 @@ def _select_query_lexically_matched_articles(
             if gain <= 0.0:
                 continue
             if _LEXICAL_AMOUNT_RE.search(body_n):
-                gain *= 1.25
+                gain *= 1.15
             if re.search(r"\(Parte\s+[2-9]\d*/", doc.articulo or ""):
-                gain *= 0.80
+                gain *= 0.65
             gain += 1e-4 / (1.0 + rank_idx)
             if gain > best_gain:
                 best_gain = gain
@@ -750,32 +880,12 @@ def _select_query_lexically_matched_articles(
             break
         ctx.selected.append(best_doc)
         ctx.selected_ids.add(best_doc.chunk_id)
-        if best_rx is not None and not _REVISION_FILE_RE.search(best_doc.source_file or ""):
-            _pick_newest_matching(
-                ctx,
-                terr_cands,
-                lambda d, r=best_rx: _is_normative_text(d)
-                and bool(_REVISION_FILE_RE.search(d.source_file or ""))
-                and not re.match(r"(?i)^pre[áa]mbulo\b", (d.articulo or "").strip())
-                and (
-                    bool(re.match(r"(?i)^art", (d.articulo or "").strip()))
-                    or bool(re.search(r"(?i)\b\d{1,3}(?:\.\d{3})*,\d{2}\b|\b\d+(?:[.,]\d+)?\s*(?:€|euros?)", d.text))
-                )
-                and bool(r.search(_strip_accents_lower(f"{d.titulo_o_capitulo or ''} {d.articulo or ''} {d.text or ''}"))),
-            )
+        companions_queue.append((best_doc, best_rx))
 
-
-def _pick_first_tier(
-    pick_fn: Callable[[Callable[[RetrievedDocument], bool], int], None],
-    tiers: list[tuple[bool, Callable[[RetrievedDocument], bool]]],
-    stop_fn: Callable[[], bool],
-) -> None:
-    """Recorre niveles de prioridad ordenados ejecutando el primero que satisfaga stop_fn()."""
-    for enabled, pred in tiers:
-        if stop_fn():
+    for comp_doc, comp_rx in companions_queue:
+        if len(ctx.selected) >= ctx.active_budget:
             break
-        if enabled:
-            pick_fn(pred, 1)
+        _article_companion_pickup(ctx, terr_cands, comp_doc, comp_rx)
 
 
 def _has_explicit_level_scale(doc: RetrievedDocument) -> bool:
@@ -810,9 +920,8 @@ def _select_territory_articles(
     terr_key: str,
     terr_cands: list[RetrievedDocument],
     effective_article_quota: int,
-    asks_extra_pay: bool,
 ) -> None:
-    aspect_stopwords = getattr(ctx.store, "ASPECT_STOPWORDS", frozenset())
+    """Selecciona artículos y disposiciones territoriales con un único selector continuo MMR-BM25/IDF y respaldo Cohere."""
 
     def _t_normative_count() -> int:
         return sum(
@@ -828,128 +937,13 @@ def _select_territory_articles(
             )
         )
 
-    if ctx.is_remuneration_query:
-        extra_pay_art_pat = _EXTRA_PAY_ARTICLE_PATTERN
-        matched_specific_specs = [
-            (q_pat, a_pat)
-            for q_pat, a_pat in _SPECIFIC_ARTICLE_PATTERNS
-            if re.search(q_pat, f"{ctx.query} {ctx.effective_rerank_query}")
-        ]
-        if asks_extra_pay or not matched_specific_specs:
-            before_extra = len(ctx.selected)
-            _pick_first_tier(
-                lambda pred, lim: _pick_documents(ctx, pred, lim, terr_cands),
-                [
-                    (True, lambda d: _is_normative_text(d) and bool(re.search(extra_pay_art_pat, d.articulo))),
-                    (True, lambda d: _is_normative_text(d) and bool(re.search(extra_pay_art_pat, d.text))),
-                ],
-                lambda: len(ctx.selected) > before_extra,
-            )
-            if asks_extra_pay and _t_normative_count() < effective_article_quota:
-                _pick_documents(
-                    ctx,
-                    lambda d: _is_normative_text(d)
-                    and bool(re.search(r"(?i)\bpaga\s+de(?:l)?\s+[a-záéíóúüñç]{3,}", d.articulo)),
-                    1,
-                    terr_cands,
-                )
-        for _q_pat, art_pat in matched_specific_specs:
-            before_spec = len(ctx.selected)
-            _pick_first_tier(
-                lambda pred, lim: _pick_documents(ctx, pred, lim, terr_cands),
-                [
-                    (True, lambda d, p=art_pat: d.tipo_contenido == "articulo" and bool(re.match(r"(?i)^art", d.articulo.strip())) and bool(re.search(p, d.articulo)) and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo)),
-                    (True, lambda d, p=art_pat: _is_normative_text(d) and bool(re.search(p, d.articulo)) and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo)),
-                    (True, lambda d, p=art_pat: _is_normative_text(d) and bool(re.search(p, d.articulo))),
-                    (True, lambda d, p=art_pat: _is_normative_text(d) and not re.search(r"(?i)ámbito|preámbulo|comisi[óo]n\s+paritaria|inaplicaci[óo]n", d.articulo) and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo) and bool(re.search(p, d.text.split("\n\n", 1)[-1]))),
-                    (True, lambda d, p=art_pat: _is_normative_text(d) and bool(re.search(p, f"{d.articulo} {d.text[:500]}")) and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo)),
-                    (True, lambda d, p=art_pat: _is_normative_text(d) and bool(re.search(p, f"{d.articulo} {d.text[:500]}"))),
-                ],
-                lambda: len(ctx.selected) > before_spec,
-            )
-            if len(ctx.selected) == before_spec:
-                matching_selected = [
-                    s
-                    for s in ctx.selected
-                    if _belongs_to_territory(ctx, s, terr_key)
-                    and _is_normative_text(s)
-                    and bool(re.search(art_pat, f"{s.articulo} {s.text}"))
-                ]
-                if not matching_selected:
-                    _pick_first_tier(
-                        lambda pred, lim: _pick_documents(ctx, pred, lim, terr_cands),
-                        [
-                            (True, lambda d, p=art_pat: _is_normative_text(d) and bool(re.search(p, d.text)) and not re.search(r"\(Parte\s+[2-9]\d*/", d.articulo)),
-                            (True, lambda d, p=art_pat: _is_normative_text(d) and bool(re.search(p, d.text))),
-                        ],
-                        lambda: len(ctx.selected) > before_spec,
-                    )
-                else:
-                    base_part_re = re.compile(r"\s*\(Parte\s+\d+/\d+\)\s*$")
-                    selected_split_bases = {
-                        base_part_re.sub("", s.articulo).strip()
-                        for s in matching_selected
-                        if base_part_re.search(s.articulo) and not re.search(art_pat, s.articulo)
-                    }
-                    if selected_split_bases and _t_normative_count() < effective_article_quota:
-                        _pick_documents(
-                            ctx,
-                            lambda d, p=art_pat, bases=selected_split_bases: _is_normative_text(d)
-                            and base_part_re.sub("", d.articulo).strip() in bases
-                            and bool(re.search(p, d.text))
-                            and bool(re.search(r"(?i)\b\d+(?:[.,]\d+)?\s*(?:d[íi]as?|horas?|mes(?:es)?|a[ñn]os?|%|€)", d.text)),
-                            1,
-                            terr_cands,
-                        )
-            if len(ctx.selected) > before_spec:
-                picked_doc = ctx.selected[-1]
-                if not _REVISION_FILE_RE.search(picked_doc.source_file or ""):
-                    _pick_newest_matching(
-                        ctx,
-                        terr_cands,
-                        lambda d, p=art_pat: _is_normative_text(d)
-                        and bool(_REVISION_FILE_RE.search(d.source_file or ""))
-                        and not re.match(r"(?i)^pre[áa]mbulo\b", (d.articulo or "").strip())
-                        and (bool(re.match(r"(?i)^art", (d.articulo or "").strip())) or bool(re.search(r"(?i)\b\d{1,3}(?:\.\d{3})*,\d{2}\b|\b\d+(?:[.,]\d+)?\s*(?:€|euros?)", d.text)))
-                        and bool(re.search(p, f"{d.titulo_o_capitulo} {d.articulo} {d.text}")),
-                    )
-                if picked_doc.tipo_contenido == "articulo" and re.search(r"(?i)\banex[oa]s?\b", picked_doc.text):
-                    _pick_newest_matching(
-                        ctx,
-                        terr_cands,
-                        lambda d, p=art_pat: d.tipo_contenido == "anexo_o_disposicion"
-                        and not re.match(r"(?i)^art[íi]culo\b", (d.articulo or "").strip())
-                        and not tc.is_classification_level_table(d, ctx.include_seniority_tables)
-                        and bool(re.search(p, f"{d.titulo_o_capitulo} {d.articulo} {d.text}")),
-                    )
-
-    if ctx.aspectos_a_resolver and _t_normative_count() < effective_article_quota:
-        for asp in ctx.aspectos_a_resolver:
-            if _t_normative_count() >= effective_article_quota:
-                break
-            asp_tokens = [
-                tok
-                for tok in re.findall(r"[a-z0-9]{4,}", _strip_accents_lower(str(asp or "")))
-                if tok not in aspect_stopwords
-            ][:2]
-            if not asp_tokens:
-                continue
-            already_covered = any(
-                _belongs_to_territory(ctx, s, terr_key)
-                and _is_normative_text(s)
-                and all(tok[:6] in _strip_accents_lower(f"{s.articulo} {s.text[:600]}") for tok in asp_tokens)
-                for s in ctx.selected
-            )
-            if not already_covered:
-                _pick_documents(
-                    ctx,
-                    lambda d, toks=asp_tokens: _is_normative_text(d)
-                    and all(tok[:6] in _strip_accents_lower(f"{d.articulo} {d.text[:600]}") for tok in toks),
-                    1,
-                    terr_cands,
-                )
-
-    _select_query_lexically_matched_articles(ctx, terr_key, terr_cands)
+    art_budget = ctx.active_budget
+    if ctx.is_massive_comp:
+        ctx.active_budget = min(art_budget, len(ctx.selected) + effective_article_quota)
+    try:
+        _select_query_lexically_matched_articles(ctx, terr_key, terr_cands)
+    finally:
+        ctx.active_budget = art_budget
 
     _pick_documents(
         ctx,
@@ -961,34 +955,69 @@ def _select_territory_articles(
     )
 
 
+def _pick_top_scored_table(
+    ctx: _SelectionState,
+    pool: list[RetrievedDocument],
+    predicate: Callable[[RetrievedDocument], bool],
+    *,
+    slot_kind: str,
+    preferred_euro_ids: set[str],
+    limit: int = 1,
+    aux_matchers: tuple[re.Pattern[str], ...] = (),
+    include_stale: bool = False,
+) -> None:
+    """Selecciona las `limit` mejores tablas según el scorer aditivo continuo único."""
+    if limit <= 0 or len(ctx.selected) >= ctx.active_budget:
+        return
+    eligible = [
+        d
+        for d in pool
+        if d.chunk_id not in ctx.selected_ids
+        and (include_stale or d.chunk_id not in ctx.stale_euro_ids)
+        and predicate(d)
+    ]
+    if not eligible:
+        return
+    eligible.sort(
+        key=lambda d: tc.score_table_candidate(
+            d,
+            slot_kind=slot_kind,
+            preferred_euro_ids=preferred_euro_ids,
+            stale_euro_ids=ctx.stale_euro_ids,
+            target_subsector=ctx.target_subsector,
+            target_tier=ctx.target_tier,
+            area_pattern=ctx.area_pattern,
+            role_stems=ctx.role_stems,
+            aux_match_count=count_query_auxiliary_concept_matches(d, aux_matchers) if aux_matchers else 0,
+            has_explicit_level_scale=_has_explicit_level_scale(d) if slot_kind == "classification" else False,
+            is_estab_cls=False,
+            include_seniority_tables=ctx.include_seniority_tables,
+        ),
+        reverse=True,
+    )
+    _pick_documents(ctx, lambda _d: True, limit, eligible)
+
+
 def _select_territory_tables(
     ctx: _SelectionState,
     terr_key: str,
     terr_cands: list[RetrievedDocument],
-    prov_euro_tables: list[RetrievedDocument],
     preferred_euro_ids: set[str],
     needs_dual_cls_tables: bool,
     has_separate_extra_pay_table: bool,
     has_separate_concepts_table: bool,
     has_separate_hours_extra_table: bool,
     asks_aux_concepts: bool,
-    matches_asked_aux_terms: Callable[[RetrievedDocument], bool],
-    score_asked_aux_terms: Optional[Callable[[RetrievedDocument], int]] = None,
+    aux_matchers: tuple[re.Pattern[str], ...],
 ) -> None:
-    role_stems = ctx.role_stems
-    area_pattern = ctx.area_pattern
-    target_subsector = ctx.target_subsector
-    target_tier = ctx.target_tier
+    """Selecciona tablas monetarias, de clasificación y auxiliares por slots mediante scorer aditivo continuo."""
 
     def _t_tbl_count() -> int:
         return sum(
             1
             for s in ctx.selected
             if _belongs_to_territory(ctx, s, terr_key)
-            and (
-                s.tipo_contenido == "tabla_salarial"
-                or tc.is_classification_level_table(s, ctx.include_seniority_tables)
-            )
+            and (s.tipo_contenido == "tabla_salarial" or tc.is_classification_level_table(s, ctx.include_seniority_tables))
         )
 
     def _t_euro_tbl_count() -> int:
@@ -1000,52 +1029,18 @@ def _select_territory_tables(
             and tc.is_monetary_table(s)
         )
 
-    def _pick_with_period_preference(base_pred: Callable[[RetrievedDocument], bool], limit: int = 1) -> None:
-        if limit <= 0:
-            return
-        rem = limit
-        if preferred_euro_ids:
-            before_pick = len(ctx.selected)
-            _pick_documents(
-                ctx,
-                lambda d: d.chunk_id in preferred_euro_ids and base_pred(d),
-                limit,
-                terr_cands,
-            )
-            rem -= len(ctx.selected) - before_pick
-        if rem > 0:
-            _pick_documents(
-                ctx,
-                lambda d: base_pred(d) and d.chunk_id not in ctx.stale_euro_ids,
-                rem,
-                terr_cands,
-            )
-
-    def _is_base_euro(d: RetrievedDocument) -> bool:
-        return d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d) and not tc.is_auxiliary_concepts_table(d)
-
-    _pick_first_tier(
-        _pick_with_period_preference,
-        [
-            (bool(area_pattern and target_subsector and role_stems), lambda d: _is_base_euro(d) and tc.doc_matches_area(d, area_pattern) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_primary_role_stem(d, role_stems)),
-            (bool(area_pattern and target_subsector and role_stems), lambda d: _is_base_euro(d) and bool(area_pattern.search(d.text)) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_primary_role_stem(d, role_stems)),
-            (bool(area_pattern and target_subsector), lambda d: _is_base_euro(d) and tc.doc_matches_area(d, area_pattern) and tc.doc_matches_establishment_subsector(d, target_subsector)),
-            (bool(target_subsector and target_tier is not None and role_stems), lambda d: _is_base_euro(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.doc_matches_establishment_tier(d, target_tier[0], target_tier[1]) and tc.matches_primary_role_stem(d, role_stems)),
-            (bool(target_subsector and target_tier is not None), lambda d: _is_base_euro(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.doc_matches_establishment_tier(d, target_tier[0], target_tier[1])),
-            (bool(target_subsector and target_tier is not None), lambda d: _is_base_euro(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and not tc.doc_declares_conflicting_establishment_tier(d, target_tier[0], target_tier[1])),
-            (bool(target_subsector and role_stems), lambda d: _is_base_euro(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_primary_role_stem(d, role_stems)),
-            (bool(target_subsector and role_stems), lambda d: _is_base_euro(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_role_stem(d, role_stems)),
-            (bool(target_subsector), lambda d: _is_base_euro(d) and tc.doc_matches_establishment_subsector(d, target_subsector)),
-            (bool(target_subsector), lambda d: d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d) and tc.doc_matches_establishment_subsector(d, target_subsector)),
-            (bool(area_pattern and role_stems), lambda d: _is_base_euro(d) and tc.doc_matches_area(d, area_pattern) and tc.matches_primary_role_stem(d, role_stems)),
-            (bool(area_pattern and role_stems), lambda d: _is_base_euro(d) and tc.doc_matches_area(d, area_pattern) and tc.matches_role_stem(d, role_stems)),
-            (bool(area_pattern), lambda d: _is_base_euro(d) and tc.doc_matches_area(d, area_pattern)),
-            (bool(role_stems), lambda d: _is_base_euro(d) and tc.matches_role_stem(d, role_stems)),
-            (True, lambda d: _is_base_euro(d)),
-            (True, lambda d: d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d)),
-        ],
-        lambda: _t_euro_tbl_count() > 0,
-    )
+    _is_base_euro = lambda d: d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d) and not tc.is_auxiliary_concepts_table(d)
+    _pick_top_scored_table(ctx, terr_cands, _is_base_euro, slot_kind="salary_matrix", preferred_euro_ids=preferred_euro_ids, limit=1)
+    if _t_euro_tbl_count() == 0:
+        _pick_top_scored_table(
+            ctx,
+            terr_cands,
+            lambda d: d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d),
+            slot_kind="salary_matrix",
+            preferred_euro_ids=preferred_euro_ids,
+            limit=1,
+            include_stale=True,
+        )
 
     if _t_tbl_count() < ctx.effective_table_quota:
         _select_classification_tables_for_territory(
@@ -1053,115 +1048,103 @@ def _select_territory_tables(
             terr_key=terr_key,
             terr_cands=terr_cands,
             needs_dual_cls_tables=needs_dual_cls_tables,
-            has_separate_extra_pay_table=has_separate_extra_pay_table,
-            has_separate_concepts_table=has_separate_concepts_table,
-            has_separate_hours_extra_table=has_separate_hours_extra_table,
+            has_separate_secondary_euro=bool(has_separate_extra_pay_table or has_separate_concepts_table or has_separate_hours_extra_table),
             t_tbl_count_fn=_t_tbl_count,
         )
 
     if has_separate_extra_pay_table:
-        _pick_with_period_preference(
-            lambda d: d.tipo_contenido == "tabla_salarial"
-            and tc.is_monetary_table(d)
-            and bool(_EXTRA_PAY_TABLE_ROW_RE.search(d.text)),
-            1,
+        _pick_top_scored_table(
+            ctx,
+            terr_cands,
+            lambda d: d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d) and bool(_EXTRA_PAY_TABLE_ROW_RE.search(d.text)),
+            slot_kind="extra_pay",
+            preferred_euro_ids=preferred_euro_ids,
+            limit=1,
         )
 
     if has_separate_concepts_table:
-        before_aux = len(ctx.selected)
-        _is_aux_non_he = lambda d: (
-            d.tipo_contenido == "tabla_salarial"
+        _pick_top_scored_table(
+            ctx,
+            terr_cands,
+            lambda d: d.tipo_contenido == "tabla_salarial"
             and tc.is_monetary_table(d)
             and tc.is_auxiliary_concepts_table(d)
-            and not _HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")
-        )
-        best_aux_hits = (
-            max(
-                (
-                    score_asked_aux_terms(d)
-                    for d in terr_cands
-                    if _is_aux_non_he(d) and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids)
-                ),
-                default=0,
-            )
-            if score_asked_aux_terms is not None
-            else 0
-        )
-        _pick_first_tier(
-            _pick_with_period_preference,
-            [
-                (bool(target_subsector and role_stems), lambda d: _is_aux_non_he(d) and matches_asked_aux_terms(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_role_stem(d, role_stems)),
-                (bool(target_subsector), lambda d: _is_aux_non_he(d) and matches_asked_aux_terms(d) and tc.doc_matches_establishment_subsector(d, target_subsector)),
-                (best_aux_hits >= 2 and score_asked_aux_terms is not None, lambda d: _is_aux_non_he(d) and score_asked_aux_terms is not None and score_asked_aux_terms(d) == best_aux_hits),
-                (True, lambda d: _is_aux_non_he(d) and matches_asked_aux_terms(d)),
-                (True, _is_aux_non_he),
-            ],
-            lambda: len(ctx.selected) > before_aux,
+            and not _HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}"),
+            slot_kind="auxiliary_concepts",
+            preferred_euro_ids=preferred_euro_ids,
+            limit=1,
+            aux_matchers=aux_matchers,
         )
 
     if has_separate_hours_extra_table and _t_tbl_count() < ctx.effective_table_quota:
-        before_he = len(ctx.selected)
-        _is_he = lambda d: (
-            d.tipo_contenido == "tabla_salarial"
-            and tc.is_monetary_table(d)
-            and bool(_HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}"))
-        )
-        _pick_first_tier(
-            _pick_with_period_preference,
-            [
-                (bool(target_subsector and role_stems), lambda d: _is_he(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_primary_role_stem(d, role_stems)),
-                (bool(target_subsector and role_stems), lambda d: _is_he(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_role_stem(d, role_stems)),
-                (bool(role_stems), lambda d: _is_he(d) and tc.matches_primary_role_stem(d, role_stems)),
-                (bool(role_stems), lambda d: _is_he(d) and tc.matches_role_stem(d, role_stems)),
-                (True, _is_he),
-            ],
-            lambda: len(ctx.selected) > before_he,
+        _pick_top_scored_table(
+            ctx,
+            terr_cands,
+            lambda d: d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d) and bool(_HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")),
+            slot_kind="hours_extra",
+            preferred_euro_ids=preferred_euro_ids,
+            limit=1,
         )
 
-    if _t_tbl_count() < ctx.effective_table_quota and target_subsector and role_stems:
-        _pick_with_period_preference(
-            lambda d: _is_base_euro(d)
-            and tc.doc_matches_establishment_subsector(d, target_subsector)
-            and tc.matches_primary_role_stem(d, role_stems),
-            max(0, ctx.effective_table_quota - _t_tbl_count()),
+    rem_tbl = max(0, ctx.effective_table_quota - _t_tbl_count())
+    if rem_tbl > 0:
+        has_matched_subsector = bool(
+            ctx.target_subsector
+            and any(
+                _belongs_to_territory(ctx, s, terr_key)
+                and s.tipo_contenido == "tabla_salarial"
+                and tc.is_monetary_table(s)
+                and tc.doc_matches_establishment_subsector(s, ctx.target_subsector)
+                for s in ctx.selected
+            )
         )
-
-    if _t_tbl_count() < ctx.effective_table_quota and target_subsector:
-        _pick_with_period_preference(
+        has_area_tbl = bool(
+            ctx.area_pattern
+            and any(
+                _belongs_to_territory(ctx, s, terr_key)
+                and s.tipo_contenido == "tabla_salarial"
+                and tc.doc_matches_area(s, ctx.area_pattern)
+                for s in ctx.selected
+            )
+        )
+        _pick_top_scored_table(
+            ctx,
+            terr_cands,
             lambda d: d.tipo_contenido == "tabla_salarial"
-            and not tc.is_auxiliary_concepts_table(d)
-            and tc.doc_matches_establishment_subsector(d, target_subsector),
-            max(0, ctx.effective_table_quota - _t_tbl_count()),
+            and (
+                (
+                    not tc.is_auxiliary_concepts_table(d)
+                    and (_t_euro_tbl_count() == 0 or not has_area_tbl or tc.doc_matches_area(d, ctx.area_pattern))
+                    and (not has_matched_subsector or tc.doc_matches_establishment_subsector(d, ctx.target_subsector))
+                )
+                or (tc.is_auxiliary_concepts_table(d) and (_t_euro_tbl_count() == 0 or (asks_aux_concepts and doc_matches_query_auxiliary_concepts(d, aux_matchers))))
+            ),
+            slot_kind="salary_matrix",
+            preferred_euro_ids=preferred_euro_ids,
+            limit=rem_tbl,
         )
 
-    _pick_with_period_preference(
-        lambda d: d.tipo_contenido == "tabla_salarial"
-        and not tc.is_auxiliary_concepts_table(d)
-        and (
-            _t_euro_tbl_count() == 0
-            or not area_pattern
-            or not any(_belongs_to_territory(ctx, s, terr_key) and tc.doc_matches_area(s, area_pattern) for s in ctx.selected)
-            or tc.doc_matches_area(d, area_pattern)
-        ),
-        max(0, ctx.effective_table_quota - _t_tbl_count()),
-    )
 
-    has_area_tbl = bool(
-        area_pattern
-        and any(
-            _belongs_to_territory(ctx, s, terr_key)
-            and s.tipo_contenido == "tabla_salarial"
-            and tc.doc_matches_area(s, area_pattern)
-            for s in ctx.selected
-        )
-    )
-    _pick_with_period_preference(
-        lambda d: d.tipo_contenido == "tabla_salarial"
-        and (
-            (not tc.is_auxiliary_concepts_table(d) and (_t_euro_tbl_count() == 0 or not has_area_tbl or tc.doc_matches_area(d, area_pattern)))
-            or (tc.is_auxiliary_concepts_table(d) and (_t_euro_tbl_count() == 0 or (asks_aux_concepts and matches_asked_aux_terms(d))))
-        ),
-        max(0, ctx.effective_table_quota - _t_tbl_count()),
+def _is_establishment_classification_doc(doc: RetrievedDocument, ctx: _SelectionState) -> bool:
+    """Identifica tablas/anexos de clasificación de establecimientos sin enumerar vocabulario turístico."""
+    if not tc.is_classification_level_table(doc, ctx.include_seniority_tables):
+        return False
+    head_surface = f"{doc.titulo_o_capitulo} {doc.articulo}"
+    if re.search(
+        r"(?i)\b(?:grupos?\s+profesionales|puestos?\s+de\s+trabajo|[áa]rea\s+funcional|ocupaciones|del\s+personal)\b",
+        head_surface,
+    ) and not _ESTAB_CLS_RE.search(head_surface):
+        return False
+    surface = f"{head_surface} {doc.text[:1500]}"
+    if _ESTAB_CLS_RE.search(surface):
+        return True
+    if ctx.target_tier is not None and tc.doc_matches_establishment_tier(doc, ctx.target_tier[0], ctx.target_tier[1]):
+        return True
+    if tc.matches_role_stem(doc, ctx.role_stems):
+        return False
+    return bool(
+        (ctx.target_subsector and tc.doc_matches_establishment_subsector(doc, ctx.target_subsector))
+        or any(pat.search(doc.text[:1500]) for _, pat in tc.QUERY_SUBSECTOR_PATTERNS)
     )
 
 
@@ -1170,61 +1153,55 @@ def _select_classification_tables_for_territory(
     terr_key: str,
     terr_cands: list[RetrievedDocument],
     needs_dual_cls_tables: bool,
-    has_separate_extra_pay_table: bool,
-    has_separate_concepts_table: bool,
-    has_separate_hours_extra_table: bool,
+    has_separate_secondary_euro: bool,
     t_tbl_count_fn: Callable[[], int],
 ) -> None:
-    role_stems = ctx.role_stems
-    target_subsector = ctx.target_subsector
-    target_tier = ctx.target_tier
-
     def _is_cls(d: RetrievedDocument) -> bool:
         return tc.is_classification_level_table(d, ctx.include_seniority_tables)
 
     def _cls_count() -> int:
         return sum(1 for s in ctx.selected if _belongs_to_territory(ctx, s, terr_key) and _is_cls(s))
 
-    _pick_first_tier(
-        lambda pred, lim: _pick_documents(ctx, pred, lim, terr_cands),
-        [
-            (bool(target_subsector), lambda d: _is_cls(d) and _has_explicit_level_scale(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_primary_role_stem(d, role_stems)),
-            (bool(target_subsector), lambda d: _is_cls(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_primary_role_stem(d, role_stems)),
-            (bool(target_subsector), lambda d: _is_cls(d) and tc.doc_matches_establishment_subsector(d, target_subsector) and tc.matches_role_stem(d, role_stems)),
-            (bool(target_subsector), lambda d: _is_cls(d) and tc.doc_matches_establishment_subsector(d, target_subsector)),
-            (True, lambda d: _is_cls(d) and _has_explicit_level_scale(d) and tc.matches_primary_role_stem(d, role_stems)),
-            (True, lambda d: _is_cls(d) and _has_explicit_level_scale(d) and tc.matches_role_stem(d, role_stems)),
-            (True, lambda d: _is_cls(d) and tc.matches_primary_role_stem(d, role_stems)),
-            (True, lambda d: _is_cls(d) and tc.matches_role_stem(d, role_stems)),
-            (True, lambda d: _is_cls(d) and _has_explicit_level_scale(d)),
-            (True, _is_cls),
-        ],
-        lambda: _cls_count() > 0,
+    _pick_top_scored_table(
+        ctx,
+        terr_cands,
+        _is_cls,
+        slot_kind="classification",
+        preferred_euro_ids=set(),
+        limit=1,
+        include_stale=True,
     )
 
-    reserve_secondary_euro = int(has_separate_extra_pay_table or has_separate_concepts_table or has_separate_hours_extra_table)
-    if needs_dual_cls_tables and len(ctx.selected) + 1 + reserve_secondary_euro <= ctx.active_budget:
+    if needs_dual_cls_tables and len(ctx.selected) + 1 + int(has_separate_secondary_euro) <= ctx.active_budget:
         selected_cls_sections = {
             (s.titulo_o_capitulo.strip(), s.tipo_contenido)
             for s in ctx.selected
             if _belongs_to_territory(ctx, s, terr_key) and _is_cls(s)
         }
         if selected_cls_sections:
-            _is_new_cls = lambda d: _is_cls(d) and (d.titulo_o_capitulo.strip(), d.tipo_contenido) not in selected_cls_sections
-            _pick_first_tier(
-                lambda pred, lim: _pick_documents(ctx, pred, lim, terr_cands),
-                [
-                    (target_tier is not None, lambda d: _is_new_cls(d) and tc.doc_matches_establishment_tier(d, target_tier[0], target_tier[1])),
-                    (True, lambda d: _is_new_cls(d) and bool(_ESTAB_CLS_RE.search(f"{d.titulo_o_capitulo} {d.articulo} {d.text[:1500]}"))),
-                    (True, lambda d: _is_new_cls(d) and tc.matches_role_stem(d, role_stems)),
-                    (True, _is_new_cls),
-                ],
-                lambda: _cls_count() >= 2,
+            dual_cands = [
+                d
+                for d in terr_cands
+                if d.chunk_id not in ctx.selected_ids
+                and _is_cls(d)
+                and (d.titulo_o_capitulo.strip(), d.tipo_contenido) not in selected_cls_sections
+            ]
+            dual_cands.sort(
+                key=lambda d: tc.score_table_candidate(
+                    d,
+                    slot_kind="classification",
+                    target_tier=ctx.target_tier,
+                    role_stems=ctx.role_stems,
+                    is_estab_cls=_is_establishment_classification_doc(d, ctx),
+                    include_seniority_tables=ctx.include_seniority_tables,
+                ),
+                reverse=True,
             )
+            _pick_documents(ctx, lambda _d: True, 1, dual_cands)
 
     if _cls_count() == 0:
         _cls_fallback_kw = re.compile(
-            r"(?i)\b(?:anexo|annex|nivel|nivell|categor|grupo|grup|clasificaci|classificaci|establec|puesto)\b"
+            r"(?i)\b(?:anexo|annex|eranskin\w*|nivel|nivell|maila\w*|categor|kategor|grupo|grup|talde\w*|clasificaci|classificaci|sailkapen|establec|puesto)\b"
         )
         _pick_documents(
             ctx,
@@ -1232,21 +1209,88 @@ def _select_classification_tables_for_territory(
             and not tc.is_monetary_table(d)
             and not re.search(r"(?i)pre[áa]mbulo|encabezado|[íi]ndice", d.articulo)
             and (
-                (
-                    d.tipo_contenido == "tabla_salarial"
-                    and bool(_cls_fallback_kw.search(f"{d.titulo_o_capitulo} {d.articulo} {d.text[:350]}"))
-                )
-                or (
-                    d.tipo_contenido in ("articulo", "anexo_o_disposicion")
-                    and (
-                        _has_explicit_level_scale(d)
-                        or "\n|" in (d.text or "").split("\n\n", 1)[-1]
-                    )
-                )
+                (d.tipo_contenido == "tabla_salarial" and bool(_cls_fallback_kw.search(f"{d.titulo_o_capitulo} {d.articulo} {d.text[:350]}")))
+                or (d.tipo_contenido in ("articulo", "anexo_o_disposicion") and (_has_explicit_level_scale(d) or "\n|" in (d.text or "").split("\n\n", 1)[-1]))
             ),
             max(0, ctx.effective_table_quota - t_tbl_count_fn()),
             terr_cands,
         )
+
+
+def _prepare_territory_table_context(
+    ctx: _SelectionState,
+    terr_key: str,
+    terr_cands: list[RetrievedDocument],
+) -> tuple[list[RetrievedDocument], set[str], bool, bool, bool, bool, tuple[re.Pattern[str], ...]]:
+    """Precalcula tablas vigentes, marcas obsoletas y flags estructurales de desdoblamiento para el territorio."""
+    prov_euro_tables = [d for d in terr_cands if d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d)]
+    preferred_euro_ids = tc.select_preferred_monetary_tables(prov_euro_tables, ctx.explicit_years)
+    if not _SPECIAL_REGIME_RE.search(ctx.clean_intent_q):
+        pref_pool = [d for d in prov_euro_tables if d.chunk_id in preferred_euro_ids] if preferred_euro_ids else prov_euro_tables
+        general_non_aux = [d for d in pref_pool if not tc.is_auxiliary_concepts_table(d) and not _SPECIAL_REGIME_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")]
+        special_non_aux = [d for d in prov_euro_tables if not tc.is_auxiliary_concepts_table(d) and _SPECIAL_REGIME_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")]
+        if general_non_aux and special_non_aux:
+            special_ids = {d.chunk_id for d in special_non_aux}
+            ctx.stale_euro_ids.update(special_ids)
+            preferred_euro_ids -= special_ids
+
+    if preferred_euro_ids:
+        base_pref_years = [tc.extract_chunk_year(d) for d in prov_euro_tables if d.chunk_id in preferred_euro_ids and not tc.is_auxiliary_concepts_table(d)]
+        pref_min_year = min(base_pref_years or [tc.extract_chunk_year(d) for d in prov_euro_tables if d.chunk_id in preferred_euro_ids], default=0)
+        ctx.stale_euro_ids.update(d.chunk_id for d in prov_euro_tables if d.chunk_id not in preferred_euro_ids)
+        if pref_min_year > 0:
+            ctx.stale_euro_ids.update(
+                d.chunk_id
+                for d in terr_cands
+                if 0 < tc.extract_chunk_year(d) < pref_min_year
+                and (
+                    (d.tipo_contenido == "anexo_o_disposicion" and tc.is_monetary_table(d))
+                    or (d.tipo_contenido == "articulo" and bool(re.match(r"(?i)^(?:tablas?|taules?|t[áa]boas?)\s+salarial", (d.articulo or "").strip())))
+                )
+            )
+
+    distinct_cls_sections = {
+        (d.titulo_o_capitulo.strip(), d.tipo_contenido)
+        for d in terr_cands
+        if tc.is_classification_level_table(d, ctx.include_seniority_tables)
+    }
+    has_establishment_cls = any(_is_establishment_classification_doc(d, ctx) for d in terr_cands)
+    needs_dual_cls_tables = ctx.is_remuneration_query and bool(prov_euro_tables) and len(distinct_cls_sections) >= 2 and has_establishment_cls
+    asks_extra_pay = bool(re.search(r"(?i)pagas?\s+extra(?:ordinaria)?s?|gratificaci[óo]n(?:es)?\s+extraordinaria", ctx.clean_intent_q))
+    has_separate_extra_pay_table = bool(
+        asks_extra_pay
+        and len(prov_euro_tables) >= 2
+        and any(_EXTRA_PAY_TABLE_ROW_RE.search(d.text) and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids) for d in prov_euro_tables)
+    )
+    asks_hours_extra = bool(re.search(r"(?i)horas?\s+extra(?:ordinaria)?s?", ctx.clean_intent_q))
+    has_separate_hours_extra_table = bool(
+        ctx.is_remuneration_query
+        and asks_hours_extra
+        and len(prov_euro_tables) >= 2
+        and any(_HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}") and tc.is_auxiliary_concepts_table(d) and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids) for d in prov_euro_tables)
+    )
+    aux_matchers = extract_auxiliary_query_matchers(ctx.clean_intent_q, [terr_key], ctx.role_stems, ctx.aspectos_a_resolver)
+    has_separate_concepts_table = bool(
+        ctx.is_remuneration_query
+        and aux_matchers
+        and len(prov_euro_tables) >= 2
+        and any(
+            tc.is_auxiliary_concepts_table(d)
+            and not _HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")
+            and doc_matches_query_auxiliary_concepts(d, aux_matchers)
+            and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids)
+            for d in prov_euro_tables
+        )
+    )
+    return (
+        prov_euro_tables,
+        preferred_euro_ids,
+        needs_dual_cls_tables,
+        has_separate_extra_pay_table,
+        has_separate_concepts_table,
+        has_separate_hours_extra_table,
+        aux_matchers,
+    )
 
 
 def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None:
@@ -1256,135 +1300,21 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
     if any(d.rerank_score is not None for d in terr_cands):
         terr_cands = sorted(
             terr_cands,
-            key=lambda d: float(d.rerank_score or 0.0)
-            + 0.20 / (1.0 + ctx.qdrant_rank_by_id.get(d.chunk_id, 50)),
+            key=lambda d: float(d.rerank_score or 0.0) + 0.20 / (1.0 + ctx.qdrant_rank_by_id.get(d.chunk_id, 50)),
             reverse=True,
         )
 
-    prov_euro_tables = [
-        d
-        for d in terr_cands
-        if d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d)
-    ]
-    preferred_euro_ids = tc.select_preferred_monetary_tables(prov_euro_tables, ctx.explicit_years)
-    if not _SPECIAL_REGIME_RE.search(ctx.clean_intent_q):
-        pref_pool = (
-            [d for d in prov_euro_tables if d.chunk_id in preferred_euro_ids]
-            if preferred_euro_ids
-            else prov_euro_tables
-        )
-        general_non_aux = [
-            d
-            for d in pref_pool
-            if not tc.is_auxiliary_concepts_table(d)
-            and not _SPECIAL_REGIME_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")
-        ]
-        special_non_aux = [
-            d
-            for d in prov_euro_tables
-            if not tc.is_auxiliary_concepts_table(d)
-            and _SPECIAL_REGIME_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")
-        ]
-        if general_non_aux and special_non_aux:
-            special_ids = {d.chunk_id for d in special_non_aux}
-            ctx.stale_euro_ids.update(special_ids)
-            if preferred_euro_ids:
-                preferred_euro_ids -= special_ids
+    (
+        prov_euro_tables,
+        preferred_euro_ids,
+        needs_dual_cls_tables,
+        has_separate_extra_pay_table,
+        has_separate_concepts_table,
+        has_separate_hours_extra_table,
+        aux_matchers,
+    ) = _prepare_territory_table_context(ctx, terr_key, terr_cands)
 
-    if preferred_euro_ids:
-        base_pref_years = [
-            tc.extract_chunk_year(d)
-            for d in prov_euro_tables
-            if d.chunk_id in preferred_euro_ids and not tc.is_auxiliary_concepts_table(d)
-        ]
-        pref_min_year = min(
-            base_pref_years
-            or [tc.extract_chunk_year(d) for d in prov_euro_tables if d.chunk_id in preferred_euro_ids],
-            default=0,
-        )
-        ctx.stale_euro_ids.update(
-            d.chunk_id for d in prov_euro_tables if d.chunk_id not in preferred_euro_ids
-        )
-        if pref_min_year > 0:
-            ctx.stale_euro_ids.update(
-                d.chunk_id
-                for d in terr_cands
-                if 0 < tc.extract_chunk_year(d) < pref_min_year
-                and (
-                    (d.tipo_contenido == "anexo_o_disposicion" and tc.is_monetary_table(d))
-                    or (
-                        d.tipo_contenido == "articulo"
-                        and bool(re.match(r"(?i)^(?:tablas?|taules?|t[áa]boas?)\s+salarial", (d.articulo or "").strip()))
-                    )
-                )
-            )
-
-    distinct_cls_sections = {
-        (d.titulo_o_capitulo.strip(), d.tipo_contenido)
-        for d in terr_cands
-        if tc.is_classification_level_table(d, ctx.include_seniority_tables)
-    }
-    has_establishment_cls = any(
-        tc.is_classification_level_table(d, ctx.include_seniority_tables)
-        and bool(_ESTAB_CLS_RE.search(f"{d.titulo_o_capitulo} {d.articulo} {d.text[:1500]}"))
-        for d in terr_cands
-    )
-    needs_dual_cls_tables = (
-        ctx.is_remuneration_query
-        and bool(prov_euro_tables)
-        and len(distinct_cls_sections) >= 2
-        and has_establishment_cls
-    )
-    asks_extra_pay = bool(
-        re.search(
-            r"(?i)pagas?\s+extra(?:ordinaria)?s?|gratificaci[óo]n(?:es)?\s+extraordinaria",
-            ctx.clean_intent_q,
-        )
-    )
-    has_separate_extra_pay_table = bool(
-        asks_extra_pay
-        and len(prov_euro_tables) >= 2
-        and any(
-            _EXTRA_PAY_TABLE_ROW_RE.search(d.text)
-            and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids)
-            for d in prov_euro_tables
-        )
-    )
-    asks_hours_extra = bool(re.search(r"(?i)horas?\s+extra(?:ordinaria)?s?", ctx.clean_intent_q))
-    has_separate_hours_extra_table = bool(
-        ctx.is_remuneration_query
-        and asks_hours_extra
-        and len(prov_euro_tables) >= 2
-        and any(
-            _HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")
-            and tc.is_auxiliary_concepts_table(d)
-            and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids)
-            for d in prov_euro_tables
-        )
-    )
-    aux_matchers = extract_auxiliary_query_matchers(
-        ctx.clean_intent_q,
-        [terr_key],
-        ctx.role_stems,
-        ctx.aspectos_a_resolver,
-    )
-    asks_aux_concepts = bool(aux_matchers)
-
-    def _matches_asked_aux_terms(doc: RetrievedDocument) -> bool:
-        return doc_matches_query_auxiliary_concepts(doc, aux_matchers)
-
-    has_separate_concepts_table = bool(
-        ctx.is_remuneration_query
-        and asks_aux_concepts
-        and len(prov_euro_tables) >= 2
-        and any(
-            tc.is_auxiliary_concepts_table(d)
-            and not _HOURS_EXTRA_TBL_RE.search(f"{d.titulo_o_capitulo} {d.articulo}")
-            and _matches_asked_aux_terms(d)
-            and (not preferred_euro_ids or d.chunk_id in preferred_euro_ids)
-            for d in prov_euro_tables
-        )
-    )
+    distinct_cls_sections = sum(1 for d in terr_cands if tc.is_classification_level_table(d, ctx.include_seniority_tables))
     effective_article_quota = max(
         1,
         QUOTA_PROVINCIAL_ARTICLES
@@ -1399,36 +1329,25 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
         if ctx.is_massive_comp
         else ctx.active_budget
     )
-    ctx.active_budget = terr_budget
-    cls_table_slots = (
-        2
-        if needs_dual_cls_tables
-        else (1 if (distinct_cls_sections and ctx.is_remuneration_query) else 0)
-    )
+    cls_slots = 2 if needs_dual_cls_tables else (1 if (distinct_cls_sections and ctx.is_remuneration_query) else 0)
     needed_table_slots = (
         (1 if prov_euro_tables else 0)
-        + cls_table_slots
-        + (
-            1
-            if (has_separate_extra_pay_table or has_separate_concepts_table or has_separate_hours_extra_table)
-            else 0
-        )
+        + cls_slots
+        + (1 if (has_separate_extra_pay_table or has_separate_concepts_table or has_separate_hours_extra_table) else 0)
     )
     if ctx.needs_tables and needed_table_slots > 0:
-        has_hybrid_monetary_cls = any(
-            tc.is_monetary_table(d)
-            and tc.is_classification_level_table(d, ctx.include_seniority_tables)
-            for d in terr_cands
-        )
-        effective_needed = needed_table_slots - (1 if (has_hybrid_monetary_cls and needed_table_slots >= 4) else 0)
+        has_hybrid = any(tc.is_monetary_table(d) and tc.is_classification_level_table(d, ctx.include_seniority_tables) for d in terr_cands)
+        effective_needed = needed_table_slots - (1 if (has_hybrid and needed_table_slots >= 4) else 0)
         max_tbl_reserve = (
             min(effective_needed, 4)
             if (needs_dual_cls_tables or has_separate_concepts_table or has_separate_extra_pay_table)
             else ctx.effective_table_quota
         )
         ctx.active_budget = max(len(ctx.selected) + 1, terr_budget - min(effective_needed, max_tbl_reserve))
+    else:
+        ctx.active_budget = terr_budget
 
-    _select_territory_articles(ctx, terr_key, terr_cands, effective_article_quota, asks_extra_pay)
+    _select_territory_articles(ctx, terr_key, terr_cands, effective_article_quota)
     ctx.active_budget = terr_budget
     if not ctx.needs_tables:
         return
@@ -1437,15 +1356,13 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
         ctx=ctx,
         terr_key=terr_key,
         terr_cands=terr_cands,
-        prov_euro_tables=prov_euro_tables,
         preferred_euro_ids=preferred_euro_ids,
         needs_dual_cls_tables=needs_dual_cls_tables,
         has_separate_extra_pay_table=has_separate_extra_pay_table,
         has_separate_concepts_table=has_separate_concepts_table,
         has_separate_hours_extra_table=has_separate_hours_extra_table,
-        asks_aux_concepts=asks_aux_concepts,
-        matches_asked_aux_terms=_matches_asked_aux_terms,
-        score_asked_aux_terms=lambda doc: count_query_auxiliary_concept_matches(doc, aux_matchers),
+        asks_aux_concepts=bool(aux_matchers),
+        aux_matchers=aux_matchers,
     )
 
     if ctx.target_subsector and any(
@@ -1481,7 +1398,6 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
             and tc.doc_declares_conflicting_establishment_tier(d, ctx.target_tier[0], ctx.target_tier[1])
         )
 
-    # Reaprovecha huecos de presupuesto territorial no consumidos por tablas para cubrir conceptos pendientes.
     if not ctx.is_massive_comp and len(ctx.selected) < terr_budget:
         ctx.active_budget = terr_budget
         _select_query_lexically_matched_articles(ctx, terr_key, terr_cands)
@@ -1515,11 +1431,20 @@ def _select_state_quota_and_fill(ctx: _SelectionState, norm_territorios: list[st
         _pick_documents(ctx, lambda d: d.capa_normativa == "estatuto_trabajadores", QUOTA_ESTATUTO_CHUNKS - 1)
     _pick_documents(
         ctx,
-        lambda d: (ctx.needs_tables or d.tipo_contenido != "tabla_salarial")
+        lambda d: d.tipo_contenido != "tabla_salarial"
         and d.chunk_id not in ctx.stale_euro_ids
         and (d.rerank_score is None or d.rerank_score >= 0.05),
         max(0, ctx.total_budget - len(ctx.selected)),
     )
+    if ctx.needs_tables and len(ctx.selected) < ctx.total_budget:
+        _pick_documents(
+            ctx,
+            lambda d: d.tipo_contenido == "tabla_salarial"
+            and d.chunk_id not in ctx.stale_euro_ids
+            and d.table_kind != "other_table"
+            and (d.rerank_score is None or d.rerank_score >= 0.05),
+            max(0, ctx.total_budget - len(ctx.selected)),
+        )
 
 
 def rerank_and_select_by_territory(

@@ -21,6 +21,7 @@ from src.config import (
     RETRIEVAL_TOP_K_PER_LAYER,
     get_genai_client,
 )
+from src.domain.dates import EXPLICIT_DATE_MENTION_RE
 from src.domain.territories import (
     ALL_TERRITORIES_SENTINEL,
     AUTONOMOUS_COMMUNITY_EXPANSION,
@@ -374,13 +375,15 @@ class AiHorecaGraphNodes:
             if (intent == "HOSPITALITY_CORE" and not requiere_bbdd)
             else None
         )
-        if direct_conv_reply and re.search(
-            r"(?i)\bart(?:[íi]culo|\.)\s*\d+"
-            r"|\b(?:estatuto\s+de\s+los\s+trabajadores|vi\s+aleh|\baleh\b|convenio\s+(?:colectivo\s+)?(?:provincial\s+)?de\s+[a-záéíóúñ]{3,})\b"
-            r"|\b\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b"
-            r"|\b\d+(?:[.,]\d+)?\s*(?:€|euros?|%|por\s+ciento)\b"
-            r"|\b(?:plazo|l[íi]mite)\s+m[áa]ximo\s+legal|inter[ée]s\s+por\s+mora\b",
-            direct_conv_reply,
+        if direct_conv_reply and (
+            EXPLICIT_DATE_MENTION_RE.search(direct_conv_reply)
+            or re.search(
+                r"(?i)\bart(?:[íi]culo|\.)\s*\d+"
+                r"|\b(?:estatuto\s+de\s+los\s+trabajadores|vi\s+aleh|\baleh\b|convenio\s+(?:colectivo\s+)?(?:provincial\s+)?de\s+[a-záéíóúñ]{3,})\b"
+                r"|\b\d+(?:[.,]\d+)?\s*(?:€|euros?|%|por\s+ciento)\b"
+                r"|\b(?:plazo|l[íi]mite)\s+m[áa]ximo\s+legal|inter[ée]s\s+por\s+mora\b",
+                direct_conv_reply,
+            )
         ):
             logger.info("Guarda CPU: anulado cortocircuito directo por contenido jurídico/cuantitativo.")
             direct_conv_reply = None

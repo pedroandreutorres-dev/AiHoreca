@@ -2806,7 +2806,7 @@ class TestAuditRemediation(unittest.TestCase):
         ):
             self.assertFalse(hasattr(AiHorecaVectorStore, attr), msg=f"Wrapper residual: {attr}")
         self.assertTrue(len(tc.SUBSECTOR_SPECS) >= 5)
-        self.assertEqual(len(tc.LABOR_TOPIC_SPECS[0]), 4)
+        self.assertFalse(hasattr(tc, "LABOR_TOPIC_SPECS"))
 
         targets = {
             ("src/graph/nodes.py", "route_turn_node"),
@@ -2815,6 +2815,10 @@ class TestAuditRemediation(unittest.TestCase):
             ("src/graph/nodes.py", "_synthesize_massive_comparison_map_reduce"),
             ("src/graph/auditor.py", "audit_numerical_and_citation_fidelity"),
             ("src/retrieval/vector_store.py", "retrieve_territory_candidates"),
+            ("src/retrieval/reranker.py", "_select_documents_for_territory"),
+            ("src/retrieval/reranker.py", "_select_territory_articles"),
+            ("src/retrieval/reranker.py", "_select_territory_tables"),
+            ("src/retrieval/reranker.py", "_select_query_lexically_matched_articles"),
             ("src/evaluation/evaluator.py", "evaluate_golden_dataset"),
         }
         for file_rel, fn_name in targets:
@@ -3130,6 +3134,133 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertTrue(final_full["audit"].passed)
         self.assertFalse(final_full["audit"].retry_scheduled)
         self.assertIn("doc-hop", {d.chunk_id for d in final_full["docs"]})
+
+    def test_ola2_c1_c2_multilingual_dates_structural_classification_and_unified_reranker(self) -> None:
+        """Verifica Ola 2 (C2+C1): fechas ES/CA/GL/EU, clasificación estructural, retirada de LABOR_TOPIC_SPECS/_pick_first_tier y scorer aditivo."""
+        from datetime import date
+        from src.domain.dates import extract_date_spans
+        from src.graph.nodes import AiHorecaGraphNodes
+        from src.graph.state import QueryAnalysisSchema
+        from src.retrieval import reranker as rr, table_classifier as tc
+        from src.retrieval.schemas import RetrievedDocument
+
+        # 1. C2: Fechas multilingües (ES/CA/GL/EU), incluido Lleida en catalán y euskera
+        self.assertEqual(
+            extract_date_spans("del 1 de enero al 31 de diciembre de 2026"),
+            [(date(2026, 1, 1), date(2026, 12, 31))],
+        )
+        self.assertEqual(
+            extract_date_spans("de l’1 de juliol de 2024 i el 30 de juny del 2025"),
+            [(date(2024, 7, 1), date(2025, 6, 30))],
+        )
+        self.assertEqual(
+            extract_date_spans("do 1 de xaneiro ao 31 de decembro de 2025"),
+            [(date(2025, 1, 1), date(2025, 12, 31))],
+        )
+        self.assertEqual(
+            extract_date_spans("2026ko urtarrilaren 1etik abenduaren 31ra"),
+            [(date(2026, 1, 1), date(2026, 12, 31))],
+        )
+
+        # 2. C2: Guarda de respuesta directa intercepta fechas cooficiales (catalán / euskera)
+        for co_reply in (
+            "Vigencia fins al 30 de juny del 2025 segons les taules.",
+            "Indarraldia urtarrilaren 1etik abenduaren 31ra arte.",
+        ):
+            analysis = QueryAnalysisSchema(
+                intent="HOSPITALITY_CORE",
+                requiere_consulta_normativa_bbdd=False,
+                requiere_convenio_provincial=False,
+                requiere_puesto_o_categoria=False,
+                consulta_autocontenida_resuelta="Vigencia",
+                respuesta_conversacional_directa=co_reply,
+            )
+            direct, req_db, g_route, _ = AiHorecaGraphNodes._sanitize_direct_reply_and_route(
+                analysis,
+                "HOSPITALITY_CORE",
+                False,
+                False,
+                False,
+            )
+            self.assertIsNone(direct, msg=co_reply)
+            self.assertTrue(req_db, msg=co_reply)
+            self.assertEqual(g_route, "retrieve_context")
+
+        # 3. C2: Clasificación estructural sin listas de sustantivos turísticos + soporte ES/CA/GL/EU
+        anexo_es = RetrievedDocument(
+            chunk_id="c2-es",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="demo",
+            titulo_o_capitulo="ANEXO I",
+            articulo="Clasificación de establecimientos",
+            tipo_contenido="anexo_o_disposicion",
+            text="Grupo A: Alojamientos clase primera.\nGrupo B: Alojamientos clase segunda.\n- Modalidad 1\n- Modalidad 2\n- Modalidad 3",
+            score=0.7,
+        )
+        anexo_eu = RetrievedDocument(
+            chunk_id="c2-eu",
+            source_file="convenio_eu.md",
+            norma_titulo="Hitarmen Demo",
+            capa_normativa="convenio_provincial",
+            territorio="vizcaya",
+            titulo_o_capitulo="II. ERANSKINA — Antzinatasun sailkapena",
+            articulo="Langileen sailkapena",
+            tipo_contenido="tabla_salarial",
+            text="| Talde I | Maila 1 |\n| Talde II | Maila 2 |",
+            score=0.7,
+        )
+        self.assertEqual(tc.classify_table_kind(anexo_es), "classification")
+        self.assertEqual(tc.classify_table_kind(anexo_eu), "seniority_classification")
+
+        # 4. C1: Retirada de LABOR_TOPIC_SPECS, _pick_first_tier y scorer aditivo monótono
+        self.assertFalse(hasattr(tc, "LABOR_TOPIC_SPECS"))
+        self.assertFalse(hasattr(tc, "SPANISH_MONTHS"))
+        self.assertFalse(hasattr(rr, "_pick_first_tier"))
+        self.assertFalse(hasattr(rr, "_SPECIFIC_ARTICLE_PATTERNS"))
+
+        tbl_pref_rest = RetrievedDocument(
+            chunk_id="t-pref-rest",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="demo",
+            titulo_o_capitulo="Tablas 2026 — Restauración",
+            articulo="AF 3ª Restaurante: Camarero/a",
+            tipo_contenido="tabla_salarial",
+            text="| Camarero/a | 1.450,00 € |",
+            score=0.6,
+            rerank_score=0.6,
+        )
+        tbl_old_hotel = RetrievedDocument(
+            chunk_id="t-old-hotel",
+            source_file="convenio_demo.md",
+            norma_titulo="Convenio Demo",
+            capa_normativa="convenio_provincial",
+            territorio="demo",
+            titulo_o_capitulo="Tablas 2023 — Hoteles 5*",
+            articulo="AF 3ª: Camarero/a",
+            tipo_contenido="tabla_salarial",
+            text="| Camarero/a | 1.310,00 € |",
+            score=0.95,
+            rerank_score=0.95,
+        )
+        s_pref = tc.score_table_candidate(
+            tbl_pref_rest,
+            slot_kind="salary_matrix",
+            preferred_euro_ids={"t-pref-rest"},
+            target_subsector="restauracion",
+            role_stems=["camarer"],
+        )
+        s_old = tc.score_table_candidate(
+            tbl_old_hotel,
+            slot_kind="salary_matrix",
+            preferred_euro_ids={"t-pref-rest"},
+            target_subsector="restauracion",
+            role_stems=["camarer"],
+        )
+        self.assertGreater(s_pref, s_old)
 
 
 if __name__ == "__main__":
