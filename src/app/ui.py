@@ -176,12 +176,18 @@ def _extract_plan_fields(update: dict[str, Any]) -> tuple[str, str, Optional[str
     if plan is None:
         return "", "OUT_OF_SCOPE", None, []
     if isinstance(plan, dict):
-        return (
-            str(plan.get("route_decision") or ""),
-            str(plan.get("intent") or "OUT_OF_SCOPE"),
-            plan.get("territorio_label"),
-            list(plan.get("territorios") or []),
-        )
+        terrs = list(plan.get("territorios") or [])
+        scope = str(plan.get("scope") or "")
+        intent = str(plan.get("intent") or "OUT_OF_SCOPE")
+        label = plan.get("territorio_label")
+        if label is None:
+            if scope == "all_territories":
+                label = "todas_las_provincias"
+            elif terrs:
+                label = terrs[0] if len(terrs) == 1 else ",_".join(terrs)
+            elif intent == "UNSUPPORTED_PROVINCE":
+                label = plan.get("raw_provincia_detectada")
+        return str(plan.get("route_decision") or ""), intent, label, terrs
     return (
         str(getattr(plan, "route_decision", "") or ""),
         str(getattr(plan, "intent", "OUT_OF_SCOPE") or "OUT_OF_SCOPE"),
@@ -322,16 +328,18 @@ def _render_turn_sources_drawer(telemetry: TurnExecutionPayload) -> None:
 
 def _render_turn_xray_panel(telemetry: TurnExecutionPayload) -> None:
     """Renderiza el panel desplegable de auditoría técnica (telemetría RAG + Guardrail Nodo 5)."""
+    plan = telemetry.plan
+    tel = telemetry.telemetry
     route_badge = {
         "parallel_retrieve": "RAG Híbrido 3 Capas + Síntesis",
         "ask_clarification": "Gatekeeper HITL (Falta Contexto)",
         "block_out_of_scope": "Guardrail de Entrada (Bloqueo 0 Tokens)",
-    }.get(telemetry.route_decision, telemetry.route_decision)
+    }.get(plan.route_decision, plan.route_decision)
 
     terr_display = (
-        _short_territory_display(telemetry.territorio_normalizado, telemetry.territorios_normalizados)
-        if (telemetry.territorio_normalizado or telemetry.territorios_normalizados)
-        else (telemetry.provincia_detectada or "Estatal/N/A")
+        _short_territory_display(plan.territorio_label, plan.territorios)
+        if (plan.territorio_label or plan.territorios)
+        else (plan.raw_provincia_detectada or "Estatal/N/A")
     )
     audit_status = "PASSED (0 Alucinaciones)" if telemetry.audit_report.passed else "ALERTA DE AUDITORÍA"
     expander_title = (
@@ -352,25 +360,22 @@ def _render_turn_xray_panel(telemetry: TurnExecutionPayload) -> None:
 
         with tab_route:
             c1, c2, c3 = st.columns(3)
-            c1.metric("Intención Detectada", telemetry.intent)
-            c2.metric("Decisión de Ruta", telemetry.route_decision)
+            c1.metric("Intención Detectada", plan.intent)
+            c2.metric("Decisión de Ruta", plan.route_decision)
             c3.metric("Territorio Activo", terr_display)
 
             st.markdown(f"**Consulta Original del Turno:** `{telemetry.user_query}`")
-            st.markdown(f"**Consulta Autocontenida Resuelta (`effective_query`):** `{telemetry.effective_query}`")
+            st.markdown(f"**Consulta Autocontenida Resuelta (`effective_query`):** `{plan.effective_query or telemetry.user_query}`")
             st.markdown(
-                f"**Encuadramiento VI ALEH:** Oficio=`{telemetry.oficio_coloquial_detectado or 'N/A'}` | "
-                f"Categoría=`{telemetry.categoria_profesional_aleh or 'N/A'}` | "
-                f"Área Funcional=`{telemetry.area_funcional_aleh or 'N/A'}`"
+                f"**Encuadramiento VI ALEH:** Oficio=`{plan.oficio or 'N/A'}` | "
+                f"Categoría=`{plan.categoria_aleh or 'N/A'}` | "
+                f"Área Funcional=`{plan.area_aleh or 'N/A'}`"
             )
-            if len(telemetry.territorios_normalizados) > 1 or telemetry.retrieval_hop > 0:
-                par_lbl = _short_territory_display(
-                    telemetry.territorio_normalizado,
-                    telemetry.territorios_normalizados,
-                )
+            if len(plan.territorios) > 1 or tel.retrieval_hop > 0:
+                par_lbl = _short_territory_display(plan.territorio_label, plan.territorios)
                 st.caption(
-                    f"Territorios paralelos: `{par_lbl}` ({len(telemetry.territorios_normalizados)}) | "
-                    f"Saltos de expansión (`retrieval_hop`): `{telemetry.retrieval_hop}`"
+                    f"Territorios paralelos: `{par_lbl}` ({len(plan.territorios)}) | "
+                    f"Saltos de expansión (`retrieval_hop`): `{tel.retrieval_hop}`"
                 )
 
         with tab_audit:
@@ -440,7 +445,7 @@ def _render_turn_xray_panel(telemetry: TurnExecutionPayload) -> None:
                     f"Context Cache: `{tu.cached_tokens:,}` tok | "
                     f"Llamadas LLM: `{tu.llm_calls}` | "
                     f"Failovers LLM: `{tu.llm_failovers}` "
-                    f"(429=`{tu.rate_limit_429_count}`, 503/504=`{tu.server_503_504_count}`, trunc=`{tu.truncated_retries}`)"
+                    f"(429=`{tu.error_counts.get('429', 0)}`, 503/504=`{tu.error_counts.get('503_504', 0)}`, trunc=`{tu.error_counts.get('truncated', 0)}`)"
                 )
 
             if tu.steps:
@@ -468,9 +473,9 @@ def _render_turn_xray_panel(telemetry: TurnExecutionPayload) -> None:
                 st.dataframe(step_rows, use_container_width=True, hide_index=True)
 
             st.markdown("#### Desglose de Latencia por Nodo (ms)")
-            st.json(telemetry.node_timings_ms)
+            st.json(tel.node_timings_ms)
             st.markdown("#### Modelos Utilizados en cada Etapa")
-            st.json(telemetry.models_used)
+            st.json(tel.models_used)
 
 
 def _render_sidebar(service: AiHorecaEngineService) -> str:

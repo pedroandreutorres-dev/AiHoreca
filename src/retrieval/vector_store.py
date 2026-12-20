@@ -952,6 +952,7 @@ class AiHorecaVectorStore:
         topic_source_query: Optional[str] = None,
         aspectos_a_resolver: Optional[list[str]] = None,
         requiere_tablas_salariales: Optional[bool] = None,
+        subsector_hint: Optional[str] = None,
     ) -> list[RetrievedDocument]:
         """Rama paralela B1 por territorio: recupera articulado, tablas estratificadas y anexos de un único convenio."""
         norm_p = provincia.lower().strip()
@@ -979,7 +980,11 @@ class AiHorecaVectorStore:
             role_context=role_context,
         )
         agreement_subsector: Optional[str] = (
-            tc.extract_query_agreement_subsector(clean_q, role_context=role_context)
+            tc.extract_query_agreement_subsector(
+                clean_q,
+                role_context=role_context,
+                subsector_hint=subsector_hint,
+            )
             if norm_p in self.get_split_subsector_territories()
             else None
         )
@@ -1065,6 +1070,7 @@ class AiHorecaVectorStore:
         usage_out: Optional[list[dict[str, Any]]] = None,
         aspectos_a_resolver: Optional[list[str]] = None,
         requiere_tablas_salariales: Optional[bool] = None,
+        subsector_hint: Optional[str] = None,
     ) -> list[RetrievedDocument]:
         """Delega en `src.retrieval.reranker.rerank_and_select_by_territory` manteniendo hooks sobre `self`."""
         return _rerank_and_select_impl(
@@ -1079,6 +1085,7 @@ class AiHorecaVectorStore:
             usage_out=usage_out,
             aspectos_a_resolver=aspectos_a_resolver,
             requiere_tablas_salariales=requiere_tablas_salariales,
+            subsector_hint=subsector_hint,
         )
 
     def parallel_hierarchical_retrieve(

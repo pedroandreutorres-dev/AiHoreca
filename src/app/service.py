@@ -25,7 +25,10 @@ from src.config import (
 )
 from src.evaluation.evaluator import audit_corpus_and_index_stats
 from src.graph.memory import SessionMemoryStore
-from src.graph.nodes import _format_supported_territories_display, get_indexed_territories
+from src.domain.territories import (
+    format_supported_territories_display as _format_supported_territories_display,
+    get_indexed_territories,
+)
 from src.graph.state import (
     AuditReport,
     LegalCitation,
@@ -63,30 +66,22 @@ class SessionSummary(BaseModel):
 
 
 class TurnExecutionPayload(BaseModel):
-    """Contrato completo de salida de un turno ejecutado por el servicio de aplicación."""
+    """Contrato compacto de salida de un turno ejecutado por el servicio de aplicación."""
 
     session_id: str
     user_query: str
-    effective_query: str
-    intent: str
-    route_decision: str
-    provincia_detectada: Optional[str] = None
-    territorio_normalizado: Optional[str] = None
-    territorios_normalizados: list[str] = Field(default_factory=list)
-    retrieval_hop: int = 0
-    requiere_convenio_provincial: bool = False
-    oficio_coloquial_detectado: Optional[str] = None
-    categoria_profesional_aleh: Optional[str] = None
-    area_funcional_aleh: Optional[str] = None
+    plan: RoutePlan = Field(default_factory=RoutePlan)
     citas_normativas: list[LegalCitation] = Field(default_factory=list)
     retrieved_docs: list[RetrievedDocument] = Field(default_factory=list)
     audit_report: AuditReport
     updated_slots: SessionContextSlots
-    node_timings_ms: dict[str, float] = Field(default_factory=dict)
-    total_latency_ms: float = 0.0
-    models_used: dict[str, str] = Field(default_factory=dict)
+    telemetry: TurnTelemetry = Field(default_factory=TurnTelemetry)
     token_usage: TurnUsageSummary = Field(default_factory=TurnUsageSummary)
     final_response: str
+
+    @property
+    def total_latency_ms(self) -> float:
+        return round(sum(float(v) for v in (self.telemetry.node_timings_ms or {}).values()), 1)
 
 
 class AiHorecaEngineService:
@@ -248,8 +243,6 @@ class AiHorecaEngineService:
             if isinstance(raw_tel, TurnTelemetry)
             else (TurnTelemetry.model_validate(_to_plain_dict(raw_tel)) if raw_tel else TurnTelemetry())
         )
-        timings = dict(telemetry.node_timings_ms or {})
-        total_ms = round(sum(float(v) for v in timings.values()), 1)
         raw_audit = state_out.get("audit") or AuditReport(passed=True, has_explicit_citations=False)
         raw_synth = state_out.get("synthesis")
         if isinstance(raw_synth, LegalSynthesisSchema):
@@ -273,24 +266,12 @@ class AiHorecaEngineService:
         return TurnExecutionPayload(
             session_id=session_id,
             user_query=clean_query,
-            effective_query=plan.effective_query or clean_query,
-            intent=plan.intent,
-            route_decision=plan.route_decision,
-            provincia_detectada=plan.raw_provincia_detectada,
-            territorio_normalizado=plan.territorio_label,
-            territorios_normalizados=list(plan.territorios),
-            retrieval_hop=int(telemetry.retrieval_hop or 0),
-            requiere_convenio_provincial=bool(plan.requiere_convenio_provincial),
-            oficio_coloquial_detectado=plan.oficio,
-            categoria_profesional_aleh=plan.categoria_aleh,
-            area_funcional_aleh=plan.area_aleh,
+            plan=plan,
             citas_normativas=[LegalCitation.model_validate(_to_plain_dict(c)) for c in raw_citas],
             retrieved_docs=[RetrievedDocument.model_validate(_to_plain_dict(d)) for d in raw_docs],
             audit_report=AuditReport.model_validate(_to_plain_dict(raw_audit)),
             updated_slots=SessionContextSlots.model_validate(_to_plain_dict(raw_slots)),
-            node_timings_ms=timings,
-            total_latency_ms=total_ms,
-            models_used=dict(telemetry.models_used or {}),
+            telemetry=telemetry,
             token_usage=TurnUsageSummary.model_validate(_to_plain_dict(build_turn_usage_summary(telemetry))),
             final_response=state_out.get("final_response", ""),
         )

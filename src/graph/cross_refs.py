@@ -309,6 +309,7 @@ def fetch_parallel_candidates(
             topic_source_query=rerank_query,
             aspectos_a_resolver=list(plan.aspectos),
             requiere_tablas_salariales=plan.requiere_tablas,
+            subsector_hint=plan.subsector,
         )
         return terr, docs, local_usage
 
@@ -385,7 +386,11 @@ def resolve_cross_ref_hop(
                 else f"{raw_or_label} {terr} {enriched_query[:80]}".strip()
             )
             subsector = (
-                tc.extract_query_agreement_subsector(plan.effective_query, role_context=role_context)
+                tc.extract_query_agreement_subsector(
+                    plan.effective_query,
+                    role_context=role_context,
+                    subsector_hint=plan.subsector,
+                )
                 if terr in split_territories
                 else None
             )
@@ -450,6 +455,7 @@ def execute_retrieve_context(
             usage_out=rerank_usage,
             aspectos_a_resolver=list(plan.aspectos),
             requiere_tablas_salariales=plan.requiere_tablas,
+            subsector_hint=plan.subsector,
         )
         if branch_docs
         else []

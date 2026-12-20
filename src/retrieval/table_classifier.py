@@ -18,92 +18,35 @@ _SUBORDINATE_ROLE_RE = re.compile(
 )
 _SUBORDINATE_STEMS = ("ayudant", "axudant", "ajudant", "auxiliar", "aprendiz", "segund", "pinch")
 
-@dataclass(frozen=True)
-class SubsectorSpec:
-    """Especificación declarativa única por subsector de hostelería para consulta, tabla y convenio dual."""
-
-    key: str
-    agreement_group: Optional[str]
-    query_pattern: str
-    doc_include_pattern: str
-    agreement_extra_est_pattern: str = ""
-    agreement_role_pattern: str = ""
-    use_query_in_agreement: bool = True
-
-
-SUBSECTOR_SPECS: tuple[SubsectorSpec, ...] = (
-    SubsectorSpec(
-        key="hospedaje",
-        agreement_group="alojamiento",
-        query_pattern=r"(?i)\b(?:hotel(?:es)?|hostal(?:es)?|pensi[óo]n(?:es)?|parador(?:es)?|balneario|hospedaje|alojamiento(?:s)?)\b",
-        doc_include_pattern=r"\b(?:hote(?:is|l(?:es|er[oa]s)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|pousadas?|hospedaje|alojamiento|h\s*[1-5]\*|[1-5]\s+estrellas?)\b",
-        agreement_extra_est_pattern=r"\b(?:casa\s+rural|agroturismo|albergue(?:s)?)\b",
-        agreement_role_pattern=r"(?i)\b(?:camarer[oa]s?\s+de\s+pisos?|gobernant[ae]s?|botones|conserje(?:s)?\s+de\s+noche|recepcionista(?:s)?)\b",
+# Taxonomía mínima canónica de 4 subsectores (respaldo offline cuando no llega `subsector_hint` del router LLM).
+SUBSECTOR_ANCHORS: dict[str, re.Pattern[str]] = {
+    "alojamiento": re.compile(
+        r"(?i)\b(?:hote(?:is|l(?:es|er[oa]s)?)|hosta(?:is|l(?:es)?)|pensi[óo]n(?:es|s)?|hospedaje|alojamiento(?:s)?|apartament(?:o|os)|aparthotel(?:es)?|apartahotel(?:es)?|camping(?:s)?|albergue(?:s)?|casa\s+rural|h\s*[1-5]\*|[1-5]\s+estrellas?)\b"
     ),
-    SubsectorSpec(
-        key="apartamentos",
-        agreement_group="alojamiento",
-        query_pattern=r"(?i)\b(?:apartamento(?:s)?|apartahotel(?:es)?|aparthotel(?:es)?|camping(?:s)?|vivienda(?:s)?\s+(?:vacacional(?:es)?|(?:de\s+(?:alquiler|uso)\s+)?tur[íi]stic[ao]s?)|vivendas?\s+de\s+aluguer\s+tur[íi]stico)\b",
-        doc_include_pattern=r"\b(?:apartamento(?:s)?|aptos?|camping(?:s)?|vivienda\s+vacacional|hoteis\s+apartamentos)\b",
-        agreement_extra_est_pattern=r"\bapartamentos?\s+tur[íi]sticos?\b",
+    "restauracion": re.compile(
+        r"(?i)\b(?:restauraci[óo]n|restaurante(?:s)?|bar(?:es)?\b|cafet(?:er[íi]a(?:s)?|ar[íi]a(?:s)?)|taberna(?:s)?|comidas|tenedores?)\b"
     ),
-    SubsectorSpec(
-        key="colectividades",
-        agreement_group="restauracion",
-        query_pattern=r"(?i)\b(?:catering|colectividades|comedor(?:es)?\s+(?:escolar(?:es)?|hospital|empresa)|club(?:es)?\s+privado|cafeter[íi]a\s+(?:de\s+(?:un\s+)?)?hospital|cafeter[íi]a\s+hospitalaria)\b",
-        doc_include_pattern=r"\b(?:colectividades|catering|club(?:es)?\s+privado)\b",
+    "colectividades": re.compile(
+        r"(?i)\b(?:colectividades|catering|comedor(?:es)?\s+(?:escolar(?:es)?|hospital|empresa)|club(?:es)?\s+privado)\b"
     ),
-    SubsectorSpec(
-        key="lujo_ocio_especial",
-        agreement_group="restauracion",
-        query_pattern=r"(?i)\b(?:casino(?:s)?|campo(?:s)?\s+de\s+golf|sal[óo]n(?:es)?\s+de\s+juegos?|bingo|sala(?:s)?\s+de\s+fiestas?|lujo|5\s+tenedores|barra\s+americana)\b",
-        doc_include_pattern=r"\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|lujo)\b",
-        agreement_extra_est_pattern=r"\bsalas?\s+de\s+fiestas?\b",
-        use_query_in_agreement=False,
+    "ocio": re.compile(
+        r"(?i)\b(?:casino(?:s)?|campo(?:s)?\s+(?:de\s+)?golf|sala(?:s)?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|discoteca(?:s)?|pub(?:s)?|ocio\s+nocturno|bingo|barra(?:s)?\s+americana(?:s)?)\b"
     ),
-    SubsectorSpec(
-        key="restauracion",
-        agreement_group="restauracion",
-        query_pattern=r"(?i)\b(?:restaurante(?:s)?|bar(?:es)?|cafeter[íi]a(?:s)?|taberna(?:s)?|tasca|mes[óo]n(?:es)?|chiringuito(?:s)?|pizzer[íi]a(?:s)?|hamburgueser[íi]a(?:s)?|helader[íi]a(?:s)?|churrer[íi]a(?:s)?|pub(?:s)?|discoteca(?:s)?|ocio\s+nocturno|restauraci[óo]n)\b",
-        doc_include_pattern=r"\b(?:restauraci[óo]n(?:\s+y\s+ocio)?|restaurantes?|rtes\b|casas?\s+de\s+comidas|bares?\b|cafet(?:ar[íi]as?|er[íi]as?|\.)?|tabernas?|chiringuitos?|ocio\s+nocturno)\b",
-        agreement_extra_est_pattern=r"\b(?:sidrer[íi]a(?:s)?|asador(?:es)?|fast\s+food|comida\s+r[áa]pida)\b",
-        agreement_role_pattern=r"(?i)\b(?:riders?|repartidor(?:es|as)?(?:\s+de\s+comida)?)\b",
-    ),
-)
-
-QUERY_SUBSECTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (spec.key, re.compile(spec.query_pattern)) for spec in SUBSECTOR_SPECS
-)
-
-DOC_SUBSECTOR_INCLUDE: dict[str, re.Pattern[str]] = {
-    spec.key: re.compile(spec.doc_include_pattern) for spec in SUBSECTOR_SPECS
 }
 
+DOC_SUBSECTOR_INCLUDE: dict[str, re.Pattern[str]] = SUBSECTOR_ANCHORS
+
 _DOC_RESTAURACION_EXCLUDE_RE = re.compile(
-    r"\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|hoteles?\s+y\s+pensiones|(?:bares?|tabernas?)\s+que\s+(?:no|non)\s+(?:sirven|serven)\s+comidas|apartamentos)\b"
+    r"(?i)\b(?:campos?\s+(?:de\s+)?golf|casinos?|salas?\s+(?:de\s+)?fiestas?|salas?\s+de\s+festa|barras?\s+americanas?|bares?\s+lujo|hoteles?\s+y\s+pensiones|(?:bares?|tabernas?)\s+que\s+(?:no|non)\s+(?:sirven|serven)\s+comidas|apartamentos)\b"
 )
-_DOC_RESTAURACION_SECONDARY_EXCLUDE_RE = re.compile(r"\b(?:colectividades|catering)\b")
+_DOC_RESTAURACION_SECONDARY_EXCLUDE_RE = re.compile(r"(?i)\b(?:colectividades|catering)\b")
 
-
-def _compile_agreement_patterns(group_name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
-    est_parts: list[str] = []
-    role_parts: list[str] = []
-    for spec in SUBSECTOR_SPECS:
-        if spec.agreement_group != group_name:
-            continue
-        if spec.use_query_in_agreement and spec.query_pattern:
-            est_parts.append(re.sub(r"^\(\?[aiLmsux]+\)", "", spec.query_pattern))
-        if spec.agreement_extra_est_pattern:
-            est_parts.append(re.sub(r"^\(\?[aiLmsux]+\)", "", spec.agreement_extra_est_pattern))
-        if spec.agreement_role_pattern:
-            role_parts.append(re.sub(r"^\(\?[aiLmsux]+\)", "", spec.agreement_role_pattern))
-    est_rx = re.compile(rf"(?i)(?:{'|'.join(est_parts)})") if est_parts else re.compile(r"(?!)")
-    role_rx = re.compile(rf"(?i)(?:{'|'.join(role_parts)})") if role_parts else re.compile(r"(?!)")
-    return est_rx, role_rx
-
-
-_AGREEMENT_ALOJAMIENTO_EST_RE, _AGREEMENT_ALOJAMIENTO_ROLE_RE = _compile_agreement_patterns("alojamiento")
-_AGREEMENT_RESTAURACION_EST_RE, _AGREEMENT_RESTAURACION_ROLE_RE = _compile_agreement_patterns("restauracion")
+_SUBSECTOR_TO_AGREEMENT_GROUP: dict[str, str] = {
+    "alojamiento": "alojamiento",
+    "restauracion": "restauracion",
+    "colectividades": "restauracion",
+    "ocio": "restauracion",
+}
 
 
 def extract_chunk_year(doc: RetrievedDocument) -> int:
@@ -815,31 +758,33 @@ def matches_primary_role_stem(doc: RetrievedDocument, role_stems: list[str]) -> 
 def extract_query_agreement_subsector(
     clean_query: str,
     role_context: Optional[str] = None,
+    subsector_hint: Optional[str] = None,
 ) -> Optional[str]:
-    """Resuelve el convenio subsectorial aplicable cuando una provincia divide Alojamiento y Restauración."""
+    """Resuelve el convenio subsectorial aplicable priorizando `subsector_hint` del router LLM."""
+    del role_context
+    if subsector_hint and subsector_hint in _SUBSECTOR_TO_AGREEMENT_GROUP:
+        return _SUBSECTOR_TO_AGREEMENT_GROUP[subsector_hint]
     surface = (clean_query or "").strip()
-    has_aloj = bool(_AGREEMENT_ALOJAMIENTO_EST_RE.search(surface))
-    has_rest = bool(_AGREEMENT_RESTAURACION_EST_RE.search(surface))
+    has_aloj = bool(SUBSECTOR_ANCHORS["alojamiento"].search(surface))
+    has_rest = any(
+        SUBSECTOR_ANCHORS[k].search(surface) for k in ("restauracion", "colectividades")
+    )
     if has_aloj and not has_rest:
         return "alojamiento"
     if has_rest and not has_aloj:
         return "restauracion"
-    if has_aloj and has_rest:
-        return None
-    role_surface = f"{surface} {role_context or ''}".strip()
-    has_aloj_role = bool(_AGREEMENT_ALOJAMIENTO_ROLE_RE.search(role_surface))
-    has_rest_role = bool(_AGREEMENT_RESTAURACION_ROLE_RE.search(role_surface))
-    if has_aloj_role and not has_rest_role:
-        return "alojamiento"
-    if has_rest_role and not has_aloj_role:
-        return "restauracion"
     return None
 
 
-def extract_query_establishment_subsector(clean_query: str) -> Optional[str]:
-    """Detecta el subsector de establecimiento en la consulta limpia (sin role_context)."""
-    for subsector, pat in QUERY_SUBSECTOR_PATTERNS:
-        if pat.search(clean_query):
+def extract_query_establishment_subsector(
+    clean_query: str,
+    subsector_hint: Optional[str] = None,
+) -> Optional[str]:
+    """Detecta el subsector de establecimiento priorizando `subsector_hint` del router LLM."""
+    if subsector_hint and subsector_hint in SUBSECTOR_ANCHORS:
+        return subsector_hint
+    for subsector, pat in SUBSECTOR_ANCHORS.items():
+        if pat.search(clean_query or ""):
             return subsector
     return None
 

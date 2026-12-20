@@ -25,12 +25,13 @@ from src.evaluation.evaluator import (
     evaluate_golden_dataset,
 )
 from src.evaluation.golden_dataset import GoldenTestCase
-from src.graph.nodes import (
-    AiHorecaGraphNodes,
-    _canonicalize_llm_province,
-    _format_supported_territories_display,
-    _pretty_territory_label,
+from src.domain.territories import (
+    canonicalize_territory as _canonicalize_llm_province,
+    format_supported_territories_display as _format_supported_territories_display,
+    pretty_territory_label as _pretty_territory_label,
 )
+from src.graph.auditor import audit_numerical_and_citation_fidelity
+from src.graph.nodes import AiHorecaGraphNodes
 from src.graph.state import (
     AuditReport,
     LegalCitation,
@@ -831,7 +832,7 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
                 "(1.842,46 € brutos/mes prorrateado en 12 pagas)."
             ),
         )
-        rep_ok = AiHorecaGraphNodes._audit_numerical_and_citation_fidelity(
+        rep_ok = audit_numerical_and_citation_fidelity(
             synthesis=synth_ok,
             docs=docs,
             expected_territorio="las_palmas",
@@ -845,7 +846,7 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
                 "Según la Tabla Salarial 2025 corresponde 1.518,51 € y en 2026 pasaría a 1.999,99 €."
             ),
         )
-        rep_bad = AiHorecaGraphNodes._audit_numerical_and_citation_fidelity(
+        rep_bad = audit_numerical_and_citation_fidelity(
             synthesis=synth_bad,
             docs=docs,
             expected_territorio="las_palmas",
@@ -1073,7 +1074,7 @@ class TestRetrievalSelectionLogic(unittest.TestCase):
             tc.extract_query_establishment_subsector(
                 "Soy camarero en un hotel de 4 estrellas en Alicante"
             ),
-            "hospedaje",
+            "alojamiento",
         )
 
         store = AiHorecaVectorStore.__new__(AiHorecaVectorStore)
@@ -1280,7 +1281,6 @@ class TestEvaluationCheckpointLogic(unittest.TestCase):
                 return {
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="respond_direct",
                         route_decision="ask_clarification",
                         effective_query=query,
                     ),
@@ -1315,7 +1315,6 @@ class TestEvaluationCheckpointLogic(unittest.TestCase):
                 return {
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="respond_direct",
                         route_decision="ask_clarification",
                         effective_query=query,
                     ),
@@ -1380,7 +1379,6 @@ class TestEvaluationCheckpointLogic(unittest.TestCase):
                     return_value={
                         "plan": RoutePlan(
                             intent="HOSPITALITY_CORE",
-                            route="respond_direct",
                             route_decision="ask_clarification",
                             effective_query=t2.query,
                         ),

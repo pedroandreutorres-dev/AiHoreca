@@ -97,13 +97,10 @@ def build_greeting_shortcut_state(
     )
     plan = RoutePlan(
         intent="HOSPITALITY_CORE",
-        route="respond_direct",
         route_decision="ask_clarification",
         scope=scope,
         territorios=[active_terr] if active_terr else [],
-        territorio_label=active_terr,
         effective_query=query,
-        requiere_bbdd=False,
         requiere_convenio_provincial=False,
         requiere_puesto=False,
         requiere_tablas=False,
@@ -392,18 +389,16 @@ def execute_route_turn(
 
     plan = RoutePlan(
         intent=intent,
-        route=graph_route,
         route_decision=route_decision,
         scope=scope,
         territorios=territorios,
-        territorio_label=terr_label,
         raw_provincia_detectada=raw_prov,
         effective_query=effective_query,
         aspectos=aspectos,
-        requiere_bbdd=requiere_bbdd,
         requiere_convenio_provincial=analysis.requiere_convenio_provincial,
         requiere_puesto=analysis.requiere_puesto_o_categoria,
         requiere_tablas=analysis.requiere_tablas_salariales,
+        subsector=analysis.subsector_establecimiento,
         oficio=oficio_resuelto,
         categoria_aleh=cat_aleh_resuelta,
         area_aleh=area_aleh_resuelta,

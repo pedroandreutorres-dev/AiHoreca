@@ -17,15 +17,26 @@ from unittest.mock import MagicMock, patch
 
 from src.app.service import AiHorecaEngineService
 from src.graph.memory import SessionMemoryStore
-from src.graph.nodes import (
-    _MODEL_COOLDOWN_UNTIL,
-    _NOT_FOUND_COOLDOWN_SECONDS,
+from src.config import MASSIVE_COMPARISON_BATCH_THRESHOLD
+from src.domain.territories import (
     ALL_TERRITORIES_SENTINEL,
-    MASSIVE_COMPARISON_BATCH_THRESHOLD,
-    AiHorecaGraphNodes,
-    _call_structured_llm,
-    _canonical_indexed_territories,
-    _collapse_multiprovincial_territories,
+    AUTONOMOUS_COMMUNITY_EXPANSION,
+    canonical_indexed_territories as _canonical_indexed_territories,
+    collapse_multiprovincial_territories as _collapse_multiprovincial_territories,
+    format_supported_territories_display as _format_supported_territories_display,
+)
+from src.graph.auditor import audit_numerical_and_citation_fidelity, safe_eval_arithmetic_expr
+from src.graph.cross_refs import doc_covers_cross_ref, extract_missing_cross_refs
+from src.graph.nodes import AiHorecaGraphNodes, _call_structured_llm
+from src.graph.router import (
+    GLOBAL_COMPARISON_RE as _GLOBAL_COMPARISON_RE,
+    GREETING_OR_FAREWELL_RE as _GREETING_OR_FAREWELL_RE,
+    sanitize_direct_reply_and_route,
+)
+from src.graph.synthesis import validate_synthesis_response as _validate_synthesis_response
+from src.llm.client import (
+    MODEL_COOLDOWN_UNTIL as _MODEL_COOLDOWN_UNTIL,
+    NOT_FOUND_COOLDOWN_SECONDS as _NOT_FOUND_COOLDOWN_SECONDS,
 )
 from src.graph.state import (
     AuditReport,
@@ -536,11 +547,9 @@ class TestAuditRemediation(unittest.TestCase):
                     "query": "Consulta privada con DNI 12345678A",
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="retrieve_context",
                         route_decision="parallel_retrieve",
                         scope="territorial",
                         territorios=["madrid"],
-                        territorio_label="madrid",
                         effective_query="Consulta efectiva",
                         oficio="camarero",
                     ),
@@ -674,7 +683,7 @@ class TestAuditRemediation(unittest.TestCase):
                 "el plus nocturno **3.914,28 €**, el total anual **23.485,68 €** y el mensual prorrateado **1.957,14 €**."
             ),
         )
-        ok_report = self.nodes._audit_numerical_and_citation_fidelity(
+        ok_report = audit_numerical_and_citation_fidelity(
             synthesis=valid_synth,
             docs=[corpus_doc],
             expected_territorio="leon",
@@ -703,14 +712,14 @@ class TestAuditRemediation(unittest.TestCase):
             ],
             respuesta_final_markdown="Según el Art. 15 del Convenio de León, el total asciende a **23.486,03 €**.",
         )
-        bad_report = self.nodes._audit_numerical_and_citation_fidelity(
+        bad_report = audit_numerical_and_citation_fidelity(
             synthesis=bad_math_synth,
             docs=[corpus_doc],
             expected_territorio="leon",
         )
         self.assertFalse(bad_report.passed)
         self.assertTrue(any("23.485,68" in w for w in bad_report.warnings))
-        self.assertIsNone(self.nodes._safe_eval_arithmetic_expr("Según convenio proporcional a días"))
+        self.assertIsNone(safe_eval_arithmetic_expr("Según convenio proporcional a días"))
 
     def test_bloque_c_pay_breakdown_and_collapsed_tables(self) -> None:
         """Verifica #7 (coherencia de pagas M+K=N y mensual*N vs anual) y #12 (columnas comparativas colapsadas)."""
@@ -743,7 +752,7 @@ class TestAuditRemediation(unittest.TestCase):
             citas_normativas=cite,
             respuesta_final_markdown="Según el Anexo I se perciben 15 pagas (13 mensualidades + 2 pagas extraordinarias).",
         )
-        rep_pay = self.nodes._audit_numerical_and_citation_fidelity(bad_pay, [doc], expected_territorio="leon")
+        rep_pay = audit_numerical_and_citation_fidelity(bad_pay, [doc], expected_territorio="leon")
         self.assertFalse(rep_pay.passed)
         self.assertTrue(any("desglose de pagas" in w for w in rep_pay.warnings))
 
@@ -758,7 +767,7 @@ class TestAuditRemediation(unittest.TestCase):
             citas_normativas=cite,
             respuesta_final_markdown=collapsed_md,
         )
-        rep_col = self.nodes._audit_numerical_and_citation_fidelity(bad_collapsed, [doc], expected_territorio="leon")
+        rep_col = audit_numerical_and_citation_fidelity(bad_collapsed, [doc], expected_territorio="leon")
         self.assertFalse(rep_col.passed)
         self.assertTrue(any("colapsadas" in w for w in rep_col.warnings))
 
@@ -773,7 +782,7 @@ class TestAuditRemediation(unittest.TestCase):
             citas_normativas=cite,
             respuesta_final_markdown=valid_years_md,
         )
-        rep_ok = self.nodes._audit_numerical_and_citation_fidelity(ok_years, [doc], expected_territorio="leon")
+        rep_ok = audit_numerical_and_citation_fidelity(ok_years, [doc], expected_territorio="leon")
         self.assertTrue(rep_ok.passed, msg=f"Falso positivo detectado: {rep_ok.warnings}")
 
     def test_bloque_c_selective_a1_model_escalation(self) -> None:
@@ -809,11 +818,9 @@ class TestAuditRemediation(unittest.TestCase):
             "query": "¿Cuánto cobro?",
             "plan": RoutePlan(
                 intent="HOSPITALITY_CORE",
-                route="retrieve_context",
                 route_decision="parallel_retrieve",
                 scope="territorial",
                 territorios=["leon"],
-                territorio_label="leon",
                 effective_query="¿Cuánto cobra un camarero en León?",
             ),
             "docs": [doc],
@@ -873,11 +880,9 @@ class TestAuditRemediation(unittest.TestCase):
                     "query": "Trabajo en un bingo en Ponferrada horario nocturno 40h",
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="retrieve_context",
                         route_decision="parallel_retrieve",
                         scope="territorial",
                         territorios=["leon"],
-                        territorio_label="leon",
                         effective_query="Salario camarero bingo Ponferrada nocturno 40h",
                         condiciones_activas={"establecimiento": "bingo", "horario": "nocturno", "jornada": "40h"},
                     ),
@@ -897,7 +902,6 @@ class TestAuditRemediation(unittest.TestCase):
                     "query": "¿Y en Valencia en un hotel?",
                     "plan": RoutePlan(
                         intent="UNSUPPORTED_PROVINCE",
-                        route="respond_direct",
                         route_decision="block_out_of_scope",
                         effective_query="¿Y en Valencia?",
                         condiciones_activas={"establecimiento": "hotel_5"},
@@ -967,11 +971,9 @@ class TestAuditRemediation(unittest.TestCase):
                     "query": "¿Y allí?",
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="retrieve_context",
                         route_decision="parallel_retrieve",
                         scope="territorial",
                         territorios=["leon"],
-                        territorio_label="leon",
                         effective_query="¿Salario en Ponferrada?",
                         aviso_geo=aviso_txt,
                     ),
@@ -1108,7 +1110,6 @@ class TestAuditRemediation(unittest.TestCase):
 
     def test_territory_display_accents_sorting_and_compact_format(self) -> None:
         """Verifica tilde en Almería, orden alfabético, formato compacto ' · ' y sin jerga interna."""
-        from src.graph.nodes import _format_supported_territories_display
 
         inline, bullets = _format_supported_territories_display(
             {"almeria", "catalunya", "alava", "madrid", "leon", "huelva", "a_coruna", "jaen", "cadiz"}
@@ -1130,9 +1131,7 @@ class TestAuditRemediation(unittest.TestCase):
             "query": "¿Cuál es mi sueldo de camarero?",
             "plan": RoutePlan(
                 intent="HOSPITALITY_CORE",
-                route="respond_direct",
                 route_decision="ask_clarification",
-                requiere_bbdd=True,
                 requiere_convenio_provincial=True,
                 requiere_puesto=False,
             ),
@@ -1247,7 +1246,7 @@ class TestAuditRemediation(unittest.TestCase):
             for i in range(6)
         ]
         leon_low[0].text = "Ver las tablas salariales del Anexo I para retribuciones."
-        refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+        refs = extract_missing_cross_refs(
             selected_docs=[et_strong, leon_low[0]],
             territorios=["leon"],
             enriched_query="plazo pago sueldo noviembre",
@@ -1261,7 +1260,6 @@ class TestAuditRemediation(unittest.TestCase):
         """Verifica que _call_structured_llm respeta el orden personalizado de fallback_models tras 503."""
         from types import SimpleNamespace
         from unittest.mock import MagicMock
-        from src.graph.nodes import _MODEL_COOLDOWN_UNTIL, _call_structured_llm
 
         tried: list[str] = []
         ok_obj = QueryAnalysisSchema(
@@ -1488,7 +1486,6 @@ class TestAuditRemediation(unittest.TestCase):
             "query": "Compara el recargo de horas extra en 10 provincias",
             "plan": RoutePlan(
                 intent="HOSPITALITY_CORE",
-                route="retrieve_context",
                 route_decision="parallel_retrieve",
                 scope="all_territories",
                 territorios=terrs,
@@ -1562,7 +1559,6 @@ class TestAuditRemediation(unittest.TestCase):
 
     def test_catalunya_provinces_and_lleida_have_dedicated_salary_tables(self) -> None:
         """Verifica desacoplamiento de Lleida y presencia real de tablas vigentes en BCN/TGN/GIR/LLE."""
-        from src.graph.nodes import AUTONOMOUS_COMMUNITY_EXPANSION
         from src.retrieval import table_classifier as tc
         from src.retrieval.chunker import chunk_all_processed_documents
 
@@ -1635,11 +1631,9 @@ class TestAuditRemediation(unittest.TestCase):
             "query": "¿Cuál es el salario base?",
             "plan": RoutePlan(
                 intent="HOSPITALITY_CORE",
-                route="retrieve_context",
                 route_decision="parallel_retrieve",
                 scope="territorial",
                 territorios=["lleida"],
-                territorio_label="lleida",
                 effective_query="Salario base",
                 aspectos=["salario base"],
             ),
@@ -1797,7 +1791,6 @@ class TestAuditRemediation(unittest.TestCase):
                     "query": kwargs["query"],
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="retrieve_context",
                         route_decision="parallel_retrieve",
                         effective_query=kwargs["query"],
                     ),
@@ -1956,7 +1949,6 @@ class TestAuditRemediation(unittest.TestCase):
                     "query": query,
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="retrieve_context",
                         route_decision="parallel_retrieve",
                         effective_query=query,
                     ),
@@ -2024,7 +2016,6 @@ class TestAuditRemediation(unittest.TestCase):
                     "query": kwargs["query"],
                     "plan": RoutePlan(
                         intent="HOSPITALITY_CORE",
-                        route="retrieve_context",
                         route_decision="parallel_retrieve",
                         effective_query=kwargs["query"],
                     ),
@@ -2306,7 +2297,8 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertIsNone(plan_routed.territorio_label)
         self.assertEqual(plan_routed.scope, "state_only")
 
-        _, rerank_q, role_ctx = self.nodes._build_retrieval_queries(plan_routed)
+        from src.graph.cross_refs import build_retrieval_queries
+        _, rerank_q, role_ctx = build_retrieval_queries(plan_routed)
         self.assertIsNone(role_ctx)
         self.assertNotIn("Camarero", rerank_q)
 
@@ -2361,7 +2353,6 @@ class TestAuditRemediation(unittest.TestCase):
 
     def test_llm_client_validator_is_injected_not_hardcoded(self) -> None:
         """Verifica que `call_structured_llm` no inspecciona campos de negocio salvo que se pase `validator`."""
-        from src.graph.nodes import _validate_synthesis_response
         from src.graph.state import LegalSynthesisSchema
         from src.llm.client import call_structured_llm
 
@@ -2413,7 +2404,7 @@ class TestAuditRemediation(unittest.TestCase):
                 "ses-a",
                 {
                     "query": "Pregunta A",
-                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route="retrieve_context", route_decision="parallel_retrieve", effective_query="Pregunta A"),
+                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route_decision="parallel_retrieve", effective_query="Pregunta A"),
                     "final_response": "Respuesta A",
                 },
             )
@@ -2422,7 +2413,7 @@ class TestAuditRemediation(unittest.TestCase):
                 "ses-b",
                 {
                     "query": "Pregunta B",
-                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route="retrieve_context", route_decision="parallel_retrieve", effective_query="Pregunta B"),
+                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route_decision="parallel_retrieve", effective_query="Pregunta B"),
                     "final_response": "Respuesta B",
                 },
             )
@@ -2431,7 +2422,7 @@ class TestAuditRemediation(unittest.TestCase):
                 "ses-a",
                 {
                     "query": "Pregunta A",
-                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route="retrieve_context", route_decision="parallel_retrieve", effective_query="Pregunta A"),
+                    "plan": RoutePlan(intent="HOSPITALITY_CORE", route_decision="parallel_retrieve", effective_query="Pregunta A"),
                     "final_response": "Respuesta A",
                 },
             )
@@ -2644,7 +2635,7 @@ class TestAuditRemediation(unittest.TestCase):
             rerank_score=0.9,
             matched_territorio="barcelona",
         )
-        cat_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+        cat_refs = extract_missing_cross_refs(
             selected_docs=[cat_doc],
             territorios=["barcelona"],
             enriched_query="regla general",
@@ -2669,7 +2660,7 @@ class TestAuditRemediation(unittest.TestCase):
             rerank_score=0.9,
             matched_territorio="barcelona",
         )
-        cat_art_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+        cat_art_refs = extract_missing_cross_refs(
             selected_docs=[cat_doc_art],
             territorios=["barcelona"],
             enriched_query="regla general",
@@ -2691,7 +2682,7 @@ class TestAuditRemediation(unittest.TestCase):
             score=0.8,
         )
         self.assertTrue(
-            AiHorecaGraphNodes._doc_covers_cross_ref(
+            doc_covers_cross_ref(
                 cov_disp,
                 {"ref_type": "disposicion", "ref_label": "disposicion adicional 1"},
             )
@@ -2712,7 +2703,7 @@ class TestAuditRemediation(unittest.TestCase):
             rerank_score=0.9,
             matched_territorio="lugo",
         )
-        gl_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+        gl_refs = extract_missing_cross_refs(
             selected_docs=[gl_doc],
             territorios=["lugo"],
             enriched_query="compensación",
@@ -2734,7 +2725,7 @@ class TestAuditRemediation(unittest.TestCase):
             rerank_score=0.9,
             matched_territorio="alava",
         )
-        eu_refs = AiHorecaGraphNodes._extract_missing_cross_refs(
+        eu_refs = extract_missing_cross_refs(
             selected_docs=[eu_doc],
             territorios=["alava"],
             enriched_query="taulak",
@@ -2805,14 +2796,14 @@ class TestAuditRemediation(unittest.TestCase):
             "_DOC_SUBSECTOR_INCLUDE",
         ):
             self.assertFalse(hasattr(AiHorecaVectorStore, attr), msg=f"Wrapper residual: {attr}")
-        self.assertTrue(len(tc.SUBSECTOR_SPECS) >= 5)
+        self.assertEqual(len(tc.SUBSECTOR_ANCHORS), 4)
         self.assertFalse(hasattr(tc, "LABOR_TOPIC_SPECS"))
 
         targets = {
-            ("src/graph/nodes.py", "route_turn_node"),
-            ("src/graph/nodes.py", "respond_direct_node"),
-            ("src/graph/nodes.py", "retrieve_context_node"),
-            ("src/graph/nodes.py", "_synthesize_massive_comparison_map_reduce"),
+            ("src/graph/router.py", "execute_route_turn"),
+            ("src/graph/router.py", "execute_respond_direct"),
+            ("src/graph/cross_refs.py", "execute_retrieve_context"),
+            ("src/graph/comparison.py", "execute_massive_comparison_map_reduce"),
             ("src/graph/auditor.py", "audit_numerical_and_citation_fidelity"),
             ("src/retrieval/vector_store.py", "retrieve_territory_candidates"),
             ("src/retrieval/reranker.py", "_select_documents_for_territory"),
@@ -3139,7 +3130,6 @@ class TestAuditRemediation(unittest.TestCase):
         """Verifica Ola 2 (C2+C1): fechas ES/CA/GL/EU, clasificación estructural, retirada de LABOR_TOPIC_SPECS/_pick_first_tier y scorer aditivo."""
         from datetime import date
         from src.domain.dates import extract_date_spans
-        from src.graph.nodes import AiHorecaGraphNodes
         from src.graph.state import QueryAnalysisSchema
         from src.retrieval import reranker as rr, table_classifier as tc
         from src.retrieval.schemas import RetrievedDocument
@@ -3175,7 +3165,7 @@ class TestAuditRemediation(unittest.TestCase):
                 consulta_autocontenida_resuelta="Vigencia",
                 respuesta_conversacional_directa=co_reply,
             )
-            direct, req_db, g_route, _ = AiHorecaGraphNodes._sanitize_direct_reply_and_route(
+            direct, req_db, g_route, _ = sanitize_direct_reply_and_route(
                 analysis,
                 "HOSPITALITY_CORE",
                 False,
@@ -3267,7 +3257,6 @@ class TestAuditRemediation(unittest.TestCase):
         import ast
         from pathlib import Path
         from src.graph.auditor import audit_numerical_and_citation_fidelity
-        from src.graph.nodes import _GLOBAL_COMPARISON_RE, _GREETING_OR_FAREWELL_RE
         from src.graph.state import DerivedCalculation, LegalCitation, LegalSynthesisSchema
 
         # 1. C3: una suma multi-plus NO declarada es rechazada; declarada en calculos_derivados pasa
@@ -3380,6 +3369,53 @@ class TestAuditRemediation(unittest.TestCase):
         )
         self.assertIsNone(_parse_coordinate_scale_headers("Camarero 1.450,20 1.380,10"))
         self.assertIsNone(_parse_coordinate_scale_headers("Artículo 12. Salario base aplicable."))
+
+    def test_simplification_v4_minimal_vars_generalist_subsector_and_offline_etl(self) -> None:
+        """Verifica los 4 recortes: variables mínimas, sin SUBSECTOR_SPECS/oficios, nodes.py mínimo y ETL offline."""
+        import dataclasses
+        from pathlib import Path
+        import src.config as cfg
+        from src.app.service import TurnExecutionPayload
+        from src.graph.state import RoutePlan, TurnUsageSummary
+        from src.retrieval import reranker as rr
+
+        # 1. Cero imports runtime desde src.ingestion
+        for pkg in ("src/app", "src/graph", "src/retrieval"):
+            for pyf in Path(pkg).rglob("*.py"):
+                txt = pyf.read_text(encoding="utf-8")
+                self.assertNotIn("from src.ingestion", txt, msg=f"Import ETL en runtime: {pyf}")
+                self.assertNotIn("import src.ingestion", txt, msg=f"Import ETL en runtime: {pyf}")
+
+        # 2. Config y modelos mínimos sin variables duplicadas/derivables
+        self.assertFalse(hasattr(cfg, "GEMINI_FAST_MODEL"))
+        for derived_attr in ("route", "territorio_label", "requiere_bbdd"):
+            self.assertNotIn(derived_attr, RoutePlan.model_fields)
+            self.assertTrue(hasattr(RoutePlan, derived_attr))
+        self.assertLessEqual(len(TurnExecutionPayload.model_fields), 10)
+        self.assertIn("error_counts", TurnUsageSummary.model_fields)
+        self.assertFalse("rate_limit_429_count" in TurnUsageSummary.model_fields)
+        self.assertLessEqual(len(dataclasses.fields(rr._SelectionState)), 12)
+
+        # 3. nodes.py mínimo sin wrappers muertos
+        nodes_src = Path("src/graph/nodes.py").read_text(encoding="utf-8")
+        self.assertLess(len(nodes_src.splitlines()), 120)
+        for dead in ("_extract_missing_cross_refs", "_audit_numerical_and_citation_fidelity", "_ORDINAL_REF_MAP"):
+            self.assertNotIn(dead, nodes_src)
+
+        # 4. Sin SUBSECTOR_SPECS/oficios en subsectores ni ejemplos de incidente pasado
+        tc_src = Path("src/retrieval/table_classifier.py").read_text(encoding="utf-8")
+        self.assertNotIn("SUBSECTOR_SPECS", tc_src)
+        sub_block = tc_src[tc_src.index("SUBSECTOR_ANCHORS") : tc_src.index("def extract_chunk_year")].lower()
+        for job in ("gobernant", "botones", "recepcionist", "camarer", "pinche"):
+            self.assertNotIn(job, sub_block)
+
+        pdf_txt_src = Path("src/ingestion/pdf_text.py").read_text(encoding="utf-8").lower()
+        for job in ("cocinero", "marmitón", "pinche", "sukaldaria"):
+            self.assertNotIn(job, pdf_txt_src)
+
+        prompts_src = Path("src/graph/prompts.py").read_text(encoding="utf-8")
+        self.assertNotIn("Art. 29.1 ET", prompts_src)
+        self.assertNotIn("un mes adicional", prompts_src)
 
 
 if __name__ == "__main__":

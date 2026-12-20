@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from src.config import (
     GEMINI_FALLBACK_MODELS,
-    GEMINI_FAST_MODEL,
+    GEMINI_LITE_MODEL,
     PROCESSED_DATA_DIR,
     RAW_DATA_DIR,
     get_genai_client,
@@ -78,9 +78,7 @@ from src.domain.text_cleaning import is_bulletin_noise_line
 from src.ingestion.pdf_ocr import _ocr_clip_with_local_cpu
 from src.ingestion.pdf_text import (
     _HEADING_PERIOD_SUBTITLE_RE,
-    _NON_SPANISH_COOFFICIAL_TOKENS,
     _SPANISH_DECIMALS_RE,
-    _SPANISH_LANGUAGE_TOKENS,
     _THOUSANDS_SPACE_RE,
     _apply_text_markers,
     _clean_gemini_markdown_output,

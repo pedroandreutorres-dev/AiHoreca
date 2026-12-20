@@ -70,12 +70,10 @@ _SHARED_BULLETIN_NOISE_RE = re.compile(
     r")$"
 )
 
-# Reglas estructurales aplicadas durante extracción directa de PDF (limpieza fina por estadísticas de página en `pdf_text`)
+# Reglas adicionales aplicadas durante extracción directa de PDF (sin duplicar `_SHARED_BULLETIN_NOISE_RE`)
 _INGEST_EXTRA_NOISE_RE = re.compile(
     r"(?i)^(?:"
-    r"bolet[íi]n\s+oficial(?:\s+d[ae]l?\b.*|$)|"
-    r"diari[o]?\s+oficial\s+d[ae]\b.*|"
-    r"butllet[íi]\s+oficial\s+d[ae]\b.*|"
+    r"bolet[íi]n\s+oficial\s*$|diari[o]?\s+oficial\s+d[ae]\b.*|butllet[íi]\s+oficial\s+d[ae]\b.*|"
     r"edita\s+excma\.?\s+d[ei]putaci[óo]n?\s+provincial.*|"
     r"administraci[óo]n:\s*excma\.\s*d[ei]putaci[óo]n?\s+provincial\b.*|"
     r"(?:de\s+la\s+|provincia\s+de\s+[a-záéíóúüñ\s]{2,25})$|"
@@ -85,11 +83,9 @@ _INGEST_EXTRA_NOISE_RE = re.compile(
     r"(?:bolet[íi]n|art[íi]culo|p[áa]gina):\s*[a-z]{3,6}-[a-z]-\d+-\d+.*|"
     r"[bd]o[a-z]{1,4}@\S+$|"
     r"(?:csv|cve|cod\.?\s*verificaci[óo]n|id\s+documento|fecha\s+firma|e-mail):\s*.*|"
-    r"cve\s+verificable\s+en\s+https?://.*|"
     r"c[óo]d(?:igo)?\.?\s*(?:de\s+)?(?:seguro\s+de\s+)?(?:validaci[óo]n|verificaci[óo]n)(?:\s*\([^)]+\))?\s*:.*|"
     r"verificar(?:ci[óo]n)?(?:\s+c[óo]digo)?:\s*https?://.*|"
-    r"(?:puede\s+realizar\s+la\s+verificaci[óo]n|documento\s+firmado\s+electr[óo]nicamente\b).*|"
-    r"(?:este\s+documento\s+(?:es\s+una\s+copia\s+electr[óo]nica|se\s+ha\s+almacenado)|reflejado\s+al\s+margen\s+en\s+la\s+sede).*|"
+    r"(?:puede\s+realizar\s+la\s+verificaci[óo]n|este\s+documento\s+(?:es\s+una\s+copia\s+electr[óo]nica|se\s+ha\s+almacenado)|reflejado\s+al\s+margen\s+en\s+la\s+sede).*|"
     r"(?:sede\s+electr[óo]nica:\s*https?://|hay\s+varias\s+firmas\s+ilegibles\.?$|firma\s+autom[áa]tica$).*|"
     r"firmado\s+por\s+.*\s+el\s+\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2}$|"
     r"el\s+documento\s+consta\s+de\s+\d+\s+p[áa]gina/s\.\s*p[áa]gina\s+\d+\s+de\s+\d+$|"
@@ -99,9 +95,7 @@ _INGEST_EXTRA_NOISE_RE = re.compile(
     r"n[úu.]?m?\.?[º°o]?\s*\d+\s*(?:[·\-–—•|]\s*)" + _WEEKDAY_PAT + r"\b.*|"
     r"n[º°o]\.?\s*\d+\s+(?:p\.\s*\d+$|de\s+\d{1,2}/\d{2}/\d{4}.*|[-•]\s*" + _WEEKDAY_PAT + r"\b.*)|"
     r"n[úu]m(?:ero)?\.?\s*(?:20[12]\d/\d+$|\|\s*zenbakia\b.*)|"
-    r"n[º°o]\.?\s*i\.?-\d+$|"
-    r"npe:\s*[a-z]-\d+-\d+.*|"
-    r"anuncio\s+n[úu]mero\s+\d+$|"
+    r"n[º°o]\.?\s*i\.?-\d+$|npe:\s*[a-z]-\d+-\d+.*|anuncio\s+n[úu]mero\s+\d+$|"
     r"(?:\d{1,5}\s*/\s*20[12]\d|20[12]\d-\d{5}|r-20[12]\d{5,7}|[ivx]{1,4}\.\d{3,5}|\d{15})$|"
     r"(?:[0-9a-f]{16,24}|(?:[0-9a-f]{4}\s+){4}[0-9a-f]{4})$|"
     r"\d{1,2}[-/]\d{1,2}[-/]20[12]\d(?:\s+\d{2}:\d{2}:\d{2})?$|"

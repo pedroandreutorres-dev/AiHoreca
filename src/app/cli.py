@@ -16,16 +16,17 @@ from src.app.service import AiHorecaEngineService, TurnExecutionPayload
 
 def _print_turn_summary(payload: TurnExecutionPayload) -> None:
     """Imprime en consola la respuesta jurídica junto con el resumen de telemetría y auditoría."""
+    plan = payload.plan
     print("\n" + "=" * 95)
     print(
-        f"[TELEMETRÍA] Sesión: {payload.session_id} | Intent: {payload.intent} | "
-        f"Ruta: {payload.route_decision} | Territorio: {payload.territorio_normalizado or payload.provincia_detectada or 'N/A'}"
+        f"[TELEMETRÍA] Sesión: {payload.session_id} | Intent: {plan.intent} | "
+        f"Ruta: {plan.route_decision} | Territorio: {plan.territorio_label or plan.raw_provincia_detectada or 'N/A'}"
     )
-    print(f"[CORREFERENCIA] Query Resuelta: {payload.effective_query}")
-    if payload.categoria_profesional_aleh:
+    print(f"[CORREFERENCIA] Query Resuelta: {plan.effective_query or payload.user_query}")
+    if plan.categoria_aleh:
         print(
-            f"[VI ALEH] Categoría: {payload.categoria_profesional_aleh} | "
-            f"Área: {payload.area_funcional_aleh or 'N/A'}"
+            f"[VI ALEH] Categoría: {plan.categoria_aleh} | "
+            f"Área: {plan.area_aleh or 'N/A'}"
         )
     print(
         f"[GUARDRAIL NODO 5] Passed: {payload.audit_report.passed} | "

@@ -15,7 +15,7 @@ from src.ingestion.pdf_table_normalizer import (
 )
 from src.ingestion.pdf_text import (
     _SPANISH_DECIMALS_RE,
-    _SPANISH_LANGUAGE_TOKENS,
+    _SPANISH_FUNCTION_WORDS,
     _count_missing_spanish_decimals,
     _format_plain_page_to_markdown,
     _is_coofficial_non_spanish_text,
@@ -282,7 +282,7 @@ def _trim_coofficial_prefix_and_double_borders(
                 r_txt = " ".join(r).strip()
                 if not r_txt or _is_coofficial_non_spanish_text(r_txt):
                     continue
-                if sum(1 for tok in re.findall(r"[a-záéíóúüñ]{2,}", r_txt.lower()) if tok in _SPANISH_LANGUAGE_TOKENS) >= 2:
+                if sum(1 for tok in re.findall(r"[a-záéíóúüñ]{2,}", r_txt.lower()) if tok in _SPANISH_FUNCTION_WORDS) >= 2:
                     spanish_start_idx = ri
                     break
             if spanish_start_idx is None:

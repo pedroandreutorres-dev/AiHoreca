@@ -29,52 +29,41 @@ _HEADING_PERIOD_SUBTITLE_RE = re.compile(
 _SPANISH_DECIMALS_RE = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\b")
 
 
-_NON_SPANISH_COOFFICIAL_TOKENS: frozenset[str] = frozenset(
+# Palabras funcionales puras y rasgos ortográficos/morfológicos agnósticos al dominio (0 oficios/sustantivos de convenio)
+_COOFFICIAL_FUNCTION_WORDS: frozenset[str] = frozenset(
     {
+        # Euskera
+        "eta", "edo", "dira", "dute", "dago", "daude", "baino", "arte", "arteko",
+        "bakoitzeko", "guztiak", "guztien", "lehen", "bigarren", "hirugarren",
+        "laugarren", "bosgarren", "seigarren", "hurrengo", "horren", "honen",
+        "buruzko", "ezarritako", "arabera", "bere", "berezko", "zenbakia",
+        # Catalán / Valenciano / Balear
+        "amb", "aquest", "aquesta", "aquests", "aquestes", "dels", "pels", "pel",
+        "els", "les", "seva", "seves", "seu", "seus", "per", "també", "més",
+        # Gallego
+        "aos", "dos", "das", "pola", "polo", "unha", "unhas", "non", "máis",
+        "tamén", "sen", "coas", "co", "coa", "táboa", "táboas",
+        # Términos estructurales legales propios de lenguas cooficiales (no ES)
         "eranskina", "artikulua", "kapitulua", "atala", "xedapen", "gehigarria",
-        "maila", "mailak", "mailako", "ordu", "orduko", "orduetan",
-        "hitzarmen", "hitzarmena", "hitzarmenaren", "hitzarmeneko",
-        "kolektiboa", "kolektiboaren", "kolektiboko",
-        "langile", "langileen", "langileek", "langileak", "lanbide",
-        "soldata", "oinarrizko", "ordain", "ordainduko",
-        "zerbitz", "zerbitzaria", "zerbitzariak", "zerbitzu", "zerbitzuak", "zerbitzuen",
-        "aparteko", "kapital", "aseguratua", "indargabetua", "zenbatekoa",
-        "eta", "edo", "dira", "dute", "baino", "arte", "arteko",
-        "urteko", "urtean", "urterako", "hilean", "hileko", "balioa",
-        "mantenua", "hirurtekoa", "hirurtekotan", "hirurtekoaren",
-        "okupazioak", "lanpostuak", "taldea", "taldeak",
-        "kategoria", "kategoriak", "korrelatiboa", "ostalaritzaren", "ostalaritzako",
-        "ostatuen", "jatetxe", "sukalde", "sukaldaria", "laguntzailea",
-        "eltzezaina", "garbitzailea", "solairu", "egun", "eremu", "funtzionala",
-        "antzinatasuna", "antzinatasunik", "gabeko", "gaueko", "lanaren",
-        "guztira", "hil", "osoa", "partziala", "kontzeptua", "heriotza",
-        "baliaezintasun", "istripuak", "jaiegunaren", "abenduaren", "azpisektoreko",
-        "enpresen", "aldirako", "bitarteko", "egindako", "gidaria", "atezaina",
-        "zilargintza", "lentzeriako", "plantxako", "joskintzako", "txikiagoa", "handiagoa",
-        "lehen", "bigarren", "hirugarren", "laugarren", "bosgarren",
-        "annex", "capítol", "treballadors", "conveni", "artigo", "táboa", "traballadores",
+        "hitzarmena", "hitzarmenaren", "hitzarmeneko", "hitzarmen", "eremu",
+        "annex", "capítol", "conveni", "artigo",
     }
 )
-
-
-_SPANISH_LANGUAGE_TOKENS: frozenset[str] = frozenset(
+_SPANISH_FUNCTION_WORDS: frozenset[str] = frozenset(
     {
+        "del", "las", "los", "una", "uno", "unos", "unas", "para", "con", "por",
+        "sobre", "entre", "hasta", "según", "segun", "como", "pero", "donde",
+        "cuando", "desde", "también", "tambien", "más", "mas", "este", "esta",
+        "estos", "estas", "ese", "esa", "son", "será", "sera", "deberá", "debera",
         "anexo", "anexos", "artículo", "articulo", "capítulo", "capitulo",
-        "disposición", "disposicion", "nivel", "niveles", "categoría", "categoria",
-        "categorías", "categorias", "convenio", "colectivo", "grupo", "profesional",
-        "salario", "salariales", "salarios", "ocupaciones", "puestos", "capital",
-        "asegurado", "manutención", "manutencion", "trienio", "trienios", "valor",
-        "mensual", "anual", "antigüedad", "antiguedad", "camarero", "camarera",
-        "cocinero", "ayudante", "marmitón", "pinche", "limpieza",
-        "del", "las", "los", "para", "con", "por", "sobre", "entre", "hasta", "según", "segun",
-        "servicios", "extraordinarios", "extraordinarias", "trabajo", "trabajadores",
-        "trabajadoras", "días", "dias", "horas", "hora", "año", "años", "mes",
-        "completa", "parcial", "nocturnidad", "nocturno", "festivo", "festivos",
-        "diciembre", "extinto", "hostelería", "hosteleria", "alojamientos",
-        "restauración", "restauracion", "gastos", "mantenimiento", "administración",
-        "administracion", "recepción", "recepcion", "muerte", "accidente",
-        "enfermedad", "invalidez", "conductor", "portero", "correlativa", "tablas",
+        "disposición", "disposicion", "convenio", "tablas", "tabla", "año", "años",
     }
+)
+_COOFFICIAL_ORTHO_RE = re.compile(
+    r"(?:tx|tz|ts|l·l|ny|ç|\d+ko\b|-\w*(?:ak|ek|aren|eko|tako|tzeko|zko)\b)"
+)
+_BASQUE_SUFFIX_RE = re.compile(
+    r"\b[a-z]{4,}(?:aren|eko|tako|tzeko|zko|koak|koa|ena|ean|ak|ek|ua)\b"
 )
 
 
@@ -99,13 +88,17 @@ def _normalize_unicode_spaces(text: str) -> str:
 
 
 def _is_coofficial_non_spanish_text(text: str) -> bool:
-    """Clasifica determinísticamente si un bloque está redactado en lengua cooficial distinta del castellano."""
+    """Detecta de forma agnóstica al dominio si un bloque está en lengua cooficial distinta del castellano."""
     cleaned = _normalize_unicode_spaces(text).lower()
-    tokens = re.findall(r"[a-záéíóúüñ]{2,}", cleaned)
+    tokens = re.findall(r"[a-záéíóúàèìòùüñç·]+", cleaned)
     if not tokens:
         return False
-    non_es_score = sum(1 for tok in tokens if tok in _NON_SPANISH_COOFFICIAL_TOKENS)
-    es_score = sum(1 for tok in tokens if tok in _SPANISH_LANGUAGE_TOKENS)
+    es_score = sum(1 for tok in tokens if tok in _SPANISH_FUNCTION_WORDS)
+    es_score += sum(1 for tok in tokens if "ñ" in tok)
+    non_es_score = sum(1 for tok in tokens if tok in _COOFFICIAL_FUNCTION_WORDS)
+    non_es_score += len(_COOFFICIAL_ORTHO_RE.findall(cleaned))
+    if es_score == 0:
+        non_es_score += sum(1 for tok in tokens if _BASQUE_SUFFIX_RE.fullmatch(tok))
     return (non_es_score >= 2 and non_es_score > es_score) or (
         non_es_score >= 1 and es_score == 0 and len(tokens) <= 4
     )

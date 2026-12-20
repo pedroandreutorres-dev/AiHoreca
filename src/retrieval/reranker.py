@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 import logging
 import math
@@ -43,29 +44,45 @@ _REVISION_FILE_RE = re.compile(r"(?i)(?:_tablas|_revision|_modificacion|_paritar
 
 @dataclass
 class _SelectionState:
-    store: Any
     query: str
-    effective_rerank_query: str
     clean_intent_q: str
-    explicit_years: list[int]
-    is_remuneration_query: bool
-    include_seniority_tables: bool
     needs_tables: bool
-    is_massive_comp: bool
-    effective_table_quota: int
     total_budget: int
     active_budget: int
     role_stems: list[str]
-    area_pattern: Optional[re.Pattern]
     target_subsector: Optional[str]
-    target_tier: Optional[tuple[str, int]]
     aspectos_a_resolver: Optional[list[str]]
     chunk_territories: dict[str, set[str]]
     candidates: list[RetrievedDocument]
-    qdrant_rank_by_id: dict[str, int] = field(default_factory=dict)
     selected: list[RetrievedDocument] = field(default_factory=list)
-    selected_ids: set[str] = field(default_factory=set)
     stale_euro_ids: set[str] = field(default_factory=set)
+
+    @property
+    def selected_ids(self) -> set[str]:
+        return {d.chunk_id for d in self.selected}
+
+    @property
+    def explicit_years(self) -> list[int]:
+        return [2000 + int(m.group(1)) for m in re.finditer(r"\b2\.?0([2-9]\d)\b", self.clean_intent_q)]
+
+    @property
+    def include_seniority_tables(self) -> bool:
+        return bool(re.search(r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?", self.clean_intent_q))
+
+    @property
+    def target_tier(self) -> Optional[tuple[str, int]]:
+        return tc.extract_query_establishment_tier(self.clean_intent_q)
+
+    @property
+    def is_remuneration_query(self) -> bool:
+        return self.needs_tables
+
+    # Propiedades de contexto por lote (evitan inflar el dataclass con campos duplicados)
+    def __post_init__(self) -> None:
+        self.area_pattern: Optional[re.Pattern] = None
+        self.is_massive_comp: bool = False
+        self.effective_table_quota: int = QUOTA_PROVINCIAL_TABLES
+        self.qdrant_rank_by_id: dict[str, int] = {}
 
 
 def _deduplicate_candidates_with_territories(
@@ -304,13 +321,14 @@ def _pick_documents(
     pool: Optional[list[RetrievedDocument]] = None,
 ) -> None:
     count = 0
+    seen_ids = ctx.selected_ids
     source_docs = pool if pool is not None else ctx.candidates
     for doc in source_docs:
         if count >= limit or len(ctx.selected) >= ctx.active_budget:
             break
-        if doc.chunk_id not in ctx.selected_ids and predicate(doc):
+        if doc.chunk_id not in seen_ids and predicate(doc):
             ctx.selected.append(doc)
-            ctx.selected_ids.add(doc.chunk_id)
+            seen_ids.add(doc.chunk_id)
             count += 1
 
 
@@ -338,81 +356,68 @@ def _strip_accents_lower(text: str) -> str:
 
 _GRAMMATICAL_CONNECTORS: frozenset[str] = frozenset(
     {
-        "a", "al", "con", "de", "del", "e", "el", "en", "la", "las", "lo", "los",
-        "o", "para", "por", "sin", "sobre", "su", "sus", "u", "un", "una", "unas",
-        "uno", "unos", "y",
+        # ES / CA / GL / EU: conectores puramente gramaticales (sin sustantivos de dominio)
+        "a", "al", "als", "amb", "ao", "aos", "con", "da", "das", "de", "del", "dels",
+        "do", "dos", "e", "edo", "el", "els", "en", "eta", "la", "las", "les", "lo",
+        "los", "na", "nas", "no", "nos", "o", "os", "para", "pel", "pels", "per",
+        "pola", "polo", "por", "sin", "sobre", "su", "sus", "u", "un", "una", "unas",
+        "unha", "uno", "unos",
     }
 )
 
-_PURE_GRAMMATICAL_WORDS: frozenset[str] = _GRAMMATICAL_CONNECTORS | frozenset(
+_FUNCTIONAL_STOPWORDS: frozenset[str] = _GRAMMATICAL_CONNECTORS | frozenset(
     {
-        # Pronombres, determinantes, demostrativos, posesivos, indefinidos, interrogativos y cuantificadores
-        "algo", "algun", "alguna", "algunas", "alguno", "algunos", "ambas", "ambos",
-        "aquel", "aquella", "aquellas", "aquello", "aquellos", "aqui", "asi", "aun",
-        "aunque", "bajo", "cada", "casi", "como", "contra", "cual", "cuales", "cuando",
-        "cuanta", "cuantas", "cuanto", "cuantos", "desde", "donde", "dos", "durante",
-        "ella", "ellas", "ello", "ellos", "entre", "esa", "esas", "ese", "eso", "esos",
-        "esta", "estas", "este", "esto", "estos", "hacia", "hasta", "le", "les", "mas",
-        "me", "mi", "mia", "mias", "mio", "mios", "mis", "misma", "mismas", "mismo",
-        "mismos", "mucha", "muchas", "mucho", "muchos", "muy", "nada", "nadie", "ni",
-        "ningun", "ninguna", "ninguno", "no", "nos", "nuestra", "nuestras", "nuestro",
-        "nuestros", "os", "otra", "otras", "otro", "otros", "pero", "poca", "pocas",
-        "poco", "pocos", "porque", "pues", "que", "quien", "quienes", "se", "segun",
-        "segundo", "si", "sino", "solo", "tal", "tales", "tambien", "tampoco", "tan",
-        "tanta", "tantas", "tanto", "tantos", "te", "ti", "toda", "todas", "todo",
-        "todos", "tras", "tu", "tus", "tuya", "tuyas", "tuyo", "tuyos", "usted",
-        "ustedes", "varias", "varios", "vosotros", "ya", "yo",
-        # Verbos copulativos, auxiliares, modales y de formulación genérica de consulta
-        "abona", "abonan", "abonar", "abono", "afecta", "afectan", "aplica", "aplican",
-        "aplicar", "aprobada", "aprobadas", "aprobado", "aprobados", "cobra", "cobran",
-        "cobrar", "cobro", "computa", "computan", "computo", "consiste", "consulta",
-        "consultar", "contempla", "corresponde", "corresponden", "corresponder",
-        "correspondiente", "cumple", "cumplir", "dame", "dar", "debe", "deben", "deber",
-        "decir", "dice", "dime", "disfruta", "disfrutan", "disfrutar", "disfrutada",
-        "disfrutadas", "disfrutado", "disfrutados", "era", "eran", "eres", "es", "esta",
-        "estaba", "establece", "establecen", "estan", "estar", "estoy", "existe",
-        "existen", "explica", "explicar", "forma", "fue", "fueron", "funciona", "ha",
-        "haber", "habia", "hace", "hacen", "hacer", "han", "hay", "he", "incluir",
-        "incluye", "incluyendo", "incorpora", "indica", "indicar", "obtener", "pagan",
-        "pagar", "poder", "preve", "puede", "pueden", "puedo", "querer", "quiero",
-        "recoge", "regula", "regular", "retribuye", "retribuyen", "saber", "sea",
-        "sean", "ser", "sera", "siendo", "son", "soy", "tener", "tengo", "tenia",
-        "teniendo", "tiene", "tienen", "ver",
+        # Pronombres, determinantes, interrogativos y verbos auxiliares/de consulta (ES/CA/GL/EU)
+        "algo", "algun", "alguna", "algunas", "alguno", "algunos", "ambos", "aqui",
+        "cada", "como", "cual", "cuales", "cuando", "cuanta", "cuantas", "cuanto",
+        "cuantos", "dame", "dar", "debe", "deben", "decir", "desde", "dice", "dime",
+        "dira", "donde", "dute", "entre", "es", "esa", "esas", "ese", "eso", "esos",
+        "esta", "estan", "estar", "estas", "este", "esto", "estos", "estoy", "fue",
+        "ha", "haber", "hace", "hacen", "hacer", "han", "hasta", "hay", "he", "le",
+        "les", "mas", "me", "mi", "mis", "mismo", "muy", "nada", "ni", "ningun",
+        "ninguna", "ninguno", "para", "pero", "puede", "pueden", "puedo", "que",
+        "quien", "quienes", "quiero", "saber", "se", "sea", "sean", "segun", "ser",
+        "sera", "si", "sino", "solo", "son", "soy", "tal", "tambien", "te", "tener",
+        "tengo", "tiene", "tienen", "toda", "todas", "todo", "todos", "tu", "tus",
+        "usted", "ustedes", "ver", "ya", "yo",
+        # Auxiliares de formulación de consulta (no aportan contenido temático normativo)
+        "abona", "abonan", "abonar", "aplica", "aplican", "aplicar", "cobra", "cobran",
+        "cobrar", "consulta", "contempla", "corresponde", "corresponden", "disfruta",
+        "disfrutan", "disfrutar", "establece", "explica", "incluye", "incorpora",
+        "indica", "paga", "pagan", "pagar", "preve", "recoge", "regula", "retribuye",
+        "retribuyen",
     }
 )
 
-_QUERY_LEXICAL_STOPWORDS: frozenset[str] = _PURE_GRAMMATICAL_WORDS | frozenset(
-    {
-        # Términos de envoltorio genérico presentes de forma uniforme en el dominio laboral/hostelero
-        "acuerdo", "actual", "actuales", "actualizada", "actualizado", "adicional",
-        "adicionales", "ambito", "anexo", "anexos", "ano", "anos", "anual", "anuales",
-        "aplicable", "aplicables", "articulo", "articulos", "base", "calificacion",
-        "caso", "casos", "categoria", "categorias", "centro", "comparar", "comparativa",
-        "complemento", "complementos", "concreto", "condicion", "condiciones",
-        "convenio", "convenios", "criterio", "criterios", "cuantia", "cuantias",
-        "derecho", "derechos", "dia", "diaria", "diario", "dias", "disposicion",
-        "distincion", "economica", "economicas", "economico", "economicos", "empresa",
-        "empresas", "establecimiento", "establecimientos", "estatal", "estatuto",
-        "estrella", "estrellas", "extra", "extraordinaria", "extraordinarias",
-        "extraordinario", "extraordinarios", "extras", "fecha", "franja", "franjas",
-        "garantizada", "garantizado", "garantizados", "general", "grupo", "grupos",
-        "hora", "horaria", "horarias", "horario", "horarios", "horas", "hosteleria",
-        "hotel", "hoteles", "importe", "importes", "incremento", "incrementos",
-        "informacion", "laboral", "laborales", "maxima", "maximo", "medida", "medidas",
-        "mensual", "mensuales", "mes", "meses", "minima", "minimo", "nivel", "niveles",
-        "norma", "normal", "normales", "normativa", "numero", "paga", "pagas",
-        "persona", "personas", "plan", "plus", "porcentaje", "porcentajes",
-        "profesional", "profesionales", "provincia", "provincial", "publicada",
-        "publicadas", "publicado", "puesto", "puestos", "recargo", "recargos",
-        "restaurante", "restaurantes", "retribucion", "retribuciones", "retributiva",
-        "retributivas", "retributivo", "retributivos", "salarial", "salariales",
-        "salario", "salarios", "sector", "semana", "semanal", "semanales", "semanas",
-        "semestre", "servicio", "servicios", "sueldo", "sueldos", "tabla", "tablas",
-        "tenedor", "tenedores", "texto", "tiempo", "tipo", "trabaja", "trabajado",
-        "trabajados", "trabajador", "trabajadora", "trabajadores", "trabajo",
-        "ultraactividad", "valor", "vigente", "vigentes",
-    }
+# Alias retrocompatibles internos sobre el único conjunto funcional (0 sustantivos de dominio)
+_PURE_GRAMMATICAL_WORDS = _FUNCTIONAL_STOPWORDS
+_QUERY_LEXICAL_STOPWORDS = _FUNCTIONAL_STOPWORDS
+
+# Raíces cortas de envoltorio documental/temporal/cuantitativo (ES/CA/GL, 0 oficios, 0 provincias, 0 temas concretos)
+_STRUCTURAL_WRAPPER_STEMS: tuple[str, ...] = (
+    # Unidades y calificadores temporales/cuantitativos
+    "ano", "any", "anual", "mes", "mensual", "seman", "dia", "diari", "hor",
+    "import", "cuanti", "valor", "porcentaj", "numer", "maxim", "minim",
+    "vigent", "actual", "definitiv", "provisional", "ultraactiv", "extra",
+    "recarg", "increment", "publicad",
+    # Estructura documental y envoltorio genérico de convenio/tabla
+    "conveni", "acuerd", "articul", "artigo", "anex", "annex", "disposici",
+    "tabl", "taul", "tabo", "nivel", "grup", "categori", "puest",
+    "establecim", "establim", "empres", "trabaj", "treball", "servici",
+    "serviz", "servei", "retribu", "salar", "sueld", "base", "plus",
+    "complement", "pag", "derech", "condici", "medid", "criteri", "plan",
+    "ambito", "sector", "provinci", "estat", "hosteleri", "hotel", "hotei",
+    "restaur", "estrell", "tenedor", "general", "normal", "concret", "compar",
+    "informaci", "text", "tip", "cas", "person", "tiemp", "fech", "franj",
+    "garantiz", "adicional", "semestr", "distinci", "calificaci", "economic",
+    "profesional",
 )
+
+
+def _is_wrapper_token(tok_n: str) -> bool:
+    return tok_n in _FUNCTIONAL_STOPWORDS or any(
+        tok_n.startswith(stem) for stem in _STRUCTURAL_WRAPPER_STEMS
+    )
 
 _LEXICAL_SKIP_HEADER_RE = re.compile(
     r"(?i)\b(?:preambulo|encabezado|indice|ambito|comision\s+paritaria|inaplicacion)\b"
@@ -463,30 +468,17 @@ def _lexical_stem(token: str) -> str:
     return w
 
 
+# Pilares universales de contrato que por sí solos (como unigrama suelto, sin bigrama) no implican tabla de conceptos auxiliares
 _NON_AUX_PILLAR_WORDS: frozenset[str] = frozenset(
     {
-        "jornada", "jornadas", "xornada", "descanso", "descansos",
-        "vacacion", "vacaciones", "vacacions", "denuncia", "prorroga",
-        "vigencia", "vixencia", "capital",
+        "salario", "sueldo", "base", "mensual", "anual", "jornada", "xornada",
+        "descanso", "vacacion", "vacaciones", "vacacions", "dia", "dias", "hora",
+        "horas", "cuantia", "importe", "plus", "complemento", "pagas", "paga",
     }
 )
-_AUX_HEAD_WORDS: frozenset[str] = frozenset(
-    {
-        "plus", "pluses", "plusos", "complemento", "complementos", "bolsa",
-        "paga", "pagas", "premio", "premios", "ayuda", "ayudas",
-        "servicio", "servicios", "servizos", "serveis", "salario", "garantia",
-    }
-)
+_AUX_HEAD_WORDS: frozenset[str] = frozenset({"plus", "complemento", "bolsa", "paga", "premio", "ayuda"})
 _GENERIC_CORE_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("salario", "base"), ("salario", "mensual"), ("salario", "anual"),
-        ("base", "mensual"), ("base", "anual"), ("pagas", "extraordinarias"),
-        ("paga", "extraordinaria"), ("pagas", "anuales"), ("horas", "extraordinarias"),
-        ("hora", "extraordinaria"), ("horas", "extras"), ("jornada", "anual"),
-        ("jornada", "laboral"), ("jornada", "maxima"), ("jornada", "ordinaria"),
-        ("descanso", "semanal"), ("nivel", "salarial"), ("nivel", "retributivo"),
-        ("nivel", "profesional"), ("grupo", "profesional"),
-    }
+    {("salario", "base"), ("salario", "mensual"), ("salario", "anual"), ("jornada", "anual"), ("jornada", "laboral")}
 )
 
 
@@ -543,7 +535,7 @@ def extract_auxiliary_query_matchers(
             continue
         if (n1, n2) in _GENERIC_CORE_BIGRAMS:
             continue
-        if n1 in _QUERY_LEXICAL_STOPWORDS and n2 in _QUERY_LEXICAL_STOPWORDS and n1 not in _AUX_HEAD_WORDS:
+        if _is_wrapper_token(n1) and _is_wrapper_token(n2) and n1 not in _AUX_HEAD_WORDS:
             continue
         s1, s2 = _lexical_stem(n1), _lexical_stem(n2)
         if len(s1) >= 3 and len(s2) >= 3 and s1 != s2:
@@ -555,7 +547,7 @@ def extract_auxiliary_query_matchers(
         is_acronym = raw_t.isupper() and len(raw_t) >= 3
         if (
             (not is_acronym and len(tok_n) < 4)
-            or tok_n in _QUERY_LEXICAL_STOPWORDS
+            or _is_wrapper_token(tok_n)
             or tok_n in _NON_AUX_PILLAR_WORDS
             or _is_excluded(tok_n)
         ):
@@ -590,10 +582,8 @@ def doc_matches_query_auxiliary_concepts(
 _GENERIC_WRAPPER_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
     {
         ("salario", "base"), ("salario", "mensual"), ("salario", "anual"),
-        ("base", "mensual"), ("base", "anual"), ("convenio", "colectivo"),
-        ("convenio", "provincial"), ("tabla", "salarial"), ("tablas", "salariales"),
-        ("nivel", "salarial"), ("nivel", "retributivo"), ("nivel", "profesional"),
-        ("grupo", "profesional"), ("categoria", "profesional"), ("area", "funcional"),
+        ("nivel", "salarial"), ("grupo", "profesional"), ("grupo", "establecimiento"),
+        ("tabla", "salarial"), ("tablas", "salariales"), ("convenio", "colectivo"),
     }
 )
 _SPLIT_PART_SUFFIX_RE = re.compile(r"\s*\(Parte\s+\d+/\d+\)\s*$")
@@ -712,7 +702,7 @@ def _extract_lexical_article_features(
             if (n1, n2) in _GENERIC_WRAPPER_BIGRAMS:
                 continue
             allow_compound = n2.startswith(("extra", "semanal", "anual"))
-            if n1 in _QUERY_LEXICAL_STOPWORDS and n2 in _QUERY_LEXICAL_STOPWORDS and not connector_used and not allow_compound:
+            if _is_wrapper_token(n1) and _is_wrapper_token(n2) and not connector_used and not allow_compound:
                 continue
             s1, s2 = _lexical_stem(n1), _lexical_stem(n2)
             if s1.startswith("pag") and s2.startswith("extra"):
@@ -731,7 +721,7 @@ def _extract_lexical_article_features(
 
     for raw, tok_n in norm_tokens:
         is_acronym = raw.isupper() and len(raw) >= 3
-        if (not is_acronym and len(tok_n) < 4) or tok_n in _QUERY_LEXICAL_STOPWORDS or _is_excluded_tok(tok_n):
+        if (not is_acronym and len(tok_n) < 4) or _is_wrapper_token(tok_n) or _is_excluded_tok(tok_n):
             continue
         stem = tok_n if is_acronym else _lexical_stem(tok_n)
         if len(stem) >= 3:
@@ -744,6 +734,38 @@ def _extract_lexical_article_features(
             max_df_cap=phrase_cap,
         )
     return features
+
+
+def _build_cognate_scorer(
+    corpus_views: list[tuple[RetrievedDocument, str, str]],
+) -> tuple[dict[str, tuple[set[str], Counter[str]]], Callable[[str, set[str], Counter[str]], tuple[float, int]]]:
+    """Pre-tokeniza `corpus_views` y cachea coincidencias de cognados ibero-romances."""
+    token_views: dict[str, tuple[set[str], Counter[str]]] = {
+        d.chunk_id: (
+            set(re.findall(r"[a-z]{4,}", art_n)),
+            Counter(re.findall(r"[a-z]{4,}", body_n)),
+        )
+        for d, art_n, body_n in corpus_views
+    }
+    match_cache: dict[tuple[str, str], bool] = {}
+
+    def _stem_match(tok: str, stem_hint: str) -> bool:
+        key = (tok, stem_hint)
+        cached = match_cache.get(key)
+        if cached is not None:
+            return cached
+        res = tc.token_matches_iberian_stem(tok, stem_hint)
+        match_cache[key] = res
+        return res
+
+    def _hits(stem_hint: str, art_tokens: set[str], body_counts: Counter[str]) -> tuple[float, int]:
+        if not stem_hint or len(stem_hint) < 4:
+            return 0.0, 0
+        h_ok = any(_stem_match(t, stem_hint) for t in art_tokens)
+        b_cnt = sum(cnt for t, cnt in body_counts.items() if _stem_match(t, stem_hint))
+        return (1.0 if h_ok else 0.0), b_cnt
+
+    return token_views, _hits
 
 
 def _select_query_lexically_matched_articles(
@@ -785,12 +807,7 @@ def _select_query_lexically_matched_articles(
     if not features:
         return
 
-    def _cognate_hits(stem_hint: str, art_n: str, body_n: str) -> tuple[float, int]:
-        if not stem_hint or len(stem_hint) < 4:
-            return 0.0, 0
-        h_ok = any(tc.token_matches_iberian_stem(t, stem_hint) for t in re.findall(r"[a-z]{4,}", art_n))
-        b_cnt = sum(1 for t in re.findall(r"[a-z]{4,}", body_n) if tc.token_matches_iberian_stem(t, stem_hint))
-        return (1.0 if h_ok else 0.0), b_cnt
+    token_views, _cognate_hits_for_tokens = _build_cognate_scorer(corpus_views)
 
     def _is_head_noun_match(rx: re.Pattern[str], title_clean: str) -> bool:
         m = rx.search(title_clean)
@@ -830,7 +847,14 @@ def _select_query_lexically_matched_articles(
             if len(rx.findall(body_s)) >= req_body_tf:
                 return True
             if stem_hint:
-                ch, cb = _cognate_hits(stem_hint, art_s, body_s)
+                toks_pair = token_views.get(sel_doc.chunk_id)
+                if toks_pair is None:
+                    toks_pair = (
+                        set(re.findall(r"[a-z]{4,}", art_s)),
+                        Counter(re.findall(r"[a-z]{4,}", body_s)),
+                    )
+                    token_views[sel_doc.chunk_id] = toks_pair
+                ch, cb = _cognate_hits_for_tokens(stem_hint, toks_pair[0], toks_pair[1])
                 if ch > 0 or cb >= req_body_tf:
                     return True
         return False
@@ -843,9 +867,11 @@ def _select_query_lexically_matched_articles(
         best_doc: Optional[RetrievedDocument] = None
         best_gain = 0.0
         best_rx: Optional[re.Pattern[str]] = None
+        selected_ids = ctx.selected_ids
         for rank_idx, (doc, art_n, body_n) in enumerate(corpus_views):
-            if doc.chunk_id in ctx.selected_ids:
+            if doc.chunk_id in selected_ids:
                 continue
+            art_tokens, body_counts = token_views[doc.chunk_id]
             title_clean = _ART_HEADING_PREFIX_RE.sub("", art_n).strip()
             title_words = len(re.findall(r"[a-z]{3,}", title_clean))
             h_weight = 3.2 / (1.0 + 0.15 * max(0, title_words - 2))
@@ -857,7 +883,7 @@ def _select_query_lexically_matched_articles(
                 h_hit = (1.45 if m_head.start() <= 6 else 0.70) if m_head else 0.0
                 b_tf = len(rx.findall(body_n))
                 if h_hit == 0.0 and b_tf == 0 and stem_hint:
-                    h_hit, b_tf = _cognate_hits(stem_hint, art_n, body_n)
+                    h_hit, b_tf = _cognate_hits_for_tokens(stem_hint, art_tokens, body_counts)
                 if h_hit == 0.0 and b_tf == 0:
                     continue
                 term_score = idf * (h_weight * h_hit + (b_tf / (b_tf + 1.2)))
@@ -879,7 +905,6 @@ def _select_query_lexically_matched_articles(
         if best_doc is None:
             break
         ctx.selected.append(best_doc)
-        ctx.selected_ids.add(best_doc.chunk_id)
         companions_queue.append((best_doc, best_rx))
 
     for comp_doc, comp_rx in companions_queue:
@@ -1144,7 +1169,7 @@ def _is_establishment_classification_doc(doc: RetrievedDocument, ctx: _Selection
         return False
     return bool(
         (ctx.target_subsector and tc.doc_matches_establishment_subsector(doc, ctx.target_subsector))
-        or any(pat.search(doc.text[:1500]) for _, pat in tc.QUERY_SUBSECTOR_PATTERNS)
+        or any(pat.search(doc.text[:1500]) for pat in tc.SUBSECTOR_ANCHORS.values())
     )
 
 
@@ -1459,6 +1484,7 @@ def rerank_and_select_by_territory(
     usage_out: Optional[list[dict[str, Any]]] = None,
     aspectos_a_resolver: Optional[list[str]] = None,
     requiere_tablas_salariales: Optional[bool] = None,
+    subsector_hint: Optional[str] = None,
 ) -> list[RetrievedDocument]:
     """Ejecuta 1 sola llamada Cohere Rerank sobre candidatos deduplicados y aplica cuotas independientes por territorio."""
     if not candidates:
@@ -1476,12 +1502,6 @@ def rerank_and_select_by_territory(
     norm_territorios = list(dict.fromkeys(t.lower().strip() for t in territorios if t and t.strip()))
 
     clean_intent_q = tc.clean_intent_query(query, effective_rerank_query, role_context=role_context)
-    explicit_years = [2000 + int(m.group(1)) for m in re.finditer(r"\b2\.?0([2-9]\d)\b", clean_intent_q)]
-    is_remuneration_query = (
-        tc.is_remuneration_query(clean_intent_q)
-        if requiere_tablas_salariales is None
-        else bool(requiere_tablas_salariales)
-    )
     include_seniority_tables = bool(
         re.search(
             r"(?i)antig[üu]edad|trienios?|cuatrienios?|quinquenios?|bienios?",
@@ -1535,27 +1555,21 @@ def rerank_and_select_by_territory(
         [d for d in reranked_candidates if d.tipo_contenido == "tabla_salarial"],
     )
     ctx = _SelectionState(
-        store=store,
         query=query,
-        effective_rerank_query=effective_rerank_query,
         clean_intent_q=clean_intent_q,
-        explicit_years=explicit_years,
-        is_remuneration_query=is_remuneration_query,
-        include_seniority_tables=include_seniority_tables,
         needs_tables=needs_tables,
-        is_massive_comp=is_massive_comp,
-        effective_table_quota=effective_table_quota,
         total_budget=total_budget,
         active_budget=total_budget,
         role_stems=role_stems,
-        area_pattern=tc.extract_aleh_area_pattern(role_context),
-        target_subsector=tc.extract_query_establishment_subsector(clean_intent_q),
-        target_tier=tc.extract_query_establishment_tier(clean_intent_q),
+        target_subsector=tc.extract_query_establishment_subsector(clean_intent_q, subsector_hint=subsector_hint),
         aspectos_a_resolver=aspectos_a_resolver,
         chunk_territories=chunk_territories,
         candidates=reranked_candidates,
-        qdrant_rank_by_id=qdrant_rank_by_id,
     )
+    ctx.area_pattern = tc.extract_aleh_area_pattern(role_context)
+    ctx.is_massive_comp = is_massive_comp
+    ctx.effective_table_quota = effective_table_quota
+    ctx.qdrant_rank_by_id = qdrant_rank_by_id
 
     reserved_state_slots = (
         (1 if any(d.capa_normativa == "aleh_estatal" for d in reranked_candidates) else 0)

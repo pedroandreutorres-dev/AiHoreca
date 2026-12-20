@@ -31,6 +31,13 @@ TerritoryScope = Literal[
     "all_territories",
 ]
 
+SubsectorType = Literal[
+    "alojamiento",
+    "restauracion",
+    "colectividades",
+    "ocio",
+]
+
 
 class SessionContextSlots(BaseModel):
     """Memoria de trabajo estructurada (Working Memory Slots) aislada por `session_id`."""
@@ -72,27 +79,49 @@ class SessionTurnRecord(BaseModel):
 
 
 class RoutePlan(BaseModel):
-    """Plan estructurado único producido por `N1 · route_turn` (reemplaza 21 claves planas)."""
+    """Plan estructurado único producido por `N1 · route_turn` (sin campos derivables duplicados)."""
 
     intent: IntentCategory = "OUT_OF_SCOPE"
-    route: GraphNodeRoute = "respond_direct"
     route_decision: RouteDecision = "block_out_of_scope"
     scope: TerritoryScope = "state_only"
     territorios: list[str] = Field(default_factory=list)
-    territorio_label: Optional[str] = None
     raw_provincia_detectada: Optional[str] = None
     effective_query: str = ""
     aspectos: list[str] = Field(default_factory=list)
-    requiere_bbdd: bool = False
     requiere_convenio_provincial: bool = False
     requiere_puesto: bool = False
     requiere_tablas: Optional[bool] = None
+    subsector: Optional[SubsectorType] = None
     oficio: Optional[str] = None
     categoria_aleh: Optional[str] = None
     area_aleh: Optional[str] = None
     aviso_geo: Optional[str] = None
     direct_reply: Optional[str] = None
     condiciones_activas: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def route(self) -> GraphNodeRoute:
+        return "retrieve_context" if self.route_decision == "parallel_retrieve" else "respond_direct"
+
+    @property
+    def territorio_label(self) -> Optional[str]:
+        if self.scope == "all_territories":
+            return "todas_las_provincias"
+        if self.territorios:
+            return self.territorios[0] if len(self.territorios) == 1 else ",_".join(self.territorios)
+        if self.intent == "UNSUPPORTED_PROVINCE":
+            return self.raw_provincia_detectada
+        return None
+
+    @property
+    def requiere_bbdd(self) -> bool:
+        if self.route_decision == "parallel_retrieve":
+            return True
+        if self.route_decision == "ask_clarification" and not self.direct_reply:
+            missing_prov = bool(self.requiere_convenio_provincial and not self.territorio_label)
+            missing_role = bool(self.requiere_puesto and not self.categoria_aleh)
+            return missing_prov or missing_role
+        return False
 
 
 class QueryAnalysisSchema(BaseModel):
@@ -123,6 +152,10 @@ class QueryAnalysisSchema(BaseModel):
     requiere_tablas_salariales: Optional[bool] = Field(
         default=None,
         description="True si exige cuantías o niveles de tablas salariales; False si la consulta es conceptual.",
+    )
+    subsector_establecimiento: Optional[SubsectorType] = Field(
+        default=None,
+        description="Subsector del establecimiento si se menciona ('alojamiento', 'restauracion', 'colectividades' u 'ocio'); null si es genérico.",
     )
     oficio_coloquial_detectado: Optional[str] = Field(
         default=None,
@@ -287,16 +320,11 @@ class TurnUsageSummary(BaseModel):
     total_tokens: int = 0
     embedding_calls: int = 0
     embedding_cache_hits: int = 0
-    embedding_chars: int = 0
     cohere_calls: int = 0
     cohere_search_units: int = 0
-    cohere_docs_reranked: int = 0
     llm_calls: int = 0
     llm_failovers: int = 0
-    rate_limit_429_count: int = 0
-    server_503_504_count: int = 0
-    not_found_404_count: int = 0
-    truncated_retries: int = 0
+    error_counts: dict[str, int] = Field(default_factory=dict)
     steps: list[StepUsageRecord] = Field(default_factory=list)
 
 
@@ -357,22 +385,20 @@ def build_turn_usage_summary(state: Any) -> TurnUsageSummary:
             if rec.status != "ok":
                 summary.llm_failovers += 1
             if rec.status == "failed_429":
-                summary.rate_limit_429_count += 1
+                summary.error_counts["429"] = summary.error_counts.get("429", 0) + 1
             elif rec.status == "failed_503_504":
-                summary.server_503_504_count += 1
+                summary.error_counts["503_504"] = summary.error_counts.get("503_504", 0) + 1
             elif rec.status == "failed_404":
-                summary.not_found_404_count += 1
+                summary.error_counts["404"] = summary.error_counts.get("404", 0) + 1
             elif rec.status == "failed_truncated":
-                summary.truncated_retries += 1
+                summary.error_counts["truncated"] = summary.error_counts.get("truncated", 0) + 1
         elif rec.provider == "gemini_embedding":
             summary.embedding_calls += max(0, int(rec.api_calls or 0))
             if rec.cache_hit or rec.status == "cache_hit":
                 summary.embedding_cache_hits += 1
-            summary.embedding_chars += max(0, int(rec.chars or 0))
         elif rec.provider == "cohere_rerank":
             summary.cohere_calls += max(0, int(rec.api_calls or 0))
             summary.cohere_search_units += max(0, int(rec.search_units or 0))
-            summary.cohere_docs_reranked += max(0, int(rec.docs_reranked or 0))
 
     summary.steps = steps
     return summary

@@ -29,12 +29,12 @@ from src.evaluation.evaluator import (
     evaluate_golden_dataset,
 )
 from src.evaluation.golden_dataset import GoldenTestCase
-from src.graph.nodes import (
-    AiHorecaGraphNodes,
-    _canonicalize_llm_province,
-    _format_supported_territories_display,
-    _pretty_territory_label,
+from src.domain.territories import (
+    canonicalize_territory as _canonicalize_llm_province,
+    format_supported_territories_display as _format_supported_territories_display,
+    pretty_territory_label as _pretty_territory_label,
 )
+from src.graph.nodes import AiHorecaGraphNodes
 from src.graph.state import LegalCitation, LegalSynthesisSchema, QueryAnalysisSchema
 from src.ingestion.pdf_ingestor import (
     _apply_text_markers,
@@ -2133,7 +2133,7 @@ class TestAsturiasIngestionAndRetrieval(unittest.TestCase):
         self.assertTrue(tc.is_monetary_table(sal_2026))
         self.assertFalse(tc.is_auxiliary_concepts_table(sal_2026))
         self.assertTrue(tc.is_auxiliary_concepts_table(noc_2026))
-        self.assertTrue(tc.doc_matches_establishment_subsector(hoteles_cls, "hospedaje"))
+        self.assertTrue(tc.doc_matches_establishment_subsector(hoteles_cls, "alojamiento"))
         self.assertFalse(tc.doc_matches_establishment_subsector(hoteles_cls, "restauracion"))
         self.assertTrue(tc.doc_matches_establishment_subsector(rest_cls, "restauracion"))
 
@@ -3181,7 +3181,7 @@ class TestAlmeriaIngestionAndRetrieval(unittest.TestCase):
         self.assertIn("Camarero/a", anexo_txt)
 
     def test_almeria_municipality_aliases_and_ambiguity_guards(self) -> None:
-        from src.graph.nodes import _canonicalize_llm_province
+        from src.domain.territories import canonicalize_territory as _canonicalize_llm_province
 
         for loc in (
             "Almería",
@@ -3265,7 +3265,7 @@ class TestJaenIngestionAndRetrieval(unittest.TestCase):
             self.assertTrue(tc.is_classification_level_table(doc), msg=c.articulo)
 
         doc_hoteles_cocina = docs_by_art["Hoteles — Área funcional segunda:"]
-        self.assertTrue(tc.doc_matches_establishment_subsector(doc_hoteles_cocina, "hospedaje"))
+        self.assertTrue(tc.doc_matches_establishment_subsector(doc_hoteles_cocina, "alojamiento"))
         self.assertTrue(tc.matches_primary_role_stem(doc_hoteles_cocina, ["cociner"]))
 
         doc_rest_sala = docs_by_art["Restaurantes — Área funcional tercera:"]
@@ -3273,7 +3273,7 @@ class TestJaenIngestionAndRetrieval(unittest.TestCase):
         self.assertTrue(tc.matches_primary_role_stem(doc_rest_sala, ["camarer"]))
 
     def test_jaen_municipality_aliases_and_ambiguity_guards(self) -> None:
-        from src.graph.nodes import _canonicalize_llm_province
+        from src.domain.territories import canonicalize_territory as _canonicalize_llm_province
 
         for loc in (
             "Jaén",
@@ -3440,7 +3440,7 @@ class TestHuelvaIngestionAndRetrieval(unittest.TestCase):
 
     def test_huelva_municipality_aliases_and_recitation_helper(self) -> None:
         from types import SimpleNamespace
-        from src.graph.nodes import _canonicalize_llm_province
+        from src.domain.territories import canonicalize_territory as _canonicalize_llm_province
         from src.ingestion.pdf_ingestor import _has_recitation_finish_reason
 
         for loc in (
@@ -3614,7 +3614,7 @@ class TestCastellonIngestionAndRetrieval(unittest.TestCase):
             self.assertIn(val, txt_64)
 
     def test_castellon_municipality_aliases(self) -> None:
-        from src.graph.nodes import _canonicalize_llm_province
+        from src.domain.territories import canonicalize_territory as _canonicalize_llm_province
 
         for loc in (
             "Castellón",
@@ -3786,7 +3786,7 @@ class TestLugoIngestionAndRetrieval(unittest.TestCase):
             self.assertIn(val, txt_66)
 
     def test_lugo_municipality_aliases(self) -> None:
-        from src.graph.nodes import _canonicalize_llm_province
+        from src.domain.territories import canonicalize_territory as _canonicalize_llm_province
 
         for loc in (
             "Lugo",
