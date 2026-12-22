@@ -199,7 +199,10 @@ def reduce_massive_comparison_summary(
     )
     reduce_sys = (
         "Eres un Analista Jurídico-Laboral Senior. Redacta una síntesis ejecutiva breve en Markdown que responda directamente la pregunta analítica del usuario "
-        "(máximos, mínimos, empates, rangos o diferencias entre territorios) apoyándote EXCLUSIVAMENTE en la tabla adjunta, distinguiendo unidades."
+        "(máximos, mínimos, empates, rangos o diferencias entre territorios) apoyándote EXCLUSIVAMENTE en la tabla adjunta, distinguiendo unidades. "
+        "Si la pregunta original solicita además un formato visual o archivo no soportado (gráfica/gráfico, imagen, PDF, Excel, Word), empieza con una única frase breve "
+        "aclarando que no se generan imágenes ni archivos descargables directamente, pero que la tabla inferior está lista para copiar a una hoja de cálculo. "
+        "Evita jerga interna como «fragmentos recuperados» o «chunks»."
     )
     try:
         summary_obj, _ = call_llm(

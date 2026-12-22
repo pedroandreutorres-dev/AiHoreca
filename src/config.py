@@ -126,10 +126,16 @@ def load_environment() -> None:
         pass
 
 
+DEFAULT_CONTACT_EMAIL = "pedroandreutorres@gmail.com"
+
+
 def get_contact_email() -> str:
-    """Devuelve el correo de contacto público configurado en entorno o `st.secrets` (vacío si no se define)."""
+    """Devuelve el correo de contacto público configurado en entorno o `st.secrets` (con fallback al correo de la demo)."""
     load_environment()
-    return (os.getenv("CONTACT_EMAIL") or "").strip()
+    raw = os.getenv("CONTACT_EMAIL")
+    if raw is None:
+        return DEFAULT_CONTACT_EMAIL
+    return raw.strip()
 
 
 CONTACT_EMAIL = get_contact_email()

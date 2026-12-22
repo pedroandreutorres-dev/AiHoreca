@@ -3417,6 +3417,56 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertNotIn("Art. 29.1 ET", prompts_src)
         self.assertNotIn("un mes adicional", prompts_src)
 
+    def test_monitoring_2212_generalista_fixes(self) -> None:
+        """Verifica las correcciones generalistas de la auditoría del 22/12 y el correo por defecto."""
+        import os
+        from unittest.mock import patch
+        import src.config as cfg
+        from src.graph.auditor import audit_collapsed_comparative_tables
+        from src.graph.synthesis import normalize_markdown_layout
+        from src.graph.prompts import (
+            build_map_reduce_batch_system_instruction,
+            build_router_system_instruction,
+            build_synthesis_system_instruction,
+        )
+
+        # 1. Correo de contacto por defecto (y override explícito a vacío)
+        with patch.object(cfg, "load_environment"), patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CONTACT_EMAIL", None)
+            self.assertEqual(cfg.get_contact_email(), "pedroandreutorres@gmail.com")
+        with patch.object(cfg, "load_environment"), patch.dict(os.environ, {"CONTACT_EMAIL": ""}, clear=False):
+            self.assertEqual(cfg.get_contact_email(), "")
+
+        # 2. Auditor detecta colapso parcial con cabecera "Con Prorrateo" y no dispara en pluses fijos
+        mixed_md = (
+            "| Convenio | Sin Prorratear (12 pagas) | Con Prorrateo (12 meses) |\n"
+            "| --- | --- | --- |\n"
+            "| Territorio A | 1.200,00 € | 1.500,00 € |\n"
+            "| Territorio B | 1.782,82 € | 1.782,82 € |\n"
+            "| Plus transporte | 100,00 € | 100,00 € |\n"
+        )
+        warns = audit_collapsed_comparative_tables(mixed_md)
+        self.assertTrue(any("Territorio B" in w and "Plus transporte" not in w for w in warns), msg=warns)
+
+        # 3. Normalizador de encabezados Markdown pegados a texto
+        self.assertEqual(
+            normalize_markdown_layout("Texto legal (Art. 26.4).### 1. Salario base"),
+            "Texto legal (Art. 26.4).\n\n### 1. Salario base",
+        )
+        clean_md = "Párrafo.\n\n### Sección\nDetalle."
+        self.assertEqual(normalize_markdown_layout(clean_md), clean_md)
+
+        # 4. Prompts generalistas sin nombres de provincias específicas en las nuevas reglas
+        router_p = build_router_system_instruction("madrid, valencia")
+        synth_p = build_synthesis_system_instruction(2026)
+        mr_p = build_map_reduce_batch_system_instruction(2026)
+        self.assertIn("gráfica", router_p.lower())
+        self.assertIn("garantizado", synth_p.lower())
+        self.assertIn("base homogénea", synth_p.lower())
+        self.assertIn("garantizado", mr_p.lower())
+        for prov in ("baleares", "vizcaya", "lleida", "albacete"):
+            self.assertNotIn(prov, mr_p.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

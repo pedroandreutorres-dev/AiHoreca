@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 import logging
+import re
 import time
 from typing import Any, Callable
 
@@ -31,6 +32,14 @@ from src.graph.state import (
 from src.retrieval.schemas import RetrievedDocument
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_markdown_layout(md: str) -> str:
+    """Normaliza saltos de línea básicos en Markdown generado por LLM (p. ej. encabezados pegados a texto)."""
+    if not md:
+        return ""
+    cleaned = re.sub(r"([.)!?:;»\"])(\s*)(#{1,6}\s+)", r"\1\n\n\3", md)
+    return cleaned.strip()
 
 
 def validate_synthesis_response(parsed_obj: Any, model_name: str) -> None:
@@ -134,7 +143,9 @@ def execute_synthesize_response(
         validator=validate_synthesis_response,
     )
 
-    final_md = synthesis.respuesta_final_markdown or ""
+    final_md = normalize_markdown_layout(synthesis.respuesta_final_markdown or "")
+    if final_md != (synthesis.respuesta_final_markdown or ""):
+        synthesis = synthesis.model_copy(update={"respuesta_final_markdown": final_md})
     if aviso_geo:
         head_norm = normalize_text(final_md[:320])
         aviso_snippet = normalize_text(aviso_geo[:40])

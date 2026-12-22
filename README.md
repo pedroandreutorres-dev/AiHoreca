@@ -1,91 +1,56 @@
 # AiHoreca
 
-Asistente de consultas laborales para el sector de hostelería y turismo en España. Responde dudas sobre salarios, tablas retributivas, clasificación profesional, jornada, permisos, fijos discontinuos y régimen disciplinario cruzando tres niveles normativos:
+Asistente jurídico-laboral para el sector de hostelería y turismo en España (**demo pública orientativa**). Responde consultas sobre salarios, tablas retributivas, clasificación profesional, jornada, festivos, nocturnidad, permisos, fijos discontinuos y régimen disciplinario cruzando tres niveles normativos:
 
 1. **Estatuto de los Trabajadores** (mínimo legal estatal).
-2. **VI Acuerdo Laboral Estatal de Hostelería — ALEH VI** (áreas funcionales 1ª a 6ª, grupos profesionales y faltas/sanciones).
-3. **Convenios colectivos provinciales y autonómicos** (tablas salariales y condiciones específicas de cada territorio).
+2. **VI Acuerdo Laboral Estatal de Hostelería (VI ALEH)** (áreas funcionales 1.ª–6.ª, grupos profesionales y régimen disciplinario estatal).
+3. **Convenios colectivos provinciales y autonómicos** (tablas vigentes, complementos y particularidades locales).
 
-**Territorios indexados actualmente (5.165 fragmentos en Qdrant Cloud — 82 archivos, 52/52 territorios de España, 100 % cobertura):**
-- **Comunidad de Madrid**
-- **Cataluña** (*Barcelona, Girona y Tarragona*)
-- **Lleida** *(convenio provincial propio)*
-- **Islas Baleares** (*Mallorca, Menorca, Ibiza y Formentera*)
-- **León**
-- **Málaga**
-- **Sevilla**
-- **Alicante**
-- **Las Palmas** (*Gran Canaria, Lanzarote y Fuerteventura*)
-- **Santa Cruz de Tenerife** (*Tenerife, La Palma, La Gomera y El Hierro*)
-- **Cádiz**
-- **Granada**
-- **Guipúzcoa** *(Gipuzkoa — convenios separados de Alojamientos y Empresas de Restauración)*
-- **Álava** *(Araba)*
-- **A Coruña**
-- **Pontevedra**
-- **Asturias** *(Principado de Asturias)*
-- **Cantabria**
-- **Zaragoza**
-- **Navarra** *(Comunidad Foral de Navarra / Nafarroa)*
-- **Córdoba**
-- **Almería**
-- **Jaén**
-- **Huelva**
-- **Castellón**
-- **Lugo**
-- **Ourense**
-- **Huesca**
-- **Teruel**
-- **Valladolid**
-- **Salamanca**
-- **Burgos**
-- **Segovia**
-- **Ávila**
-- **Zamora**
-- **Palencia**
-- **Soria**
-- **Toledo**
-- **Ciudad Real**
-- **Albacete**
-- **Cuenca**
-- **Guadalajara**
-- **Badajoz**
-- **Cáceres**
-- **La Rioja** *(convenios separados de Alojamientos y Restauración)*
-- **Ceuta** *(Ciudad Autónoma de Ceuta)*
-- **Melilla** *(Ciudad Autónoma de Melilla)*
-- **Valencia**
-- **Vizcaya** *(Bizkaia)*
-- **Murcia** *(Región de Murcia)*
+> **Cobertura:** **100 % de España** (`50` provincias + `Ceuta` y `Melilla`, con `Cataluña` interprovincial agrupando Barcelona, Girona y Tarragona) — **`82` archivos Markdown** y **`5.165` fragmentos sincronizados en Qdrant Cloud**.
+>
+> **Aviso:** herramienta demostrativa de carácter orientativo; puede contener errores y no sustituye el asesoramiento de un profesional ni la consulta del boletín oficial vigente (BOE/BOP). Contacto: [`pedroandreutorres@gmail.com`](mailto:pedroandreutorres@gmail.com).
 
 ---
 
-## Cómo funciona
+## Arquitectura (LangGraph · 5 nodos)
+
+El estado raíz (`LegalGraphState`) mantiene **`8` claves** y enruta cada turno por **5 nodos**:
 
 ```text
-Consulta ──► 1. Análisis y validación (LangGraph + Gemini)
-                ├─ Fuera del sector o provincia no soportada           ──► Aviso determinista de alcance (0 llamadas BBDD)
-                ├─ Sin pregunta normativa o falta provincia/puesto     ──► Bienvenida o solicitud de datos (0 llamadas BBDD)
-                └─ Consulta normativa completa (1 o N territorios)
-                        │
-                        ▼ (fan-out paralelo con Send)
-             2. Búsqueda híbrida paralela (Qdrant Cloud + Cohere Rerank)
-                • Ramas independientes por territorio + capa estatal (ET y VI ALEH)
-                • Vectores densos (gemini-embedding-001, caché single-flight) + BM25 en CPU + top_k/cuotas adaptativos
-                        │
-                        ▼
-             3. Verificación y ampliación condicional (CPU, máx. 1 salto)
-                • Comprueba cobertura y remisiones entre artículos/anexos; recupera el fragmento ausente si hace falta
-                        │
-                        ▼
-             4. Síntesis y guardrail numérico (máx. 1 reintento)
-                • Resuelve cálculos monetarios/proporcionales en un turno citando artículo y valida cada cifra en CPU
+Consulta
+   │
+   ▼
+1. route_turn (Gemini estructurado + atajos CPU ES/CA/GL/EU)
+   ├─ Fuera de ámbito / provincia no soportada / saludo / falta dato ──► respond_direct (0 llamadas BBDD)
+   └─ Consulta normativa (1 o N territorios)
+          │
+          ▼
+2. retrieve_context (paralelo multi-territorio + 2.º salto condicional)
+   • Qdrant Cloud híbrido (gemini-embedding-001 con caché + BM25)
+   • Cohere Rerank (rerank-multilingual-v3.0) + cuotas ET / VI ALEH / Convenio
+   • Selección de tablas vigentes y cruce clasificación ↔ matriz salarial
+   • Resolución de remisiones internas (máx. 1 salto)
+          │
+          ▼
+3. synthesize_response (Gemini estructurado · Map-Reduce si > 6 territorios)
+   • Citas obligatorias, base homogénea en comparativas, totales garantizados
+   • Prorrateo explícito sin repetir importes entre columnas distintas
+          │
+          ▼
+4. audit_output (guardrail determinista en CPU · máx. 1 reintento)
+   • Verifica importes, porcentajes, plazos (cifra/letra), AST de fórmulas,
+     columnas comparativas colapsadas y atribución de citas
 ```
 
-- **Ingesta y fragmentación (`src/ingestion/`, `src/retrieval/chunker.py`):** Recorta boletines oficiales (BOE, BOCM, DOGC, BOIB, BOP), aplica correcciones de erratas, extrae texto y tablas con rejilla en CPU (`PyMuPDF`/`pymupdf4llm`) —reservando Gemini Multimodal (`temperature=0.0`) para tablas sin bordes— y trocea por artículo, disposición o tabla conservando su cabecera jerárquica.
-- **Recuperación multi-tabla adaptativa (`src/retrieval/vector_store.py`):** Soporta convenios con tabla salarial única o separados en varios anexos (importes, niveles y categorías); ajusta `top_k` según la intención limpia del turno y evita inyectar tablas salariales en consultas no retributivas.
-- **Streaming, memoria y RGPD (`src/app/ui.py`, `src/graph/memory.py`, `src/app/telemetry_sync.py`):** Muestra progreso nodo a nodo en Streamlit (`graph.stream`), persiste sesiones en SQLite WAL en $O(1)$ desacoplando en segundo plano la exportación de logs planos y el respaldo opcional en Hugging Face, y purga sesiones inactivas a los 90 días (art. 5.1.e RGPD).
-- **Telemetría de tokens y auditoría (`src/app/audit_runner.py`, `src/app/ui.py`):** Registra por paso los tokens reales reportados por la API (`usage_metadata`), failovers, aciertos de caché de embeddings y `search_units` de Cohere; los expone en vivo en el panel *Rayos-X* y los consolida por consulta, modelo y etapa en el informe diario, transcripciones e `historico_metricas.csv`.
+---
+
+## Piezas clave
+
+- **Ingesta offline (`src/ingestion/`):** ETL desacoplado del runtime (`PyMuPDF` / `pymupdf4llm` + gate `validator.py`) para convertir boletines oficiales (BOE, BOP, diarios autonómicos) a Markdown estructurado con control de erratas y tablas.
+- **Recuperación híbrida (`src/retrieval/`):** Fragmentación por artículo/anexo/tabla, búsqueda densa + BM25 en Qdrant Cloud, reranking multilingüe con Cohere y filtro de vigencia temporal de tablas salariales.
+- **Orquestación y verificación (`src/graph/`):** Grafo de 5 nodos en LangGraph, memoria multi-turno en SQLite WAL (purga automática a los `90` días, art. 5.1.e RGPD), Map-Reduce sin tope para comparativas interprovinciales y auditor determinista en CPU.
+- **Interfaz y observabilidad (`src/app/`):** Demo web en Streamlit con diseño editorial, streaming nodo a nodo, aislamiento por visitante, límites suaves por sesión, valoración (*Útil / Reportar error*), modo *Auditoría técnica* (panel de rutas, evidencias, guardrail y tokens), sincronización opcional con Hugging Face Datasets e informe diario de auditoría (`audit_runner.py`).
+- **Cliente LLM (`src/llm/`):** Failover multi-modelo con cooldowns por cuota/saturación (`429`/`503`/`504`/`404`) y contabilidad real de tokens (`usage_metadata`).
 
 ---
 
@@ -94,68 +59,93 @@ Consulta ──► 1. Análisis y validación (LangGraph + Gemini)
 ```text
 AiHoreca/
 ├── data/
-│   ├── raw/                  # PDFs originales de boletines oficiales (no versionados)
-│   ├── processed/            # Convenios en Markdown (.md), caché de páginas y golden set
-│   ├── sessions/             # Base de datos SQLite de sesiones (no versionada)
-│   └── logs/                 # Telemetría e informes de auditoría (no versionados)
-├── notebooks/
-│   └── 01_evaluacion_ragas_y_auditoria.ipynb
+│   ├── raw/                  # PDFs de boletines oficiales (no versionados)
+│   ├── processed/            # 82 convenios en Markdown, caché y Golden Set (103 casos)
+│   ├── sessions/             # SQLite de sesiones (no versionado)
+│   └── logs/                 # Telemetría, CSVs e informes de auditoría (no versionados)
 ├── src/
-│   ├── config.py             # Modelos, cuotas de búsqueda y conexión a Qdrant
-│   ├── ingestion/            # Extracción PDF a Markdown y aplicación de erratas
-│   ├── retrieval/            # Chunker e indexación/búsqueda híbrida en Qdrant
-│   ├── graph/                # Flujo en LangGraph, esquemas Pydantic y verificador numérico
-│   ├── evaluation/           # Evaluador RAGAS y tests de regresión (103 casos JSONL hasta GD_115)
-│   └── app/                  # Streamlit (streaming y Rayos-X), servicio, CLI y auditor diario
+│   ├── config.py             # Modelos, cuotas, entorno (.env / st.secrets) y contacto
+│   ├── domain/               # Territorios, fechas multilingües y limpieza de texto
+│   ├── llm/                  # Cliente Google GenAI con failover y uso real de tokens
+│   ├── ingestion/            # ETL offline PDF → Markdown y validador estricto
+│   ├── retrieval/            # Chunker, clasificador de tablas, Qdrant y Cohere Rerank
+│   ├── graph/                # LangGraph (5 nodos), prompts, auditor CPU y Map-Reduce
+│   ├── evaluation/           # Golden Set (103 casos), evaluador RAGAS y regresión
+│   └── app/                  # UI Streamlit, servicio singleton, CLI y auditor diario
+├── tests/
+│   ├── unit/                 # 92 tests unitarios en CPU
+│   └── corpus/               # 65 tests canario sobre el corpus Markdown
+├── .env.example
 ├── requirements.txt
 └── README.md
 ```
 
 ---
 
-## Instalación y uso
+## Instalación y configuración
 
-### 1. Entorno
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
-Variables necesarias en `.env` (ver [`.env.example`](.env.example)):
-- `GOOGLE_API_KEY`: clave de Google AI Studio.
-- `COHERE_API_KEY`: clave de Cohere.
-- `QDRANT_URL` y `QDRANT_API_KEY`: conexión al clúster de Qdrant Cloud (si no se definen, usa almacenamiento local en `data/qdrant_storage/`).
-- `HF_LOG_TOKEN` y `HF_LOG_DATASET_REPO`: *(opcional)* respaldo remoto de telemetría en Hugging Face Dataset para despliegues efímeros.
 
-### 2. Añadir o actualizar convenios
+Variables de entorno en `.env` o `st.secrets` (plantilla en [`.env.example`](.env.example)):
+
+| Variable | Uso |
+| :--- | :--- |
+| `GOOGLE_API_KEY` | Obligatoria. API de Google AI Studio (embeddings y síntesis). |
+| `COHERE_API_KEY` | Obligatoria. Reranking multilingüe (`rerank-multilingual-v3.0`). |
+| `QDRANT_URL` / `QDRANT_API_KEY` | Recomendada. Clúster Qdrant Cloud (sin ellas usa `data/qdrant_storage/` local). |
+| `CONTACT_EMAIL` | Opcional. Correo mostrado en la barra lateral y aviso legal (por defecto `pedroandreutorres@gmail.com`). |
+| `HF_LOG_TOKEN` / `HF_LOG_DATASET_REPO` | Opcional. Respaldo remoto de telemetría en Hugging Face Dataset. |
+| `GEMINI_LITE_MODEL` / `GEMINI_REASONING_MODEL` / `GEMINI_AUDIT_RETRY_MODEL` / `GEMINI_FALLBACK_MODELS` | Opcional. Selección y cadena de failover de modelos Gemini. |
+
+---
+
+## Uso rápido
+
 ```powershell
-# 1. Convertir a Markdown un PDF nuevo o todo data/raw/ con Gate de Calidad en CPU
-python -m src.ingestion.pdf_ingestor --only convenio_sevilla.pdf --validate
-python -m src.ingestion.validator --file convenio_sevilla.md --strict
+# Arrancar la demo web en Streamlit
+streamlit run src/app/ui.py
 
-# 2. Subir o actualizar un convenio concreto en Qdrant Cloud sin reindexar los demás
-python -m src.retrieval.vector_store --source-file convenio_sevilla.md
+# Consulta puntual por CLI
+python -m src.app.cli --session demo --query "Soy cocinero en Valencia, ¿cuál es mi salario base?"
 
-# (Opcional) Migrar colección local a Qdrant Cloud sin recalcular embeddings
-python -m src.retrieval.vector_store --sync-to-cloud
+# Auditoría diaria de telemetría y retención RGPD
+python -m src.app.audit_runner
 ```
 
-### 3. Ejecución y tests de regresión
-El proyecto cuenta con una suite unitaria/canario en CPU (**189 tests** `OK` en `tests/`) y **103 casos en el Golden Set de producción** (`data/processed/golden_set_produccion.jsonl`, hasta `GD_115`) con soporte de reanudación incremental (`--resume`). La regresión completa `--quick --force` alcanzó el `100%` (`32/32`) hasta Las Palmas; los casos de Santa Cruz de Tenerife (`GD_33`–`GD_34`), Cádiz (`GD_35`–`GD_36`), Granada (`GD_37`–`GD_38`), Guipúzcoa (`GD_39`–`GD_40`), Álava (`GD_41`–`GD_42`), A Coruña (`GD_43`–`GD_44`), Pontevedra (`GD_45`–`GD_46`), Asturias (`GD_47`–`GD_48`), Cantabria (`GD_49`–`GD_50`), Zaragoza (`GD_51`–`GD_52`), Navarra (`GD_53`–`GD_54`), Córdoba (`GD_55`–`GD_56`), Almería (`GD_57`–`GD_58`), Jaén (`GD_59`–`GD_60`), Huelva (`GD_61`–`GD_62`), Castellón (`GD_63`–`GD_64`), Lugo (`GD_65`–`GD_66`), Ourense (`GD_67`–`GD_68`), Huesca (`GD_69`–`GD_70`), Teruel (`GD_71`–`GD_72`), Valladolid (`GD_73`–`GD_74`), Salamanca (`GD_75`–`GD_76`), Burgos (`GD_77`–`GD_78`), Segovia (`GD_79`–`GD_80`), Ávila (`GD_81`–`GD_82`), Zamora (`GD_83`–`GD_84`), Palencia (`GD_85`–`GD_86`), Soria (`GD_87`–`GD_88`), Toledo (`GD_89`–`GD_90`), Ciudad Real (`GD_91`–`GD_92`), Albacete (`GD_93`–`GD_94`), comparativa global sin puesto (`GD_95`), Cuenca (`GD_96`–`GD_97`), Guadalajara (`GD_98`–`GD_99`), Badajoz (`GD_100`–`GD_101`), Cáceres (`GD_102`–`GD_103`), La Rioja (`GD_104`–`GD_105`), Ceuta (`GD_106`–`GD_107`), Melilla (`GD_108`–`GD_109`), Valencia (`GD_110`–`GD_111`), Vizcaya (`GD_112`–`GD_113`) y Murcia (`GD_114`–`GD_115`) quedaron verificados *end-to-end* verbatim en vivo (`0` alucinaciones numéricas; sobre los `12` casos finales `GD_104`–`GD_115`: `intent_match=1.0`, `route_match=1.0`, `territorio_match=1.0`, `layer_coverage_score=1.0`, `ground_truth_number_hit=1.0`, `zero_numerical_hallucination=1.0`, `answer_relevancy=1.0`, `hierarchy_application_score=1.0`, `faithfulness=1.0`, `citation_recall_at_k=0.9861`, `context_recall_semantic=0.9833`). La línea base semántica RAGAS está fijada en [`data/processed/evaluation_baseline.json`](data/processed/evaluation_baseline.json) sobre los 24 casos previos (`0.979` en *faithfulness* y `0.997` en *answer relevancy*):
+### Añadir o actualizar un convenio
 
 ```powershell
-# Gate de Calidad del corpus Markdown Silver + suite de ingesta en CPU (0 tokens API)
+python -m src.ingestion.pdf_ingestor --only convenio_sevilla.pdf --validate
+python -m src.ingestion.validator --file convenio_sevilla.md --strict
+python -m src.retrieval.vector_store --source-file convenio_sevilla.md
+```
+
+---
+
+## Calidad y pruebas
+
+- **Tests en CPU (sin coste de API):** `92` unitarios (`tests/unit`) + `65` de corpus (`tests/corpus`) = **`157` tests**.
+- **Validador de corpus:** `82` documentos, `5.165` fragmentos, `0` errores estructurales.
+- **Golden Set:** **`103` casos** en [`data/processed/golden_set_produccion.jsonl`](data/processed/golden_set_produccion.jsonl) (hasta `GD_115`), verificando enrutamiento, cobertura de capas, citas, cifras exactas y ausencia de alucinaciones. Línea base RAGAS en [`data/processed/evaluation_baseline.json`](data/processed/evaluation_baseline.json) (`faithfulness=0.979`, `answer_relevancy=0.997` sobre los 24 casos base; `faithfulness=1.0` y `zero_numerical_hallucination=1.0` en `GD_104`–`GD_115`).
+
+```powershell
+# Validador del corpus + suite completa en CPU
 python -m src.ingestion.validator
 python -m unittest discover -s tests -v
 
-# Comprobación rápida determinista RAG en CPU (~5s, sin coste de juez LLM)
+# Regresión determinista rápida (~5s) / evaluación completa con juez RAGAS
 python -m src.evaluation.regression --quick
-
-# Evaluación completa con juez semántico RAGAS
 python -m src.evaluation.regression --force
-
-# Interfaz web (Streamlit), consulta CLI o auditoría diaria (usa --force-audit-all para regenerar el informe del día)
-streamlit run src/app/ui.py
-python -m src.app.cli --session demo --query "Soy cocinero en un hotel de 4 estrellas en Palma de Mallorca, ¿cuál es mi salario base?"
-python -m src.app.audit_runner
 ```
+
+---
+
+## Cobertura territorial (`52/52`)
+
+`A Coruña` · `Álava` · `Albacete` · `Alicante` · `Almería` · `Asturias` · `Ávila` · `Badajoz` · `Burgos` · `Cáceres` · `Cádiz` · `Cantabria` · `Castellón` · `Cataluña (Barcelona, Girona, Tarragona)` · `Ceuta` · `Ciudad Real` · `Comunidad de Madrid` · `Córdoba` · `Cuenca` · `Granada` · `Guadalajara` · `Guipúzcoa` · `Huelva` · `Huesca` · `Islas Baleares` · `Jaén` · `La Rioja` · `Las Palmas` · `León` · `Lleida` · `Lugo` · `Málaga` · `Melilla` · `Murcia` · `Navarra` · `Ourense` · `Palencia` · `Pontevedra` · `Salamanca` · `Santa Cruz de Tenerife` · `Segovia` · `Sevilla` · `Soria` · `Teruel` · `Toledo` · `Valencia` · `Valladolid` · `Vizcaya` · `Zamora` · `Zaragoza`
+
+El detalle documental por provincia está en [`docs/inventario_convenios_provincias.md`](docs/inventario_convenios_provincias.md).

@@ -310,7 +310,7 @@ def audit_table_and_pay_consistency(markdown_text: str) -> list[str]:
                     continue
                 pagas_m = re.search(r"\b(1[2-6])\s+pagas?\b", mh)
                 inferred_pagas: Optional[int] = int(pagas_m.group(1)) if pagas_m else None
-                if inferred_pagas is None and "prorratead" in mh and "sin prorratear" not in mh:
+                if inferred_pagas is None and ("prorratead" in mh or "prorrateo" in mh) and "sin prorrate" not in mh:
                     inferred_pagas = 12
                 has_extra_scope_diff = any(
                     tok in f"{mh} {ah}"
@@ -349,10 +349,10 @@ def headers_contrast_scenarios(h_i: str, h_j: str) -> tuple[bool, bool]:
         return False, False
     both_annual = bool(re.search(r"\banual\b|/ano", h_i) and re.search(r"\banual\b|/ano", h_j))
 
-    is_prorr_i = "prorratead" in h_i and "sin prorratear" not in h_i
-    is_sin_prorr_i = "sin prorratear" in h_i
-    is_prorr_j = "prorratead" in h_j and "sin prorratear" not in h_j
-    is_sin_prorr_j = "sin prorratear" in h_j
+    is_prorr_i = ("prorratead" in h_i or "prorrateo" in h_i) and "sin prorrate" not in h_i
+    is_sin_prorr_i = "sin prorrate" in h_i
+    is_prorr_j = ("prorratead" in h_j or "prorrateo" in h_j) and "sin prorrate" not in h_j
+    is_sin_prorr_j = "sin prorrate" in h_j
     if (is_prorr_i and is_sin_prorr_j) or (is_sin_prorr_i and is_prorr_j):
         return (not both_annual), both_annual
 
@@ -387,21 +387,30 @@ def audit_collapsed_comparative_tables(markdown_text: str) -> list[str]:
                 contrasts, _ = headers_contrast_scenarios(norm_headers[i], norm_headers[j])
                 if not contrasts:
                     continue
-                comparable_pairs: list[tuple[float, float]] = []
+                comparable_pairs: list[tuple[str, float, float]] = []
                 for row in rows:
                     if i >= len(row) or j >= len(row):
                         continue
                     row_label = normalize_text(row[0])
-                    if "anual" in row_label:
+                    if any(
+                        skip_tok in row_label
+                        for skip_tok in ("anual", "12 pagas", "plus", "complemento", "transporte", "locomocion", "manutencion", "dieta")
+                    ):
                         continue
                     v_i = extract_primary_euro_float(row[i])
                     v_j = extract_primary_euro_float(row[j])
                     if v_i is not None and v_j is not None and v_i > 0 and v_j > 0:
-                        comparable_pairs.append((v_i, v_j))
-                if comparable_pairs and all(abs(a - b) <= 0.01 for a, b in comparable_pairs):
+                        comparable_pairs.append((row[0].strip(), v_i, v_j))
+                collapsed_rows = [lbl for lbl, a, b in comparable_pairs if abs(a - b) <= 0.01]
+                if collapsed_rows:
+                    scope_note = (
+                        "muestran importes idénticos"
+                        if len(collapsed_rows) == len(comparable_pairs)
+                        else f"repiten el mismo importe en {len(collapsed_rows)} fila(s) ({', '.join(collapsed_rows[:3])})"
+                    )
                     warnings.append(
                         f"Columnas comparativas colapsadas en tabla Markdown: '{headers[i]}' y '{headers[j]}' "
-                        f"muestran importes idénticos pese a corresponder a escenarios distintos."
+                        f"{scope_note} pese a corresponder a escenarios distintos."
                     )
     return warnings
 
