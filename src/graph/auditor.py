@@ -829,6 +829,52 @@ def _check_territory_consistency(
     return True, None
 
 
+def _resolve_pairwise_diff_unverified(
+    verified: list[str],
+    derived: list[str],
+    unverified: list[str],
+) -> list[str]:
+    """Mueve a `derived` diferencias directas |a - b| entre dos cuantías ya ancladas (acotado a <= 25 valores)."""
+    if not unverified:
+        return unverified
+    anchored_vals: list[float] = []
+    seen_av: set[float] = set()
+    for tok in verified + derived:
+        try:
+            fv = round(float(normalize_number_token(tok)), 2)
+        except ValueError:
+            continue
+        if fv > 0 and fv not in seen_av:
+            seen_av.add(fv)
+            anchored_vals.append(fv)
+    if not (2 <= len(anchored_vals) <= 25):
+        return unverified
+    pairwise_diffs = sorted(
+        {
+            round(abs(anchored_vals[i] - anchored_vals[j]), 2)
+            for i in range(len(anchored_vals))
+            for j in range(i + 1, len(anchored_vals))
+            if abs(anchored_vals[i] - anchored_vals[j]) >= 0.01
+        }
+    )
+    still_unverified: list[str] = []
+    for raw_u in unverified:
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?", raw_u.strip()):
+            still_unverified.append(raw_u)
+            continue
+        try:
+            u_val = float(normalize_number_token(raw_u))
+        except ValueError:
+            still_unverified.append(raw_u)
+            continue
+        if _has_close_float(pairwise_diffs, u_val, 0.02):
+            if raw_u not in derived:
+                derived.append(raw_u)
+        else:
+            still_unverified.append(raw_u)
+    return still_unverified
+
+
 def audit_numerical_and_citation_fidelity(
     synthesis: LegalSynthesisSchema,
     docs: list[RetrievedDocument],
@@ -907,6 +953,8 @@ def audit_numerical_and_citation_fidelity(
         corpus_durations,
         derived_display_list,
     )
+
+    unverified = _resolve_pairwise_diff_unverified(verified, derived, unverified)
 
     warnings: list[str] = []
     territory_consistent, terr_warning = _check_territory_consistency(docs, expected_territorio)

@@ -415,13 +415,6 @@ def render_clarification_message(
 ) -> tuple[str, str]:
     """Construye la respuesta conversacional o solicitud HITL determinista sin listas fijas de oficios."""
     terr = plan.territorio_label
-    aleh_note = (
-        f"\n\n> **Adelanto de encuadramiento estatal (VI ALEH)**: "
-        f"El puesto mencionado (*{plan.oficio or 'indicado'}*) se encuadra a nivel estatal como **{plan.categoria_aleh or 'personal operativo'}** "
-        f"dentro del **{plan.area_aleh or 'Área Funcional correspondiente del VI ALEH'}**."
-        if (plan.categoria_aleh or plan.area_aleh)
-        else ""
-    )
     _, supported_bullets = format_supported_territories_display(indexed_territories)
     territories_block = (
         " · ".join(b.removeprefix("- ").strip() for b in supported_bullets)
@@ -443,7 +436,7 @@ def render_clarification_message(
             "### ¡Hola! Soy AiHoreca — Asistente Jurídico-Laboral de Hostelería\n\n"
             "Estoy especializado en resolver dudas laborales del **Sector de Hostelería y Turismo en España** "
             "cruzando el **Estatuto de los Trabajadores**, el **VI Acuerdo Laboral Estatal de Hostelería (ALEH VI)** "
-            f"y los **Convenios Colectivos Provinciales y Autonómicos**.{profile_note}{aleh_note}\n\n"
+            f"y los **Convenios Colectivos Provinciales y Autonómicos**.{profile_note}\n\n"
             "**¿Qué consulta laboral necesitas resolver?** *(Para cálculos de salario, jornada, vacaciones o permisos, "
             f"indícame tu **provincia/localidad** y tu **puesto de trabajo**):*\n{territories_block}"
         )
@@ -476,13 +469,13 @@ def render_clarification_message(
         return msg, f"Gatekeeper contextual detuvo la consulta en {scope_lbl} por falta de puesto/categoría profesional."
 
     if plan.aviso_geo:
-        msg = f"### Desambiguación Territorial Requerida\n\n{plan.aviso_geo}{aleh_note}\n\n**¿De cuál de los territorios disponibles se trata?**\n{territories_block}"
+        msg = f"### Desambiguación Territorial Requerida\n\n{plan.aviso_geo}\n\n**¿De cuál de los territorios disponibles se trata?**\n{territories_block}"
         return msg, "Gatekeeper contextual solicitó desambiguar topónimo homónimo."
 
     msg = (
         "### Información Territorial Requerida\n\n"
-        "Para darte el dato exacto según el convenio aplicable sin inventar condiciones, **necesito saber en qué provincia trabajas**"
-        f"{aleh_note}\n\n**Territorios disponibles:**\n{territories_block}"
+        "Para darte el dato exacto según el convenio aplicable sin inventar condiciones, **necesito saber en qué provincia trabajas**."
+        f"\n\n**Territorios disponibles:**\n{territories_block}"
     )
     return msg, "Gatekeeper contextual detuvo la consulta por falta de provincia."
 

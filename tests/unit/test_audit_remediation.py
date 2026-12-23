@@ -3467,6 +3467,103 @@ class TestAuditRemediation(unittest.TestCase):
         for prov in ("baleares", "vizcaya", "lleida", "albacete"):
             self.assertNotIn(prov, mr_p.lower())
 
+    def test_stress_test_2312_generalista_fixes(self) -> None:
+        """Verifica las 3 mejoras generalistas derivadas de la batería adversarial del 23/12."""
+        from src.graph.auditor import audit_numerical_and_citation_fidelity
+        from src.graph.prompts import build_synthesis_system_instruction
+        from src.graph.router import render_clarification_message
+        from src.graph.state import DerivedCalculation, LegalCitation, LegalSynthesisSchema, RoutePlan
+        from src.retrieval.schemas import RetrievedDocument
+
+        # 1. Reglas de norma mínima y excepciones en prompts sin nombres provinciales
+        synth_p = build_synthesis_system_instruction(2026)
+        self.assertIn("Art. 3.3 ET", synth_p)
+        self.assertIn("LECTURA COMPLETA DE EXCEPCIONES", synth_p)
+        for prov in ("madrid", "baleares", "albacete", "lleida"):
+            self.assertNotIn(prov, synth_p.lower())
+
+        # 2. render_clarification_message no adelanta encuadramiento VI ALEH sin RAG
+        plan = RoutePlan(
+            requiere_convenio_provincial=True,
+            oficio="camarero",
+            categoria_aleh="Grupo III - Auxiliares/Ayudantes",
+            area_aleh="3ª",
+            aviso_geo="Alhama es homónimo",
+        )
+        msg, _ = render_clarification_message(plan, {"madrid", "murcia"})
+        self.assertNotIn("Adelanto de encuadramiento", msg)
+
+        # 3. Auditor valida diferencia directa |a - b| entre cifras verificadas, pero rechaza alucinaciones y plazos
+        docs = [
+            RetrievedDocument(
+                chunk_id="c1",
+                source_file="convenio_a.md",
+                norma_titulo="Convenio A",
+                capa_normativa="convenio_provincial",
+                territorio="territorio_a",
+                titulo_o_capitulo="Tablas",
+                articulo="Art. 1",
+                tipo_contenido="tabla_salarial",
+                text="Salario anual: 19.382,39 €. Plazo: 60 días.",
+                score=1.0,
+            ),
+            RetrievedDocument(
+                chunk_id="c2",
+                source_file="convenio_b.md",
+                norma_titulo="Convenio B",
+                capa_normativa="convenio_provincial",
+                territorio="territorio_b",
+                titulo_o_capitulo="Tablas",
+                articulo="Art. 2",
+                tipo_contenido="tabla_salarial",
+                text="Salario anual: 19.329,52 €.",
+                score=1.0,
+            ),
+        ]
+        citas = [
+            LegalCitation(
+                norma="Convenio A",
+                capa_normativa="convenio_provincial",
+                articulo_o_tabla="Art. 1",
+                extracto_clave="19.382,39 €",
+            )
+        ]
+        # Caso limpio: diferencia 52,87 € no declarada en calculos_derivados -> derivada y passed=True
+        synth_ok = LegalSynthesisSchema(
+            respuesta_final_markdown=(
+                "Según Art. 1 (19.382,39 €) y Art. 2 (19.329,52 €), "
+                "la diferencia es de 52,87 €."
+            ),
+            citas_normativas=citas,
+            calculos_derivados=[
+                DerivedCalculation(
+                    concepto="Total A",
+                    formula_aplicada="19382.39 * 1",
+                    operandos_base_del_corpus=["19.382,39"],
+                    resultado_formateado="19.382,39 €",
+                )
+            ],
+        )
+        rep_ok = audit_numerical_and_citation_fidelity(synth_ok, docs, user_query="compara A y B")
+        self.assertTrue(rep_ok.passed, msg=rep_ok.warnings)
+        self.assertIn("52,87", rep_ok.derived_numbers)
+        self.assertEqual(rep_ok.unverified_numbers, [])
+
+        # Caso con cifra inventada y plazo alucinado: sigue fallando y NO toca "90 días"
+        synth_bad = LegalSynthesisSchema(
+            respuesta_final_markdown=(
+                "Según Art. 1 (19.382,39 €) y Art. 2 (19.329,52 €), "
+                "la diferencia es 52,87 €, además de un bono de 999,99 € en 90 días."
+            ),
+            citas_normativas=citas,
+            calculos_derivados=[],
+        )
+        rep_bad = audit_numerical_and_citation_fidelity(synth_bad, docs, user_query="compara A y B")
+        self.assertFalse(rep_bad.passed)
+        self.assertIn("52,87", rep_bad.derived_numbers)
+        self.assertIn("999,99", rep_bad.unverified_numbers)
+        self.assertIn("90 días", rep_bad.unverified_numbers)
+
 
 if __name__ == "__main__":
     unittest.main()
