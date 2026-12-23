@@ -51,35 +51,42 @@ def _parse_models_tuple(raw: str, default: tuple[str, ...]) -> tuple[str, ...]:
 
 
 GEMINI_LITE_MODEL = (os.getenv("GEMINI_LITE_MODEL") or "gemini-3.1-flash-lite").strip()
-GEMINI_REASONING_MODEL = (os.getenv("GEMINI_REASONING_MODEL") or "gemini-3.5-flash-lite").strip()
+GEMINI_REASONING_MODEL = (os.getenv("GEMINI_REASONING_MODEL") or "gemini-4-hydrogen").strip()
 GEMINI_AUDIT_RETRY_MODEL = (os.getenv("GEMINI_AUDIT_RETRY_MODEL") or "gemini-3-flash-preview").strip()
 GEMINI_FALLBACK_MODELS = _parse_models_tuple(
     os.getenv("GEMINI_FALLBACK_MODELS", ""),
     (
-        "gemini-3.1-flash-lite",
-        "gemini-flash-lite-latest",
         "gemini-3.5-flash-lite",
         "gemini-4-hydrogen",
-        "gemini-3.1-flash-lite-preview",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-helium",
         "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
     ),
 )
 EMBEDDING_MODEL = "gemini-embedding-001"
 COHERE_RERANK_MODEL = "rerank-multilingual-v3.0"
 
-# Tarifas de referencia por 1M tokens en USD: (input, output, cached_input)
+# Tarifas de referencia por 1M tokens en USD (Paid Tier Standard, verificado 2026-12-23 en ai.google.dev):
+# (input, output, cached_input). Nota: en Free Tier los modelos compatibles cuestan $0.
 MODEL_RATES_PER_1M_USD: dict[str, tuple[float, float, float]] = {
     "gemini-2.5-flash-lite": (0.10, 0.40, 0.01),
     "gemini-3.1-flash-lite": (0.25, 1.50, 0.025),
     "gemini-3.1-flash-lite-preview": (0.25, 1.50, 0.025),
     "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
-    "gemini-4-hydrogen": (0.30, 2.50, 0.03),
     "gemini-2.5-flash": (0.30, 2.50, 0.03),
     "gemini-3-flash-preview": (0.50, 3.00, 0.05),
-    "gemini-3.6-flash": (0.75, 3.75, 0.075),
-    "gemini-3.8-flash": (0.75, 3.75, 0.075),
+    "gemini-3.5-flash": (0.75, 3.75, 0.075),
+    "gemini-3.6-flash": (0.75, 3.75, 0.075),  # Desde 2027-01-01: (1.50, 7.50, 0.15)
+    "gemini-3.8-flash": (0.75, 3.75, 0.075),  # Desde 2027-01-01: (1.50, 7.50, 0.15)
+    "gemini-4-hydrogen": (1.50, 7.50, 0.075),
+    "gemini-helium": (1.50, 7.50, 0.075),
     "gemini-2.5-pro": (1.25, 10.00, 0.125),
     "gemini-3.1-pro-preview": (2.00, 12.00, 0.20),
+    "gemini-4-neon": (3.00, 15.00, 0.15),
+    "gemini-4-carbon": (4.00, 20.00, 0.20),
     "gemini-embedding-001": (0.15, 0.0, 0.0),
     "gemini-embedding-2": (0.20, 0.0, 0.0),
 }

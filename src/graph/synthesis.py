@@ -78,9 +78,17 @@ def execute_synthesize_response(
             preferred_synth_model = GEMINI_AUDIT_RETRY_MODEL
 
     raw_fallbacks = (
-        (GEMINI_AUDIT_RETRY_MODEL, *(x for x in GEMINI_FALLBACK_MODELS if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL)), GEMINI_LITE_MODEL)
+        (
+            GEMINI_AUDIT_RETRY_MODEL,
+            *(x for x in GEMINI_FALLBACK_MODELS if x not in (GEMINI_LITE_MODEL, GEMINI_AUDIT_RETRY_MODEL)),
+            GEMINI_LITE_MODEL,
+        )
         if preferred_synth_model == GEMINI_AUDIT_RETRY_MODEL
-        else (GEMINI_LITE_MODEL, *(x for x in GEMINI_FALLBACK_MODELS if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL, GEMINI_AUDIT_RETRY_MODEL)), GEMINI_AUDIT_RETRY_MODEL)
+        else (
+            *(x for x in GEMINI_FALLBACK_MODELS if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL, GEMINI_AUDIT_RETRY_MODEL)),
+            GEMINI_LITE_MODEL,
+            GEMINI_AUDIT_RETRY_MODEL,
+        )
     )
     synth_fallbacks = list(dict.fromkeys(m for m in raw_fallbacks if m in GEMINI_FALLBACK_MODELS or m in (GEMINI_AUDIT_RETRY_MODEL, GEMINI_LITE_MODEL)))
     aviso_geo = (plan.aviso_geo or "").strip()
