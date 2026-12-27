@@ -3683,6 +3683,134 @@ class TestAuditRemediation(unittest.TestCase):
         clarif_small, _ = render_clarification_message(RoutePlan(requiere_bbdd=False), small_set)
         self.assertIn("Madrid", clarif_small)
 
+    def test_reddit_feedback_freshness_notice_and_advisor_export(self) -> None:
+        """Verifica el indicador de vigencia de fuente provincial y la ficha exportable para asesoría."""
+        from contextlib import nullcontext
+        from datetime import date
+        from src.app import ui
+        from src.app.service import TurnExecutionPayload
+        from src.graph.state import AuditReport, LegalCitation, RoutePlan, SessionContextSlots
+        from src.retrieval.schemas import RetrievedDocument
+
+        doc_prov_2025 = RetrievedDocument(
+            chunk_id="p25",
+            source_file="convenio_x.md",
+            norma_titulo="Convenio Provincial X",
+            capa_normativa="convenio_provincial",
+            territorio="prov_x",
+            titulo_o_capitulo="Tablas Salariales 2025",
+            articulo="Anexo I (2025)",
+            tipo_contenido="tabla_salarial",
+            text="Salario base 2025: 1.200,00 €.",
+            score=0.9,
+        )
+        doc_prov_2023 = RetrievedDocument(
+            chunk_id="p23",
+            source_file="convenio_x.md",
+            norma_titulo="Convenio Provincial X",
+            capa_normativa="convenio_provincial",
+            territorio="prov_x",
+            titulo_o_capitulo="Texto base 2023",
+            articulo="Art. 10 (2023)",
+            tipo_contenido="articulo",
+            text="Texto publicado en 2023.",
+            score=0.8,
+        )
+        doc_prov_2026 = RetrievedDocument(
+            chunk_id="p26",
+            source_file="convenio_x_2026.md",
+            norma_titulo="Convenio Provincial X",
+            capa_normativa="convenio_provincial",
+            territorio="prov_x",
+            titulo_o_capitulo="Tablas Salariales 2026",
+            articulo="Anexo II (2026)",
+            tipo_contenido="tabla_salarial",
+            text="Salario base 2026: 1.250,00 €.",
+            score=0.95,
+        )
+        doc_et = RetrievedDocument(
+            chunk_id="et1",
+            source_file="estatuto_trabajadores_consolidado.md",
+            norma_titulo="Estatuto de los Trabajadores",
+            capa_normativa="estatuto_trabajadores",
+            territorio="estatal",
+            titulo_o_capitulo="Art. 37",
+            articulo="Art. 37.3.a",
+            tipo_contenido="articulo",
+            text="Quince días naturales.",
+            score=0.85,
+        )
+
+        # 1. Lógica pura de vigencia
+        old_res = ui._build_source_freshness_notice([doc_prov_2025], current_year=2026)
+        self.assertIsNotNone(old_res)
+        self.assertTrue(old_res[1])
+        self.assertIn("2025", old_res[0])
+        self.assertIn("2026", old_res[0])
+
+        curr_res = ui._build_source_freshness_notice([doc_prov_2023, doc_prov_2026], current_year=2026)
+        self.assertIsNotNone(curr_res)
+        self.assertFalse(curr_res[1])
+        self.assertIn("2026", curr_res[0])
+
+        self.assertIsNone(ui._build_source_freshness_notice([doc_et], current_year=2026))
+
+        # 2. Ficha Markdown exportable
+        items = [("Convenio Provincial X", "Anexo I (2025)", "Salario base 1.200 €")]
+        export_md = ui._build_advisor_export_markdown(
+            user_query="¿Cuál es mi salario base?",
+            final_response="Tu salario base bruto es 1.200,00 €.",
+            items=items,
+            territory_label="prov_x",
+            freshness_note=old_res[0],
+            exported_at=date(2026, 12, 27),
+        )
+        for token in (
+            "¿Cuál es mi salario base?",
+            "1.200,00 €",
+            "Convenio Provincial X",
+            "Anexo I (2025)",
+            "prov_x",
+            "2025",
+            "BOE/BOP",
+        ):
+            self.assertIn(token, export_md)
+
+        # 3. Render con fake_st (warning por vigencia antigua + download_button + st.code)
+        fake_st = MagicMock()
+        fake_st.expander.side_effect = lambda title, expanded=False: nullcontext()
+        payload = TurnExecutionPayload(
+            session_id="ses-test01",
+            user_query="¿Cuál es mi salario base?",
+            plan=RoutePlan(intent="HOSPITALITY_CORE", route_decision="parallel_retrieve", territorios=["prov_x"]),
+            citas_normativas=[
+                LegalCitation(
+                    norma="Convenio Provincial X",
+                    capa_normativa="convenio_provincial",
+                    articulo_o_tabla="Anexo I (2025)",
+                    extracto_clave="1.200,00 €",
+                )
+            ],
+            retrieved_docs=[doc_prov_2025],
+            audit_report=AuditReport(passed=True, has_explicit_citations=True),
+            updated_slots=SessionContextSlots(),
+            final_response="Tu salario base bruto es 1.200,00 €.",
+        )
+        with patch.object(ui, "st", fake_st):
+            ui._render_turn_sources_drawer(payload)
+            ui._render_advisor_export_drawer(
+                session_id="ses-test01",
+                turn_index=1,
+                user_query=payload.user_query,
+                final_response=payload.final_response,
+                items=ui._collect_turn_source_items(payload),
+                territory_label="prov_x",
+                freshness_note=old_res[0],
+            )
+        fake_st.warning.assert_called_once()
+        fake_st.download_button.assert_called_once()
+        fake_st.code.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

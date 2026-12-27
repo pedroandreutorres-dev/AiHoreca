@@ -6,6 +6,7 @@ Ejecutar con:
 
 from __future__ import annotations
 
+from datetime import date
 import html
 from pathlib import Path
 import sys
@@ -27,6 +28,7 @@ from src.config import (
     MASSIVE_COMPARISON_BATCH_THRESHOLD,
     SESSION_RETENTION_DAYS,
 )
+from src.retrieval.table_classifier import extract_chunk_date_span, extract_chunk_year
 
 ASSISTANT_AVATAR_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
@@ -290,13 +292,10 @@ def _format_stream_node_event(
     return (f"Ejecutado nodo `{node_name}`", f"- Nodo `{node_name}` completado")
 
 
-def _render_turn_sources_drawer(telemetry: TurnExecutionPayload) -> None:
-    """Muestra las fuentes consultadas de forma comprensible para cualquier usuario."""
+def _collect_turn_source_items(telemetry: TurnExecutionPayload) -> list[tuple[str, str, str]]:
+    """Deduplica y formatea las fuentes consultadas `(norma, articulo_o_tabla, extracto)` del turno."""
     citas = telemetry.citas_normativas or []
     docs = telemetry.retrieved_docs or []
-    if not citas and not docs:
-        return
-
     seen: set[tuple[str, str]] = set()
     items: list[tuple[str, str, str]] = []
 
@@ -317,6 +316,128 @@ def _render_turn_sources_drawer(telemetry: TurnExecutionPayload) -> None:
             if len(excerpt) > 220:
                 excerpt = excerpt[:217].rstrip() + "..."
             items.append((d.norma_titulo.strip(), d.articulo.strip(), excerpt))
+    return items
+
+
+def _build_source_freshness_notice(
+    docs: list[Any],
+    current_year: Optional[int] = None,
+) -> Optional[tuple[str, bool]]:
+    """Calcula `(mensaje_vigencia, es_antigua)` usando el año más reciente de los chunks provinciales."""
+    ref_year = current_year if current_year is not None else date.today().year
+    prov_docs = [d for d in (docs or []) if getattr(d, "capa_normativa", "") == "convenio_provincial"]
+    years: list[int] = []
+    for doc in prov_docs:
+        yr = 0
+        span = extract_chunk_date_span(doc)
+        if span is not None:
+            yr = span[1].year
+        else:
+            yr = extract_chunk_year(doc)
+        if 0 < yr <= ref_year + 5:
+            years.append(yr)
+    if not years:
+        return None
+    max_year = max(years)
+    if max_year < ref_year:
+        return (
+            f"Aviso de vigencia: la fuente provincial más reciente consultada corresponde a {max_year}. "
+            f"Comprueba en el boletín oficial (BOP/diario autonómico) si existe revisión posterior para {ref_year}.",
+            True,
+        )
+    return (
+        f"Vigencia de fuente provincial consultada: {max_year} (contrasta siempre el boletín oficial vigente).",
+        False,
+    )
+
+
+def _build_advisor_export_markdown(
+    *,
+    user_query: str,
+    final_response: str,
+    items: list[tuple[str, str, str]],
+    territory_label: Optional[str] = None,
+    freshness_note: Optional[str] = None,
+    exported_at: Optional[date] = None,
+) -> str:
+    """Construye una ficha Markdown sobria lista para copiar o enviar a asesoría laboral."""
+    export_date = exported_at or date.today()
+    meta_lines = [f"- **Fecha:** {export_date.strftime('%d/%m/%Y')}"]
+    if territory_label:
+        meta_lines.append(f"- **Ámbito:** {territory_label}")
+    if freshness_note:
+        meta_lines.append(f"- **Vigencia:** {freshness_note}")
+
+    if items:
+        source_lines = [
+            f"{idx}. **{norma}**" + (f" · {ref}" if ref else "")
+            for idx, (norma, ref, _) in enumerate(items, start=1)
+        ]
+        sources_block = "\n".join(source_lines)
+    else:
+        sources_block = "Ver las referencias normativas citadas en el cuerpo de la respuesta."
+
+    return (
+        "# Consulta laboral · AiHoreca (ficha para validar con asesoría)\n\n"
+        + "\n".join(meta_lines)
+        + "\n\n## Consulta\n"
+        + (user_query or "").strip()
+        + "\n\n## Respuesta orientativa\n"
+        + (final_response or "").strip()
+        + "\n\n## Fuentes oficiales citadas\n"
+        + sources_block
+        + "\n\n---\n"
+        + "*Nota: documento orientativo generado por AiHoreca (versión demo). "
+        "Puede contener errores; comprueba importes, vigencias y criterios directamente en el boletín oficial vigente (BOE/BOP) "
+        "y valida el caso concreto con un profesional laboralista o graduado social.*\n"
+    )
+
+
+def _render_advisor_export_drawer(
+    *,
+    session_id: str,
+    turn_index: int,
+    user_query: str,
+    final_response: str,
+    items: list[tuple[str, str, str]],
+    territory_label: Optional[str] = None,
+    freshness_note: Optional[str] = None,
+) -> None:
+    """Renderiza el desplegable para copiar o descargar la ficha de validación con asesoría."""
+    if not (final_response or "").strip():
+        return
+    export_md = _build_advisor_export_markdown(
+        user_query=user_query,
+        final_response=final_response,
+        items=items,
+        territory_label=territory_label,
+        freshness_note=freshness_note,
+    )
+    with st.expander("Exportar ficha para asesoría / gestor", expanded=False):
+        st.download_button(
+            "Descargar ficha (.md)",
+            data=export_md,
+            file_name=f"consulta_aihoreca_t{turn_index}.md",
+            mime="text/markdown",
+            key=f"dl_advisor_{session_id}_{turn_index}",
+        )
+        st.caption("Usa el botón de copia de la esquina del recuadro para pegarla en WhatsApp o correo.")
+        st.code(export_md, language="markdown")
+
+
+def _render_turn_sources_drawer(telemetry: TurnExecutionPayload) -> None:
+    """Muestra aviso de vigencia y las fuentes consultadas de forma comprensible para cualquier usuario."""
+    freshness = _build_source_freshness_notice(telemetry.retrieved_docs or [])
+    if freshness is not None:
+        freshness_msg, is_outdated = freshness
+        if is_outdated:
+            st.warning(freshness_msg)
+        else:
+            st.caption(freshness_msg)
+
+    items = _collect_turn_source_items(telemetry)
+    if not items:
+        return
 
     with st.expander(f"Fuentes consultadas ({len(items)})", expanded=False):
         for idx, (norma, ref, extracto) in enumerate(items, start=1):
@@ -801,16 +922,38 @@ def main() -> None:
         with st.chat_message("assistant", avatar=ASSISTANT_AVATAR_SVG):
             st.markdown(t["final_response"])
             if t_idx in session_telemetry:
-                _render_turn_sources_drawer(session_telemetry[t_idx])
-                if technical_mode:
-                    _render_turn_xray_panel(session_telemetry[t_idx])
-            elif technical_mode:
-                st.caption(
-                    f"Turno histórico #{t_idx} | Ruta: `{t['route_decision']}` | "
-                    f"Territorio: `{t['territorio'] or 'N/A'}` | "
-                    f"Consulta resuelta: `{t['effective_query']}` | "
-                    f"Verificación: `{'PASSED' if t['audit_passed'] else 'WARN'}`"
+                payload_t = session_telemetry[t_idx]
+                _render_turn_sources_drawer(payload_t)
+                freshness_t = _build_source_freshness_notice(payload_t.retrieved_docs or [])
+                _render_advisor_export_drawer(
+                    session_id=active_sid,
+                    turn_index=t_idx,
+                    user_query=t["user_query"],
+                    final_response=t["final_response"],
+                    items=_collect_turn_source_items(payload_t),
+                    territory_label=_short_territory_display(payload_t.plan.territorio_label, payload_t.plan.territorios)
+                    if (payload_t.plan.territorio_label or payload_t.plan.territorios)
+                    else None,
+                    freshness_note=freshness_t[0] if freshness_t else None,
                 )
+                if technical_mode:
+                    _render_turn_xray_panel(payload_t)
+            else:
+                _render_advisor_export_drawer(
+                    session_id=active_sid,
+                    turn_index=t_idx,
+                    user_query=t["user_query"],
+                    final_response=t["final_response"],
+                    items=[],
+                    territory_label=_short_territory_display(t["territorio"]) if t.get("territorio") else None,
+                )
+                if technical_mode:
+                    st.caption(
+                        f"Turno histórico #{t_idx} | Ruta: `{t['route_decision']}` | "
+                        f"Territorio: `{t['territorio'] or 'N/A'}` | "
+                        f"Consulta resuelta: `{t['effective_query']}` | "
+                        f"Verificación: `{'PASSED' if t['audit_passed'] else 'WARN'}`"
+                    )
             _render_turn_feedback_controls(
                 service=service,
                 session_id=active_sid,
@@ -909,6 +1052,18 @@ def main() -> None:
 
             st.markdown(payload.final_response)
             _render_turn_sources_drawer(payload)
+            freshness_now = _build_source_freshness_notice(payload.retrieved_docs or [])
+            _render_advisor_export_drawer(
+                session_id=active_sid,
+                turn_index=latest_turn_idx,
+                user_query=user_input,
+                final_response=payload.final_response,
+                items=_collect_turn_source_items(payload),
+                territory_label=_short_territory_display(payload.plan.territorio_label, payload.plan.territorios)
+                if (payload.plan.territorio_label or payload.plan.territorios)
+                else None,
+                freshness_note=freshness_now[0] if freshness_now else None,
+            )
             if technical_mode:
                 _render_turn_xray_panel(payload)
         st.rerun()
