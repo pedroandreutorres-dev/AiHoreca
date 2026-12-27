@@ -409,18 +409,29 @@ def execute_route_turn(
     return {"plan": plan, "telemetry": telemetry}
 
 
+def _format_compact_coverage(indexed_territories: set[str]) -> tuple[str, str]:
+    """Devuelve `(inline, bloque)` compacto cuando el índice cubre toda España (>=50 territorios)."""
+    if len(indexed_territories) >= 50:
+        return (
+            "**toda España** (50 provincias, Ceuta y Melilla)",
+            "**Cobertura nacional completa:** 50 provincias, Ceuta y Melilla.",
+        )
+    supported_inline, supported_bullets = format_supported_territories_display(indexed_territories)
+    territories_block = (
+        " · ".join(b.removeprefix("- ").strip() for b in supported_bullets)
+        if len(supported_bullets) > 8
+        else "\n".join(supported_bullets)
+    )
+    return supported_inline, territories_block
+
+
 def render_clarification_message(
     plan: RoutePlan,
     indexed_territories: set[str],
 ) -> tuple[str, str]:
     """Construye la respuesta conversacional o solicitud HITL determinista sin listas fijas de oficios."""
     terr = plan.territorio_label
-    _, supported_bullets = format_supported_territories_display(indexed_territories)
-    territories_block = (
-        " · ".join(b.removeprefix("- ").strip() for b in supported_bullets)
-        if len(supported_bullets) > 8
-        else "\n".join(supported_bullets)
-    )
+    _, territories_block = _format_compact_coverage(indexed_territories)
 
     if not plan.requiere_bbdd:
         if plan.direct_reply:
@@ -491,7 +502,7 @@ def execute_respond_direct(
     telemetry = clone_telemetry(state)
 
     if plan.route_decision == "block_out_of_scope":
-        supported_inline, _ = format_supported_territories_display(indexed_territories)
+        supported_inline, _ = _format_compact_coverage(indexed_territories)
         if plan.intent == "UNSUPPORTED_PROVINCE" and plan.raw_provincia_detectada:
             prov_pretty = pretty_territory_label(plan.raw_provincia_detectada)
             msg = (

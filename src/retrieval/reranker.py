@@ -286,21 +286,23 @@ def _compute_selection_budgets(
     norm_territorios: list[str],
     final_top_k: int,
     needs_tables: bool,
+    estatuto_quota: int = QUOTA_ESTATUTO_CHUNKS,
 ) -> tuple[bool, int, int]:
     is_massive_comp = len(norm_territorios) > MASSIVE_COMPARISON_BATCH_THRESHOLD
     effective_table_quota = (
         (2 if needs_tables else 0) if is_massive_comp else (QUOTA_PROVINCIAL_TABLES if needs_tables else 0)
     )
+    extra_et = max(0, estatuto_quota - QUOTA_ESTATUTO_CHUNKS)
     if len(norm_territorios) == 1:
         total_budget = (
-            final_top_k
+            final_top_k + extra_et
             if needs_tables
-            else min(final_top_k, QUOTA_PROVINCIAL_ARTICLES + 1 + QUOTA_ESTATUTO_CHUNKS)
+            else min(final_top_k + extra_et, QUOTA_PROVINCIAL_ARTICLES + 1 + estatuto_quota)
         )
     elif is_massive_comp:
         compact_art_quota = 2
         per_terr_cap = compact_art_quota + effective_table_quota
-        total_budget = len(norm_territorios) * per_terr_cap + QUOTA_ALEH_CHUNKS + QUOTA_ESTATUTO_CHUNKS
+        total_budget = len(norm_territorios) * per_terr_cap + QUOTA_ALEH_CHUNKS + estatuto_quota
     else:
         per_terr_table_quota = QUOTA_PROVINCIAL_TABLES if needs_tables else 0
         per_terr_quota = QUOTA_PROVINCIAL_ARTICLES + per_terr_table_quota
@@ -308,7 +310,7 @@ def _compute_selection_budgets(
             24,
             max(
                 final_top_k if needs_tables else (len(norm_territorios) * per_terr_quota + 3),
-                len(norm_territorios) * per_terr_quota + QUOTA_ALEH_CHUNKS + QUOTA_ESTATUTO_CHUNKS,
+                len(norm_territorios) * per_terr_quota + QUOTA_ALEH_CHUNKS + estatuto_quota,
             ),
         )
     return is_massive_comp, effective_table_quota, total_budget
@@ -1428,7 +1430,11 @@ def _select_documents_for_territory(ctx: _SelectionState, terr_key: str) -> None
         _select_query_lexically_matched_articles(ctx, terr_key, terr_cands)
 
 
-def _select_state_quota_and_fill(ctx: _SelectionState, norm_territorios: list[str]) -> None:
+def _select_state_quota_and_fill(
+    ctx: _SelectionState,
+    norm_territorios: list[str],
+    estatuto_quota: int = QUOTA_ESTATUTO_CHUNKS,
+) -> None:
     aleh_quota = 1 if (not ctx.needs_tables and len(norm_territorios) == 1) else QUOTA_ALEH_CHUNKS
     _pick_documents(ctx, lambda d: d.capa_normativa == "aleh_estatal", 1)
     _pick_documents(ctx, lambda d: d.capa_normativa == "estatuto_trabajadores", 1)
@@ -1452,8 +1458,8 @@ def _select_state_quota_and_fill(ctx: _SelectionState, norm_territorios: list[st
                 lambda d: d.capa_normativa == "aleh_estatal",
                 (aleh_quota - 1) - (after_aleh2 - before_aleh2),
             )
-    if QUOTA_ESTATUTO_CHUNKS > 1:
-        _pick_documents(ctx, lambda d: d.capa_normativa == "estatuto_trabajadores", QUOTA_ESTATUTO_CHUNKS - 1)
+    if estatuto_quota > 1:
+        _pick_documents(ctx, lambda d: d.capa_normativa == "estatuto_trabajadores", estatuto_quota - 1)
     _pick_documents(
         ctx,
         lambda d: d.tipo_contenido != "tabla_salarial"
@@ -1518,10 +1524,15 @@ def rerank_and_select_by_territory(
             or include_seniority_tables
         )
 
+    is_massive_preview = len(norm_territorios) > MASSIVE_COMPARISON_BATCH_THRESHOLD
+    effective_estatuto_quota = QUOTA_ESTATUTO_CHUNKS + (
+        1 if (not is_massive_preview and len(aspectos_a_resolver or []) >= 3) else 0
+    )
     is_massive_comp, effective_table_quota, total_budget = _compute_selection_budgets(
         norm_territorios=norm_territorios,
         final_top_k=final_top_k,
         needs_tables=needs_tables,
+        estatuto_quota=effective_estatuto_quota,
     ) if norm_territorios else (False, 0, final_top_k)
 
     candidates_for_rerank = unique_candidates
@@ -1571,9 +1582,15 @@ def rerank_and_select_by_territory(
     ctx.effective_table_quota = effective_table_quota
     ctx.qdrant_rank_by_id = qdrant_rank_by_id
 
+    et_avail = sum(1 for d in reranked_candidates if d.capa_normativa == "estatuto_trabajadores")
+    reserved_et = (
+        min(effective_estatuto_quota, et_avail)
+        if len(aspectos_a_resolver or []) >= 3
+        else (1 if et_avail else 0)
+    )
     reserved_state_slots = (
         (1 if any(d.capa_normativa == "aleh_estatal" for d in reranked_candidates) else 0)
-        + (1 if any(d.capa_normativa == "estatuto_trabajadores" for d in reranked_candidates) else 0)
+        + reserved_et
     )
     base_active_budget = max(1, total_budget - reserved_state_slots)
     try:
@@ -1583,6 +1600,6 @@ def rerank_and_select_by_territory(
     finally:
         ctx.active_budget = total_budget
 
-    _select_state_quota_and_fill(ctx, norm_territorios)
+    _select_state_quota_and_fill(ctx, norm_territorios, estatuto_quota=effective_estatuto_quota)
     ctx.selected.sort(key=_doc_fallback_rank_score, reverse=True)
     return ctx.selected

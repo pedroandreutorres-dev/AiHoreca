@@ -95,7 +95,8 @@ def run_massive_comparison_map_batches(
                 temperature=0.0,
                 usage_out=local_usage,
                 step_name=step_lbl,
-                timeout_ms=25000,
+                timeout_ms=15000,
+                thinking_level="low",
                 fallback_models=synth_fallbacks,
             )
             return batch_idx, batch_terrs, list(parsed.filas or []), m_used, local_usage

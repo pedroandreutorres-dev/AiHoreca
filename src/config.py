@@ -51,18 +51,14 @@ def _parse_models_tuple(raw: str, default: tuple[str, ...]) -> tuple[str, ...]:
 
 
 GEMINI_LITE_MODEL = (os.getenv("GEMINI_LITE_MODEL") or "gemini-3.1-flash-lite").strip()
-GEMINI_REASONING_MODEL = (os.getenv("GEMINI_REASONING_MODEL") or "gemini-4-hydrogen").strip()
+GEMINI_REASONING_MODEL = (os.getenv("GEMINI_REASONING_MODEL") or "gemini-3.5-flash-lite").strip()
 GEMINI_AUDIT_RETRY_MODEL = (os.getenv("GEMINI_AUDIT_RETRY_MODEL") or "gemini-3-flash-preview").strip()
 GEMINI_FALLBACK_MODELS = _parse_models_tuple(
     os.getenv("GEMINI_FALLBACK_MODELS", ""),
     (
-        "gemini-3.5-flash-lite",
-        "gemini-4-hydrogen",
-        "gemini-3.5-flash",
-        "gemini-3.6-flash",
-        "gemini-3.8-flash",
-        "gemini-helium",
         "gemini-3-flash-preview",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
     ),
 )

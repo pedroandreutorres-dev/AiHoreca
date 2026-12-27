@@ -20,7 +20,7 @@ MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
 MODEL_QUOTA_COOLDOWN_UNTIL: dict[str, float] = {}
 _INGEST_COOLDOWN_UNTIL: dict[str, float] = {}
 
-_COOLDOWN_SECONDS = 45.0
+_COOLDOWN_SECONDS = 180.0
 _QUOTA_COOLDOWN_SECONDS = 120.0
 NOT_FOUND_COOLDOWN_SECONDS = 86400.0
 _TRANSIENT_RETRY_BACKOFFS: tuple[float, ...] = (3.0, 6.0)
@@ -66,7 +66,7 @@ def call_structured_llm(
     fallback_models: Optional[Sequence[str]] = None,
     client_factory: Optional[Any] = None,
     default_fallback_models: Optional[Sequence[str]] = None,
-    max_total_seconds: Optional[float] = 75.0,
+    max_total_seconds: Optional[float] = 40.0,
     validator: Optional[Callable[[T, str], None]] = None,
 ) -> tuple[T, str]:
     """Ejecuta una llamada estructurada (JSON Schema Pydantic) con failover multi-modelo y reintento ante 503/504."""
@@ -107,12 +107,24 @@ def call_structured_llm(
     max_rounds = 1 + len(_TRANSIENT_RETRY_BACKOFFS)
     attempt_idx = 0
 
+    budget_exhausted = False
     for round_idx in range(max_rounds):
         quota_failed_in_call: set[str] = set()
         transient_failed_in_call: set[str] = set()
 
         for model_name in round_models:
             attempt_idx += 1
+            if attempt_idx > 1 and max_total_seconds is not None:
+                elapsed_so_far = time.perf_counter() - call_t0
+                if elapsed_so_far >= max_total_seconds:
+                    logger.warning(
+                        "Presupuesto temporal agotado en %s (%.1fs >= %.1fs). Cortando cascada de failover.",
+                        step_name,
+                        elapsed_so_far,
+                        max_total_seconds,
+                    )
+                    budget_exhausted = True
+                    break
             t_attempt = time.perf_counter()
             attempt_usage = {
                 "input_tokens": 0,
@@ -129,7 +141,11 @@ def call_structured_llm(
                     "response_schema": schema,
                 }
                 if timeout_ms is not None:
-                    gen_config_kwargs["http_options"] = types.HttpOptions(timeout=timeout_ms)
+                    effective_timeout_ms = timeout_ms
+                    if max_total_seconds is not None:
+                        remaining_ms = int((max_total_seconds - (time.perf_counter() - call_t0)) * 1000)
+                        effective_timeout_ms = min(timeout_ms, max(5000, remaining_ms))
+                    gen_config_kwargs["http_options"] = types.HttpOptions(timeout=effective_timeout_ms)
                 if thinking_level is not None:
                     gen_config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=thinking_level)
 
@@ -246,6 +262,8 @@ def call_structured_llm(
                 logger.warning("Error en modelo %s (%s). Probando fallback...", model_name, err_str[:120])
                 continue
 
+        if budget_exhausted:
+            break
         if round_idx < len(_TRANSIENT_RETRY_BACKOFFS) and transient_failed_in_call:
             now_after = time.time()
             next_models = [

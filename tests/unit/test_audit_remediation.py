@@ -1653,7 +1653,8 @@ class TestAuditRemediation(unittest.TestCase):
         normal_pref, normal_fb = captured[0]
         retry_pref, retry_fb = captured[1]
         self.assertNotEqual(normal_pref, GEMINI_AUDIT_RETRY_MODEL)
-        self.assertLess(normal_fb.index(GEMINI_LITE_MODEL), normal_fb.index(GEMINI_AUDIT_RETRY_MODEL))
+        self.assertEqual(normal_fb[-1], GEMINI_LITE_MODEL)
+        self.assertLess(normal_fb.index(GEMINI_AUDIT_RETRY_MODEL), normal_fb.index(GEMINI_LITE_MODEL))
         self.assertEqual(retry_pref, GEMINI_AUDIT_RETRY_MODEL)
         self.assertEqual(retry_fb[0], GEMINI_AUDIT_RETRY_MODEL)
 
@@ -3563,6 +3564,124 @@ class TestAuditRemediation(unittest.TestCase):
         self.assertIn("52,87", rep_bad.derived_numbers)
         self.assertIn("999,99", rep_bad.unverified_numbers)
         self.assertIn("90 días", rep_bad.unverified_numbers)
+
+    def test_audit_2712_four_generalista_improvements(self) -> None:
+        """Verifica las 4 mejoras generalistas de la auditoría del 27/12/2026."""
+        from src.config import GEMINI_FALLBACK_MODELS
+        from src.graph.prompts import build_synthesis_system_instruction
+        from src.graph.router import execute_respond_direct, render_clarification_message
+        from src.graph.state import RoutePlan
+        from src.llm import client as llm_client
+        from src.retrieval.reranker import rerank_and_select_by_territory
+        from src.retrieval.schemas import RetrievedDocument
+
+        # 1. Cuota adaptativa del ET (2 -> 3 cuando len(aspectos_a_resolver) >= 3)
+        def _mk_doc(cid: str, capa: str, terr: str, score: float) -> RetrievedDocument:
+            return RetrievedDocument(
+                chunk_id=cid,
+                source_file=f"{capa}.md",
+                norma_titulo=capa,
+                capa_normativa=capa,
+                territorio=terr,
+                titulo_o_capitulo="Cap",
+                articulo=f"Art. {cid}",
+                tipo_contenido="articulo",
+                text=f"Regulación normativa del artículo {cid} con texto suficiente.",
+                score=score,
+                rerank_score=score,
+            )
+
+        cands = [
+            _mk_doc("p1", "convenio_provincial", "prov_x", 0.90),
+            _mk_doc("p2", "convenio_provincial", "prov_x", 0.85),
+            _mk_doc("p3", "convenio_provincial", "prov_x", 0.80),
+            _mk_doc("p4", "convenio_provincial", "prov_x", 0.75),
+            _mk_doc("p5", "convenio_provincial", "prov_x", 0.70),
+            _mk_doc("a1", "aleh_estatal", "estatal", 0.88),
+            _mk_doc("e1", "estatuto_trabajadores", "estatal", 0.92),
+            _mk_doc("e2", "estatuto_trabajadores", "estatal", 0.89),
+            _mk_doc("e3", "estatuto_trabajadores", "estatal", 0.86),
+            _mk_doc("e4", "estatuto_trabajadores", "estatal", 0.60),
+        ]
+        sel_2 = rerank_and_select_by_territory(
+            store=None,
+            candidates=cands,
+            query="consulta simple",
+            territorios=["prov_x"],
+            use_cohere_rerank=False,
+            aspectos_a_resolver=["uno", "dos"],
+            requiere_tablas_salariales=False,
+        )
+        sel_3 = rerank_and_select_by_territory(
+            store=None,
+            candidates=cands,
+            query="consulta multi-tema",
+            territorios=["prov_x"],
+            use_cohere_rerank=False,
+            aspectos_a_resolver=["uno", "dos", "tres"],
+            requiere_tablas_salariales=False,
+        )
+        et_2 = sum(1 for d in sel_2 if d.capa_normativa == "estatuto_trabajadores")
+        et_3 = sum(1 for d in sel_3 if d.capa_normativa == "estatuto_trabajadores")
+        self.assertEqual(et_2, 2)
+        self.assertEqual(et_3, 3)
+
+        # 2. Cadena corta de 4 modelos con 3.1-flash-lite al final, cooldown >= 180s y presupuesto interno
+        self.assertEqual(len(GEMINI_FALLBACK_MODELS), 4)
+        self.assertEqual(GEMINI_FALLBACK_MODELS[-1], "gemini-3.1-flash-lite")
+        self.assertGreaterEqual(llm_client._COOLDOWN_SECONDS, 180.0)
+
+        fake_client = MagicMock()
+        fake_client.models.generate_content.side_effect = RuntimeError("503 UNAVAILABLE")
+        calls_seen = []
+
+        def _slow_fail(*args, **kwargs):
+            calls_seen.append(kwargs.get("model"))
+            raise RuntimeError("503 UNAVAILABLE")
+
+        fake_client.models.generate_content.side_effect = _slow_fail
+        with patch.object(llm_client, "MODEL_COOLDOWN_UNTIL", {}), patch.object(
+            llm_client, "MODEL_QUOTA_COOLDOWN_UNTIL", {}
+        ), patch("src.llm.client.time.sleep"):
+            with self.assertRaises(RuntimeError):
+                llm_client.call_structured_llm(
+                    prompt="hola",
+                    schema=QueryAnalysisSchema,
+                    preferred_model="m1",
+                    system_instruction="sys",
+                    fallback_models=("m1", "m2", "m3", "m4"),
+                    client_factory=lambda: fake_client,
+                    max_total_seconds=0.0,
+                )
+        self.assertEqual(calls_seen, ["m1"])
+
+        # 3. Cláusulas abiertas de excepción en prompts sin figuras ni provincias específicas
+        synth_p = build_synthesis_system_instruction(2026).lower()
+        self.assertIn("cláusula abierta", synth_p)
+        self.assertIn("criterio jurisprudencial", synth_p)
+        self.assertNotIn("fijo discontinuo", synth_p)
+        self.assertNotIn("fija discontinua", synth_p)
+        for prov in ("baleares", "lleida", "madrid", "zamora"):
+            self.assertNotIn(prov, synth_p)
+
+        # 4. UX compacta cuando >= 50 territorios y detallada cuando < 50
+        full_set = {f"prov_{i}" for i in range(52)}
+        small_set = {"madrid", "valencia"}
+        block_state = {
+            "plan": RoutePlan(intent="OUT_OF_SCOPE", route_decision="block_out_of_scope"),
+        }
+        out_full = execute_respond_direct(block_state, indexed_territories=full_set)
+        self.assertIn("50 provincias, Ceuta y Melilla", out_full["final_response"])
+        self.assertNotIn("prov_0", out_full["final_response"])
+        out_small = execute_respond_direct(block_state, indexed_territories=small_set)
+        self.assertIn("Madrid", out_small["final_response"])
+        self.assertIn("Valencia", out_small["final_response"])
+
+        clarif_full, _ = render_clarification_message(RoutePlan(requiere_bbdd=False), full_set)
+        self.assertIn("50 provincias, Ceuta y Melilla", clarif_full)
+        self.assertNotIn("prov_0", clarif_full)
+        clarif_small, _ = render_clarification_message(RoutePlan(requiere_bbdd=False), small_set)
+        self.assertIn("Madrid", clarif_small)
 
 
 if __name__ == "__main__":

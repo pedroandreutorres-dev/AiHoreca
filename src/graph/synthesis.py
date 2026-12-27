@@ -85,9 +85,8 @@ def execute_synthesize_response(
         )
         if preferred_synth_model == GEMINI_AUDIT_RETRY_MODEL
         else (
-            *(x for x in GEMINI_FALLBACK_MODELS if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL, GEMINI_AUDIT_RETRY_MODEL)),
+            *(x for x in GEMINI_FALLBACK_MODELS if x not in (GEMINI_LITE_MODEL, GEMINI_REASONING_MODEL)),
             GEMINI_LITE_MODEL,
-            GEMINI_AUDIT_RETRY_MODEL,
         )
     )
     synth_fallbacks = list(dict.fromkeys(m for m in raw_fallbacks if m in GEMINI_FALLBACK_MODELS or m in (GEMINI_AUDIT_RETRY_MODEL, GEMINI_LITE_MODEL)))
@@ -146,7 +145,8 @@ def execute_synthesize_response(
         temperature=0.0,
         usage_out=step_usage,
         step_name=step_name,
-        timeout_ms=25000,
+        timeout_ms=15000,
+        thinking_level="low",
         fallback_models=synth_fallbacks,
         validator=validate_synthesis_response,
     )
