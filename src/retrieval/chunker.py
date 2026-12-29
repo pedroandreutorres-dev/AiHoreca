@@ -75,6 +75,19 @@ _TOC_HEADER_RE = re.compile(
 
 _MARKDOWN_SUBHEADING_RE = re.compile(r"^#{2,4}\s+(.+)$")
 
+_TABLE_STANDALONE_YEAR_RE = re.compile(
+    r"^(?:#{1,4}\s*)?\*{0,2}((?:a[ñn]o|any|ano|urtea)\s+2\.?0[2-9]\d)\*{0,2}\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+_ANNEX_ALPHANUM_SUBHEADER_RE = re.compile(
+    r"^(?:#{1,4}\s*)?\*{0,2}([A-Z]\.\d+(?:\.\d+)?(?:\.-|\.|[-–—])?\s+\S[^\n]*?)\*{0,2}\s*$"
+)
+
+_ANNEX_SUBHEADER_PROSE_GUARD_RE = re.compile(
+    r"\.\s+[a-záéíóú]|:\s+\S+\s+\S+\s+\S+\s+\S+"
+)
+
 
 
 
@@ -333,6 +346,72 @@ def _consume_article_title(lines: list[str], idx: int, stripped: str) -> tuple[s
     return art_title, idx
 
 
+def _is_header_only_buffer(buffer: list[str]) -> bool:
+    """True si el buffer solo contiene 1 o 2 líneas de cabecera Markdown (evita stubs vacíos)."""
+    non_empty = [ln.strip() for ln in buffer if ln.strip()]
+    return bool(non_empty) and len(non_empty) <= 2 and all(ln.startswith("#") for ln in non_empty)
+
+
+def _handle_annex_structural_boundary(
+    *,
+    stripped: str,
+    in_annex_or_table: bool,
+    current_base_chapter: str,
+    current_chapter: str,
+    current_article: str,
+    current_h3_group: Optional[str],
+    current_table_scope: Optional[str],
+    current_table_year: Optional[str],
+    current_buffer: list[str],
+    flush_section: object,
+) -> tuple[bool, str, str, Optional[str], Optional[str], list[str]]:
+    """Detecta cortes de año o subapartados alfanuméricos sin `#` dentro de anexos o tablas."""
+    if not in_annex_or_table:
+        return False, current_chapter, current_article, current_h3_group, current_table_year, []
+
+    ym = _TABLE_STANDALONE_YEAR_RE.match(stripped)
+    if ym:
+        if not _is_header_only_buffer(current_buffer):
+            flush_section()
+        year_label = ym.group(1).strip()
+        scope_prefix = (
+            f"{current_base_chapter} | {current_table_scope}"
+            if current_table_scope
+            else current_base_chapter
+        )
+        return (
+            True,
+            f"{scope_prefix} | {year_label}",
+            year_label,
+            None,
+            year_label,
+            [f"### {year_label}"],
+        )
+
+    if len(stripped) <= 115 and not stripped.startswith("|"):
+        am = _ANNEX_ALPHANUM_SUBHEADER_RE.match(stripped)
+        if am:
+            sub_title = am.group(1).strip("* ")
+            if not _ANNEX_SUBHEADER_PROSE_GUARD_RE.search(sub_title):
+                if not _is_header_only_buffer(current_buffer):
+                    flush_section()
+                next_article = sub_title
+                if current_table_year and not re.search(r"\b2\.?0[2-9]\d\b", sub_title):
+                    yr_m = re.search(r"2\.?0[2-9]\d", current_table_year)
+                    if yr_m:
+                        next_article = f"{sub_title} ({yr_m.group(0).replace('.', '')})"
+                return (
+                    True,
+                    current_chapter,
+                    next_article,
+                    None,
+                    current_table_year,
+                    [f"### {sub_title}"],
+                )
+
+    return False, current_chapter, current_article, current_h3_group, current_table_year, []
+
+
 def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tuple[str, str, list[str]]]:
     """Segmenta líneas limpias de Markdown jurídico en tuplas `(capítulo, artículo, líneas)`."""
     in_table_block = False
@@ -340,6 +419,8 @@ def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tu
     current_chapter = current_base_chapter
     current_article = "Preámbulo / Encabezado"
     current_h3_group: Optional[str] = None
+    current_table_scope: Optional[str] = None
+    current_table_year: Optional[str] = None
     current_buffer: list[str] = []
     raw_sections: list[tuple[str, str, list[str]]] = []
 
@@ -362,6 +443,8 @@ def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tu
             current_chapter = chap_title
             current_article = chap_title
             current_h3_group = None
+            current_table_scope = None
+            current_table_year = None
             idx += 1
             continue
 
@@ -369,6 +452,8 @@ def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tu
             in_table_block = True
             flush_section()
             sub_ctx = re.sub(r"^#{1,4}\s*", "", stripped).strip("* ")
+            current_table_scope = sub_ctx
+            current_table_year = None
             current_chapter = f"{current_base_chapter} | {sub_ctx}"
             current_article = sub_ctx
             current_h3_group = None
@@ -380,6 +465,8 @@ def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tu
             in_table_block = True
             flush_section()
             sec_title, appended_lines, idx = _consume_table_section_header(lines, idx, stripped)
+            current_table_scope = sec_title
+            current_table_year = None
             current_chapter = sec_title if "tabla" in sec_title.lower() else f"Tablas Salariales | {sec_title}"
             current_article = sec_title
             current_h3_group = None
@@ -392,6 +479,7 @@ def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tu
             art_title, idx = _consume_article_title(lines, idx, stripped)
             current_article = art_title
             current_h3_group = None
+            current_table_year = None
             current_buffer.append(f"### {art_title}")
             idx += 1
             continue
@@ -400,6 +488,8 @@ def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tu
             in_table_block = False
             flush_section()
             current_h3_group = None
+            current_table_scope = None
+            current_table_year = None
             raw_disp = re.sub(r"^#{1,4}\s*", "", stripped).strip()
             inline_bold = re.match(
                 r"^\*\*(Disposici[óo]n\s+[^*\n]+?)\*\*(?:\s*[-–—]?\s*(.+))?$",
@@ -412,6 +502,30 @@ def _parse_markdown_sections(lines: list[str], *, is_table_doc: bool) -> list[tu
             else:
                 current_article = raw_disp.strip("* ")
                 current_buffer.append(f"### {current_article}")
+            idx += 1
+            continue
+
+        in_annex_or_table = (
+            in_table_block
+            or is_table_doc
+            or "anexo" in current_base_chapter.lower()
+            or "annex" in current_base_chapter.lower()
+            or "tabla" in current_chapter.lower()
+        )
+        matched_boundary, current_chapter, current_article, current_h3_group, current_table_year, boundary_lines = _handle_annex_structural_boundary(
+            stripped=stripped,
+            in_annex_or_table=in_annex_or_table,
+            current_base_chapter=current_base_chapter,
+            current_chapter=current_chapter,
+            current_article=current_article,
+            current_h3_group=current_h3_group,
+            current_table_scope=current_table_scope,
+            current_table_year=current_table_year,
+            current_buffer=current_buffer,
+            flush_section=flush_section,
+        )
+        if matched_boundary:
+            current_buffer.extend(boundary_lines)
             idx += 1
             continue
 

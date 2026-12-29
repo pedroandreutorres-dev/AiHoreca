@@ -3811,6 +3811,130 @@ class TestAuditRemediation(unittest.TestCase):
         fake_st.download_button.assert_called_once()
         fake_st.code.assert_called_once()
 
+    def test_synthesis_prompt_forbids_filler_citations_and_robotic_opener(self) -> None:
+        """Verifica reglas generalistas contra autopresentación robótica y citas de relleno."""
+        from datetime import date
+        from src.graph.prompts import (
+            build_synthesis_system_instruction,
+            build_synthesis_user_prompt,
+        )
+
+        sys_prompt = build_synthesis_system_instruction(2026)
+        self.assertIn("autopresentación de rol", sys_prompt)
+        self.assertIn("Como Asesor Jurídico-Laboral Senior", sys_prompt)
+        self.assertIn("PROHIBICIÓN DE CITAS DE RELLENO", sys_prompt)
+        self.assertIn("no regulan", sys_prompt)
+        for anecdotal in ("propinas", "barcelona", "maresme"):
+            self.assertNotIn(anecdotal, sys_prompt.lower())
+
+        retry_prompt = build_synthesis_user_prompt(
+            today=date(2026, 12, 28),
+            current_year=2026,
+            history=[],
+            condiciones_activas={},
+            raw_query="¿Qué dice la norma sobre X?",
+            effective_query="¿Qué dice la norma sobre X?",
+            aspectos_a_resolver=["Regulación de X"],
+            provincia=None,
+            cat_aleh=None,
+            area_aleh=None,
+            aviso_geo="",
+            full_context_str="[FRAGMENTO]",
+            retry_count=1,
+            prev_audit={"passed": False, "warnings": ["sin citas"]},
+        )
+        self.assertIn("sin forzar citas de relleno", retry_prompt)
+
+    def test_audit_2912_generalist_router_and_synthesis_prompts(self) -> None:
+        """Verifica mejoras generalistas de la auditoría del 29/12 en router y síntesis."""
+        import re
+        from src.graph.prompts import (
+            build_router_system_instruction,
+            build_synthesis_system_instruction,
+        )
+
+        router_prompt = build_router_system_instruction("madrid, valencia")
+        self.assertIn("permisos/licencias", router_prompt)
+        self.assertIn("nocturnidad, horas extra o festivos", router_prompt)
+
+        sys_prompt = build_synthesis_system_instruction(2026)
+        self.assertIn("ÁMBITO FUNCIONAL EN CENTROS DE OTROS SECTORES", sys_prompt)
+        self.assertIn("fragmentos normativos", sys_prompt)
+        for anecdotal in ("madrid", "valencia", "residencia de mayores"):
+            self.assertIsNone(re.search(rf"\b{re.escape(anecdotal)}\b", sys_prompt.lower()))
+
+    def test_chunker_generalist_year_and_alphanum_annex_boundaries(self) -> None:
+        """Verifica cortes estructurales por año y subtabla alfanumérica sin mezclar ejercicios."""
+        import re
+        import tempfile
+        from src.retrieval.chunker import chunk_markdown_document
+        from src.retrieval.schemas import RetrievedDocument
+        from src.retrieval import table_classifier as tc
+
+        sample_md = (
+            "## Artículo 1. Disposiciones.\n"
+            "A.1. TEXTO. - En cuanto al citado contrato, se estará a lo previsto legalmente.\n\n"
+            "## Anexo II\n"
+            "## A) Provincia Demo\n"
+            "Año 2025\n"
+            "A.3. Tabla de salarios\n"
+            "| Nivel | A |\n| :--- | :--- |\n| I | 1.500,00€ |\n| II | 1.400,00€ |\n| III | 1.300,00€ |\n\n"
+            "Año 2026\n"
+            "A.3. Tabla de salarios\n"
+            "| Nivel | A |\n| :--- | :--- |\n| I | 1.600,00€ |\n| II | 1.500,00€ |\n| III | 1.400,00€ |\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "convenio_demo.md"
+            md_path.write_text(sample_md, encoding="utf-8")
+            chunks = chunk_markdown_document(md_path)
+
+        sal_2025 = [c for c in chunks if "A.3. Tabla de salarios (2025)" in c.articulo]
+        sal_2026 = [c for c in chunks if "A.3. Tabla de salarios (2026)" in c.articulo]
+        self.assertEqual(len(sal_2025), 1)
+        self.assertEqual(len(sal_2026), 1)
+        self.assertEqual(sal_2026[0].table_kind, "salary_matrix")
+        self.assertNotIn("2025", sal_2026[0].text.split("\n\n", 1)[-1])
+        self.assertFalse(any(c.articulo == "Año 2026" for c in chunks))
+        self.assertFalse(any("A.1. TEXTO" in c.articulo for c in chunks))
+
+        bcn_chunks = chunk_markdown_document(Path("data/processed/convenio_catalunya_bcn.md"))
+        self.assertEqual(len(bcn_chunks), 186)
+        bcn_docs = [
+            RetrievedDocument(
+                chunk_id=c.chunk_id,
+                text=c.text,
+                source_file=c.source_file,
+                norma_titulo=c.norma_titulo,
+                capa_normativa=c.capa_normativa,
+                territorio=c.territorio,
+                tipo_contenido=c.tipo_contenido,
+                titulo_o_capitulo=c.titulo_o_capitulo,
+                articulo=c.articulo,
+                table_kind=c.table_kind,
+                score=0.5,
+                rerank_score=0.5,
+            )
+            for c in bcn_chunks
+        ]
+        mon_docs = [d for d in bcn_docs if d.tipo_contenido == "tabla_salarial" and tc.is_monetary_table(d)]
+        pref = tc.select_preferred_monetary_tables(mon_docs, [])
+        a3_2026 = [d for d in bcn_docs if d.articulo == "A.3. Tabla de salarios (2026)"]
+        a5_2026 = [d for d in bcn_docs if d.articulo == "A.5 Baremos 2026"]
+        a6_2026 = [d for d in bcn_docs if d.articulo == "A.6 Servicios extraordinarios (2026)"]
+        self.assertEqual(len(a3_2026), 1)
+        self.assertEqual(a3_2026[0].table_kind, "salary_matrix")
+        self.assertEqual(tc.extract_chunk_year(a3_2026[0]), 2026)
+        self.assertEqual(len(a6_2026), 1)
+        self.assertEqual(a6_2026[0].table_kind, "auxiliary_concepts")
+        self.assertEqual(len(a5_2026), 1)
+        sc_a3 = tc.score_table_candidate(a3_2026[0], slot_kind="salary_matrix", preferred_euro_ids=pref, role_stems=["camarer"])
+        sc_a5 = tc.score_table_candidate(a5_2026[0], slot_kind="salary_matrix", preferred_euro_ids=pref, role_stems=["camarer"])
+        self.assertGreater(sc_a3, sc_a5)
+        for d in bcn_docs:
+            if "A) Barcelona" in d.titulo_o_capitulo and "(Parte " in d.articulo and d.tipo_contenido == "tabla_salarial":
+                yrs = set(re.findall(r"\b(202[5-8])\b(?!,\d)", d.text.split("\n\n", 1)[-1]))
+                self.assertLessEqual(len(yrs), 1, f"Mezcla de años en {d.articulo}: {yrs}")
+
 
 if __name__ == "__main__":
     unittest.main()
